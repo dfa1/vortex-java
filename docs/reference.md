@@ -382,7 +382,7 @@ always be written. See [how-to.md § Add a custom extension type](how-to.md#add-
 
 Frozen, named, additive sets of encoding IDs, each carrying a forever read-compatibility
 guarantee once frozen (see ADR 0023). vortex-java mirrors Rust's `vortex-edition` declarations at
-the pinned vortex-jni release (0.93.0); `EditionCatalogParityIntegrationTest` fails the build if the
+Rust 0.88.0 (Rust 0.95.0 adds `preview2026.11.0`, not yet mirrored, #662); `EditionCatalogParityIntegrationTest` fails the build if the
 two drift. Editions are a **write/read policy, not part of the wire format**: nothing about a
 targeted edition is ever persisted into a `.vortex` file.
 

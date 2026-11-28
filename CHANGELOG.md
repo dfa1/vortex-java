@@ -5,7 +5,7 @@ All notable changes to **vortex-java** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.21.0] — 2026-11-28
 
 ### Added
 - Parquet export writes `Struct`, `List`, `FixedSizeList` and `Map` columns as Parquet groups, and an unsupported column fails with a `VortexException` naming it. ([#721](https://github.com/dfa1/vortex-java/issues/721))
@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - A struct column is written as Rust's `vortex.struct` layout, each field chunked and compressed on its own, so files are smaller and a reader can prune one field. ([#724](https://github.com/dfa1/vortex-java/issues/724))
-- Tested against vortex-jni 0.93.0, up from 0.91.0. ([#730](https://github.com/dfa1/vortex-java/pull/730))
+- Tested against vortex-jni 0.95.0, up from 0.91.0. ([#730](https://github.com/dfa1/vortex-java/pull/730), [#768](https://github.com/dfa1/vortex-java/pull/768))
 
 ## [0.20.0] — 2026-11-10
 
