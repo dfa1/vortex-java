@@ -62,6 +62,10 @@ class MalformedFileInteropIntegrationTest {
             // A fastlanes.rle claiming more rows than its indices cover: a filtered scan read a
             // chunk offset past the table and escaped as ArrayIndexOutOfBoundsException.
             "rle-rows-past-indices",
+            // A flat claiming 2^40 rows under a 1,100-row chunked layout: Rust refuses the layout
+            // at open; vortex-java sized its decode from the claim and walked a sparse bool bit by
+            // bit for good.
+            "flat-rows-past-chunked",
             // A primitive child whose buffer is empty for a non-empty array: the Materialized*
             // arrays broadcast with `i % elementCount` and divided by zero on the first read.
             "materialized-empty-buffer"})
