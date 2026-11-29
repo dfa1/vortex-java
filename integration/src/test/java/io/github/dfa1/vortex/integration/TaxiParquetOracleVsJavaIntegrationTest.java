@@ -13,12 +13,15 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,10 +40,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("slow")
 class TaxiParquetOracleVsJavaIntegrationTest {
 
-    // NYC Yellow Taxi 2024-01, cached under /tmp.
+    // NYC Yellow Taxi 2024-01, cached under LocalHttpCache.ROOT.
     private static final String TAXI_URL =
             "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2024-01.parquet";
     private static final String TAXI_NAME = "yellow_tripdata_2024-01.parquet";
+
+    // CsvExporter writes RFC 4180 records (FastCSV's default), whatever the platform: not newLine()
+    private static final String RECORD_SEPARATOR = "\r\n";
 
     @Test
     void parquetImport_csvExport_matchesDirectParquetRead(@TempDir Path tmp) throws Exception {
@@ -61,15 +67,30 @@ class TaxiParquetOracleVsJavaIntegrationTest {
             CsvExporter.exportCsv(sutVortex, writer, ExportOptions.defaults());
         }
 
-        // Then — zero diff
-        List<String> oracleLines = Files.readAllLines(oracleCsv);
-        List<String> sutLines = Files.readAllLines(sutCsv);
+        // Then — zero diff, compared without loading either 3M-line file into the heap
+        long result = Files.mismatch(oracleCsv, sutCsv);
+        assertThat(result).as(() -> firstDifferentLine(oracleCsv, sutCsv)).isEqualTo(-1L);
+    }
 
-        assertThat(sutLines).hasSameSizeAs(oracleLines);
-        for (int i = 0; i < oracleLines.size(); i++) {
-            assertThat(sutLines.get(i))
-                    .as("line %d", i + 1)
-                    .isEqualTo(oracleLines.get(i));
+    /// The first line where the two files differ: built only when [Files#mismatch] found a
+    /// difference, for the assertion message.
+    private static String firstDifferentLine(Path expected, Path actual) {
+        try (BufferedReader e = Files.newBufferedReader(expected);
+             BufferedReader a = Files.newBufferedReader(actual)) {
+            long line = 1;
+            while (true) {
+                String expectedLine = e.readLine();
+                String actualLine = a.readLine();
+                if (!Objects.equals(expectedLine, actualLine)) {
+                    return "line " + line + ": expected <" + expectedLine + "> but was <" + actualLine + ">";
+                }
+                if (expectedLine == null) {
+                    return "the files differ only in line terminators";
+                }
+                line++;
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
         }
     }
 
@@ -91,7 +112,7 @@ class TaxiParquetOracleVsJavaIntegrationTest {
                 sb.append(cols.get(c).name());
             }
             out.write(sb.toString());
-            out.newLine();
+            out.write(RECORD_SEPARATOR);
 
             // rows — same formatting rules as CsvExporter.cellValue()
             while (rows.hasNext()) {
@@ -104,7 +125,7 @@ class TaxiParquetOracleVsJavaIntegrationTest {
                     sb.append(formatCell(cols.get(c), rows));
                 }
                 out.write(sb.toString());
-                out.newLine();
+                out.write(RECORD_SEPARATOR);
             }
         }
     }
