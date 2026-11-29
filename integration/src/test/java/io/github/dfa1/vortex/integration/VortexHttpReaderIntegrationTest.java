@@ -8,11 +8,8 @@ import io.github.dfa1.vortex.reader.VortexHttpReader;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.array.ListArray;
 import io.github.dfa1.vortex.reader.array.ListViewArray;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
@@ -81,65 +78,8 @@ class VortexHttpReaderIntegrationTest {
         assertThat(totalRows).isGreaterThan(0);
     }
 
-    // Smoke test: every published encoding fixture must open and decode all its rows.
-    // Catches upstream wire-format drift across the full encoding set in one place; the
-    // structural tests below (for/list/listview) assert shape for the trickier layouts.
-    // Excludes the multi-MB clickbench/tpch fixtures (covered by dedicated tests) to keep
-    // this fast over HTTP.
-    @ParameterizedTest
-    @ValueSource(strings = {
-            "alp.vortex", "alprd.vortex", "bitpacked.vortex", "booleans.vortex", "bytebool.vortex",
-            "chunked.vortex", "constant.vortex", "datetime.vortex", "datetimeparts.vortex",
-            "decimal.vortex", "decimal_byte_parts.vortex", "dict.vortex", "fixed_size_list.vortex",
-            "fsst.vortex", "map.vortex", "null.vortex", "pco.vortex", "primitives.vortex", "rle.vortex",
-            "runend.vortex", "sequence.vortex", "sparse.vortex", "struct_nested.vortex",
-            "varbin.vortex", "varbinview.vortex", "zigzag.vortex", "zstd.vortex"
-            // zstd.vortex is dictionary-compressed; decoded against its shared dictionary via the
-            // native libzstd bindings.
-    })
-    void scan_publishedFixture_decodesAllRows(String fixture) throws Exception {
-        // Given
-        URI uri = BASE.resolve(fixture);
-
-        // When
-        long totalRows = 0;
-        try (var sut = VortexHttpReader.open(uri);
-             var iter = sut.scan(ScanOptions.all())) {
-            while (iter.hasNext()) {
-                try (var c = iter.next()) {
-                    totalRows += c.rowCount();
-                }
-            }
-        }
-
-        // Then
-        assertThat(totalRows).isGreaterThan(0);
-    }
-
-    // vortex.masked / vortex.patched / vortex.variant: decoders implemented, but no S3 fixture
-    // is published (still absent at v0.88.0) — enable this test once fixtures exist upstream.
-
-    @Disabled("no S3 fixture through v0.88.0")
-    @ParameterizedTest
-    @ValueSource(strings = {"masked.vortex", "patched.vortex", "variant.vortex"})
-    void scan_unpublishedFixture_decodesAllRows(String fixture) throws Exception {
-        // Given
-        URI uri = BASE.resolve(fixture);
-
-        // When
-        long totalRows = 0;
-        try (var sut = VortexHttpReader.open(uri);
-             var iter = sut.scan(ScanOptions.all())) {
-            while (iter.hasNext()) {
-                try (var c = iter.next()) {
-                    totalRows += c.rowCount();
-                }
-            }
-        }
-
-        // Then
-        assertThat(totalRows).isGreaterThan(0);
-    }
+    // Every published fixture's decode is checked value by value against Rust's reader, from the
+    // local cache, in RustJavaReaderComparisonIntegrationTest: these tests cover the HTTP transport.
 
     @Test
     void scan_listVortex_decodesListArrayWithCorrectShape() throws Exception {
