@@ -24,5 +24,8 @@ public enum EditionFamily {
     /// The `zstd` family: optional Zstd-backed serialized array representations, declared by Rust's
     /// `vortex-zstd` plugin rather than the core declarations. A reader built without that plugin
     /// cannot resolve its members, so it is versioned independently and never enabled by default.
-    ZSTD
+    ZSTD,
+    /// The `unstable` family: opt-in experimental formats in a draft edition that never freezes, so
+    /// they carry no compatibility guarantee and may change under existing ids.
+    UNSTABLE
 }

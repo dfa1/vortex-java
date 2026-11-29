@@ -255,7 +255,7 @@ public final class WriteOptions {
 
     /// Returns a copy of these options with the edition guard turned off, the counterpart of Rust's
     /// `VortexWriteOptions::disable_editions()`: every encoding this writer implements may be
-    /// emitted, including those in no edition at all (`fastlanes.delta`, `vortex.patched`), which
+    /// emitted, including those in no edition at all (`vortex.patched`), which
     /// the cascade then also offers as candidates. A reader is only guaranteed to support the
     /// encodings of the editions it knows, so a file written this way may not be readable by other
     /// Vortex versions or configurations.

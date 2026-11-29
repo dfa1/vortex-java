@@ -221,7 +221,7 @@ A plain final class: start from a factory below and adjust with the `withXxx` me
 | `withGlobalDictMaxRetainedBytes(long)` | Aggregate heap budget for buffered global-dict candidate columns |
 | `withExecutor(Executor)` | Compress segments on `executor` (e.g. the common `ForkJoinPool`); default is the calling thread. Output is byte-identical to a sequential write. The writer owns arrays passed to `writeChunk` until `finish()` or `close()` — do not modify them |
 | `withEdition(Edition)` | Enable an [edition](#editions) for its family, replacing any edition already enabled for that family |
-| `withoutEditions()` | Turn the edition guard off, as Rust's `disable_editions()`: every encoding may be emitted, including those in no edition (`fastlanes.delta`, `vortex.patched`). Files may not be readable by other Vortex versions |
+| `withoutEditions()` | Turn the edition guard off, as Rust's `disable_editions()`: every encoding may be emitted, including those in no edition (`vortex.patched`). Files may not be readable by other Vortex versions |
 | `withColumnEncoding(ColumnName, ColumnEncoding)` | Choose one column's encodings from `ColumnEncoding.candidates(EncodingId...)` only — the whole candidate set, children included, with canonical encodings as the fallback (Rust's `with_field_writer` over a restricted scheme set). The edition guard still applies and the column skips the global dict. An unknown column, or an encoding the writer cannot emit, fails `VortexWriter.create` |
 
 ---
@@ -382,7 +382,7 @@ always be written. See [how-to.md § Add a custom extension type](how-to.md#add-
 
 Frozen, named, additive sets of encoding IDs, each carrying a forever read-compatibility
 guarantee once frozen (see ADR 0023). vortex-java mirrors Rust's `vortex-edition` declarations at
-Rust 0.88.0 (Rust 0.95.0 adds `preview2026.11.0`, not yet mirrored, #662); `EditionCatalogParityIntegrationTest` fails the build if the
+the pinned vortex-jni release (0.95.0); `EditionCatalogParityIntegrationTest` fails the build if the
 two drift. Editions are a **write/read policy, not part of the wire format**: nothing about a
 targeted edition is ever persisted into a `.vortex` file.
 
@@ -391,15 +391,17 @@ targeted edition is ever persisted into a `.vortex` file.
 | Member                              | Notes                                                                 |
 |--------------------------------------|------------------------------------------------------------------------------|
 | `CORE_2025_05_0` … `CORE_2026_08_3` | The frozen `core` editions (forever read-compatibility guarantee)           |
-| `PREVIEW_2026_08_0`                  | The `preview` family's draft edition: opt-in components not yet in `core` (empty today) |
+| `PREVIEW_2026_08_0`                  | The first `preview` edition: opt-in components not yet in `core` (`fastlanes.delta`) |
+| `PREVIEW_2026_11_0`                  | `vortex.decimal_byte_parts.v2` and `vortex.widen`, which vortex-java neither reads nor writes yet (#662) |
+| `UNSTABLE_2026_10_0`                 | The `unstable` family's never-frozen draft edition; no encoding members (Rust adds only a dtype) |
 | `ZSTD_2026_02_0`                     | The `zstd` family's draft edition (`vortex.zstd_buffers`), declared by Rust's `vortex-zstd` plugin |
 | `ALL`                                | Every declared edition, in Rust's declaration order                          |
 | `cumulativeMembers(Edition)`         | The edition's own additions plus every earlier same-family edition's         |
 | `owningEdition(EncodingId)`          | The edition an id first joined, or empty if it belongs to none               |
 
-vortex-java implements every encoding in the catalog; `vortex.parquet.variant` and `zstd`'s
-`vortex.zstd_buffers` are read only.
-`fastlanes.delta` and `vortex.patched` belong to no edition, as in Rust.
+vortex-java implements every encoding in the catalog except `preview2026.11.0`'s; `vortex.parquet.variant`
+and `zstd`'s `vortex.zstd_buffers` are read only.
+`vortex.patched` belongs to no edition, as in Rust.
 
 ### Writer integration (`WriteOptions#editions()`)
 
@@ -416,8 +418,9 @@ the best remaining one — see ADR 0023.
 `WriteOptions.withEdition(Edition)` enables an edition, replacing any edition already enabled for
 that edition's family; several families can be enabled at once, at most one edition per family.
 `WriteOptions.withoutEditions()` turns the guard off, the counterpart of Rust's
-`disable_editions()`: the cascade then also offers encodings that are in no edition
-(`fastlanes.delta`), and a file written this way may not be readable by other Vortex versions.
+`disable_editions()`: the cascade then also offers encodings outside the enabled editions
+(`fastlanes.delta`, which is in `preview2026.08.0`), and a file written this way may not be readable
+by other Vortex versions.
 
 ### Reader integration
 

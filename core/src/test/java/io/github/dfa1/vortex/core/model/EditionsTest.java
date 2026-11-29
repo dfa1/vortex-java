@@ -100,10 +100,31 @@ class EditionsTest {
         }
 
         @Test
-        void preview2026_08_0_isEmpty() {
-            // Given — no component has entered Rust's preview family yet
+        void preview2026_08_0_holdsDelta() {
+            // Given — Rust 0.95 moved fastlanes.delta into its first preview edition
             // When
             Set<EncodingId> result = Editions.cumulativeMembers(Editions.PREVIEW_2026_08_0);
+
+            // Then
+            assertThat(result).containsExactly(EncodingId.FASTLANES_DELTA);
+        }
+
+        @Test
+        void preview2026_11_0_addsByteParts2AndWiden_onTopOfDelta() {
+            // Given — membership is additive within the preview family
+            // When
+            Set<EncodingId> result = Editions.cumulativeMembers(Editions.PREVIEW_2026_11_0);
+
+            // Then
+            assertThat(result).containsExactlyInAnyOrder(EncodingId.FASTLANES_DELTA,
+                    EncodingId.VORTEX_DECIMAL_BYTE_PARTS_V2, EncodingId.VORTEX_WIDEN);
+        }
+
+        @Test
+        void unstable_hasNoEncodingMembers() {
+            // Given — Rust's unstable edition adds only the vortex.duration dtype
+            // When
+            Set<EncodingId> result = Editions.cumulativeMembers(Editions.UNSTABLE_2026_10_0);
 
             // Then
             assertThat(result).isEmpty();
@@ -179,11 +200,17 @@ class EditionsTest {
 
         @Test
         void owningEdition_encodingInNoEdition_returnsEmpty() {
-            // Given — Rust declares fastlanes.delta and vortex.patched in no edition: only a write
-            // with editions disabled may emit them
+            // Given — Rust declares vortex.patched in no edition: only a write with editions
+            // disabled may emit it
             // When / Then
-            assertThat(Editions.owningEdition(EncodingId.FASTLANES_DELTA)).isEmpty();
             assertThat(Editions.owningEdition(EncodingId.VORTEX_PATCHED)).isEmpty();
+        }
+
+        @Test
+        void owningEdition_delta_isPreview2026_08_0() {
+            // Given — in no edition before Rust 0.95, which moved it into preview
+            // When / Then
+            assertThat(Editions.owningEdition(EncodingId.FASTLANES_DELTA)).contains(Editions.PREVIEW_2026_08_0);
         }
 
         @Test

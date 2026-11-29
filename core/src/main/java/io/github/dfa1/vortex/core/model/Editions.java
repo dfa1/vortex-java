@@ -9,21 +9,23 @@ import java.util.Set;
 /// Catalog of Vortex [Edition]s, mirroring the Rust reference's first-party declarations
 /// (`vortex-edition/src/declarations/`, plus the plugin families declared in
 /// `encodings/*/src/editions.rs`) at the release vortex-java interoperates with: vortex
-/// 0.86.1, the pinned `vortex-jni` version. `EditionCatalogParityIntegrationTest` parses those
+/// 0.95.0, the pinned `vortex-jni` version. `EditionCatalogParityIntegrationTest` parses those
 /// declarations and fails the build if this catalog drifts from them (issue #441).
 ///
-/// Three families exist: `core` (frozen, the default writer target), `preview` (opt-in components
-/// awaiting adoption into `core`; its one edition is still empty) and `zstd` (declared by Rust's
-/// `vortex-zstd` plugin crate, not the core declarations; opt-in). Membership is
+/// Four families exist: `core` (frozen, the default writer target), `preview` (opt-in components
+/// awaiting adoption into `core`), `zstd` (declared by Rust's `vortex-zstd` plugin crate, not the
+/// core declarations; opt-in) and `unstable` (a draft edition that never freezes). Membership is
 /// additive — an edition's full member set is the union of everything it and every earlier
 /// edition of the same family added; see [#cumulativeMembers(Edition)].
 ///
 /// Rust editions also gate layouts, extension dtypes and zone-map aggregates; this catalog models
 /// array encodings only, so `core2026.08.0` (which adds only the `vortex.zoned` layout and the
-/// zone-map aggregates) has no members here. Encodings in no edition at all — `fastlanes.delta`,
-/// `vortex.patched` — are writable only with the guard turned off, as in Rust.
+/// zone-map aggregates) has no members here, nor does `unstable` (only the `vortex.duration`
+/// dtype). An encoding in no edition at all, such as `vortex.patched`, is writable only with the
+/// guard turned off, as in Rust.
 ///
-/// vortex-java implements every encoding in the catalog; `vortex.parquet.variant` and
+/// vortex-java implements every encoding in the catalog except `preview2026.11.0`'s
+/// `vortex.decimal_byte_parts.v2` and `vortex.widen` (#662); `vortex.parquet.variant` and
 /// `vortex.zstd_buffers` are read only.
 public final class Editions {
 
@@ -75,10 +77,22 @@ public final class Editions {
             new EditionId(EditionFamily.CORE, YearMonth.of(2026, 8), 3),
             Set.of(EncodingId.VORTEX_PARQUET_VARIANT, EncodingId.VORTEX_VARIANT));
 
-    /// The August 2026 draft edition of the `preview` family. Empty in Rust too: no component has
-    /// entered preview yet.
+    /// The first `preview` edition, adding FastLanes delta (Rust also adds the
+    /// `vortex.uncompressed_size_in_bytes` aggregate here, which this catalog does not model).
     public static final Edition PREVIEW_2026_08_0 = new Edition(
             new EditionId(EditionFamily.PREVIEW, YearMonth.of(2026, 8), 0),
+            Set.of(EncodingId.FASTLANES_DELTA));
+
+    /// The November 2026 `preview` edition, adding byte parts with lower parts and the narrower
+    /// stored child of an integer or decimal.
+    public static final Edition PREVIEW_2026_11_0 = new Edition(
+            new EditionId(EditionFamily.PREVIEW, YearMonth.of(2026, 11), 0),
+            Set.of(EncodingId.VORTEX_DECIMAL_BYTE_PARTS_V2, EncodingId.VORTEX_WIDEN));
+
+    /// The draft edition of the `unstable` family, which never freezes. It adds only the
+    /// `vortex.duration` extension dtype in Rust, so it has no members here.
+    public static final Edition UNSTABLE_2026_10_0 = new Edition(
+            new EditionId(EditionFamily.UNSTABLE, YearMonth.of(2026, 10), 0),
             Set.of());
 
     /// The February 2026 draft edition of the `zstd` family, declared by Rust's `vortex-zstd` plugin:
@@ -94,7 +108,8 @@ public final class Editions {
     /// queried id.
     public static final List<Edition> ALL = List.of(
             CORE_2025_05_0, CORE_2025_06_0, CORE_2025_10_0, CORE_2026_08_0, CORE_2026_08_1,
-            CORE_2026_08_2, CORE_2026_08_3, PREVIEW_2026_08_0, ZSTD_2026_02_0);
+            CORE_2026_08_2, CORE_2026_08_3, PREVIEW_2026_08_0, PREVIEW_2026_11_0, UNSTABLE_2026_10_0,
+            ZSTD_2026_02_0);
 
     private Editions() {
     }

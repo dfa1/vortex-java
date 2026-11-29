@@ -77,9 +77,9 @@ class ReadRegistryTest {
 
     @Test
     void decodeEncodingInNoEditionWithoutDecoder_saysUnknownToAllEditions() {
-        // Given — Rust declares fastlanes.delta in no edition
+        // Given — Rust declares vortex.patched in no edition
         ReadRegistry sut = ReadRegistry.empty();
-        ArrayNode node = new ArrayNode(EncodingId.FASTLANES_DELTA,
+        ArrayNode node = new ArrayNode(EncodingId.VORTEX_PATCHED,
                 MemorySegment.ofArray(new byte[0]), new ArrayNode[0], new int[0]);
         DecodeContext ctx = new DecodeContext(node, DTypes.I32, 0L,
                 new MemorySegment[0], sut, Arena.ofAuto());

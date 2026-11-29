@@ -521,8 +521,8 @@ final class SegmentEncoder {
         // Rust's SequenceScheme: an exact integer arithmetic sequence costs two scalars (#507).
         codecs.add(new SequenceEncodingEncoder());
         codecs.add(new RleEncodingEncoder());
-        // Delta is in no edition ("no edition includes fastlanes.delta yet"), so like Rust's
-        // DeltaScheme it competes only when the edition guard is off (WriteOptions#withoutEditions).
+        // Delta is in preview2026.08.0 (Rust 0.95), so like Rust's DeltaScheme it competes only when
+        // that edition is enabled or the edition guard is off (WriteOptions#withoutEditions).
         Set<EncodingId> allowed = editionAllowed(options.editions());
         if (allowed.isEmpty() || allowed.contains(EncodingId.FASTLANES_DELTA)) {
             codecs.add(new DeltaEncodingEncoder());

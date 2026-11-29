@@ -174,7 +174,7 @@ decimals ([#430](https://github.com/dfa1/vortex-java/pull/430)) and nulls in nul
 | `vortex.datetimeparts`      | `DateTimePartsEncodingDecoder`   | `DateTimePartsEncodingEncoder`   | ✅      | ✅      |                                                                       |
 | `vortex.pco`                | `PcoEncodingDecoder`             | `PcoEncodingEncoder`             | ✅      | ✅      | Decode: all modes. Encode: Classic + Consecutive (orders 1–7) delta + IntMult, in Rust's chunk/page layout and byte-identical to pco 1.0.1 for those; FloatMult/FloatQuant and Lookback deferred |
 | `fastlanes.bitpacked`       | `BitpackedEncodingDecoder`       | `BitpackedEncodingEncoder`       | ✅      | ✅      | Unsigned integer PTypes. Patches are written as Rust's `compress_patches` leaves them: narrowed indices, values as a `vortex.constant` when all equal, and per-1024-value chunk offsets |
-| `fastlanes.delta`           | `DeltaEncodingDecoder`           | `DeltaEncodingEncoder`           | ✅      | ✅      | Integer PTypes. In no edition: cascading writes offer it (bases/deltas cascaded, as Rust's `DeltaScheme`) only with `WriteOptions.withoutEditions()` |
+| `fastlanes.delta`           | `DeltaEncodingDecoder`           | `DeltaEncodingEncoder`           | ✅      | ✅      | Integer PTypes. In `preview2026.08.0` (Rust 0.95): cascading writes offer it (bases/deltas cascaded, as Rust's `DeltaScheme`) only when that edition is enabled (`WriteOptions.withEdition(Editions.PREVIEW_2026_08_0)`) or with `WriteOptions.withoutEditions()` |
 | `fastlanes.for`             | `FrameOfReferenceEncodingDecoder`| `FrameOfReferenceEncodingEncoder`| ✅      | ✅      | Integer PTypes                                                        |
 | `fastlanes.rle`             | `RleEncodingDecoder`             | `RleEncodingEncoder`             | ✅      | ✅      | Chunk-based RLE. Integers and floats (Rust's int and float RLE schemes); float runs compare raw bits, so -0.0 and NaN payloads round-trip. Cascades values/indices/offsets; the indices never become a `vortex.runend`, as Rust 0.95 bars it there |
 | `vortex.patched`            | `PatchedEncodingDecoder`         | `PatchedEncodingEncoder`         | ✅      | ✅      | Primitive PTypes; base + chunked patches (1024-elem blocks)            |
@@ -319,15 +319,16 @@ guarantee once frozen (ADR 0023) — a write-time/read-time policy, not part of 
 | `core2026.08.1` | `core` | `vortex.onpair` |
 | `core2026.08.2` | `core` | `vortex.map` |
 | `core2026.08.3` | `core` | `vortex.variant`, `vortex.parquet.variant` (read only) — **default write target** |
-| `preview2026.08.0` | `preview` | nothing yet |
+| `preview2026.08.0` | `preview` | `fastlanes.delta` |
+| `preview2026.11.0` | `preview` | `vortex.decimal_byte_parts.v2`, `vortex.widen` (neither read nor written yet, [#662](https://github.com/dfa1/vortex-java/issues/662)) |
+| `unstable2026.10.0` | `unstable` | no encoding; Rust adds the `vortex.duration` dtype. A draft that never freezes |
 | `zstd2026.02.0` | `zstd` | `vortex.zstd_buffers` (read only; buffer-level Zstd for GPU decode; declared by Rust's `vortex-zstd` plugin, opt-in) |
 
-Mirrors Rust's `vortex-edition` declarations at Rust 0.88.0, the tag the Rust fixtures pin; Rust 0.95.0 adds
-`preview2026.11.0`, not yet in the catalog ([#662](https://github.com/dfa1/vortex-java/issues/662)).
+Mirrors Rust's `vortex-edition` declarations at the pinned vortex-jni release (0.95.0);
 `EditionCatalogParityIntegrationTest` fails the build on drift. `core` editions are frozen with a
 forever read-compatibility guarantee; `preview` holds opt-in components not yet adopted by `core`;
 `zstd` is declared by Rust's `vortex-zstd` plugin crate rather than the core declarations, and is
-never enabled by default.
+never enabled by default; `unstable` has no compatibility guarantee at all.
 Zone maps follow the edition too. A write targeting `core2026.08.0` or later (the default)
 emits Rust's `vortex.zoned` with fixed 8192-row zones and the aggregate set vortex-jni writes;
 earlier targets emit the legacy `vortex.stats`, one zone per `writeChunk` batch. vortex-java
