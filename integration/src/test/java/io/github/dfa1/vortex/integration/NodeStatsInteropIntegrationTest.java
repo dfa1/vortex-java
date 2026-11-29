@@ -41,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// encoding passes on some of them: integers keep min, max, `is_constant`, `null_count` and the
 /// uncompressed size under `vortex.primitive` and `fastlanes.bitpacked`; floats and strings keep none
 /// under ALP, FSST or onpair. A sequence carries its sorted flags, and the validity bitmap of a
-/// nullable integer its true count.
+/// nullable integer its true count. FSST's codes offsets are sorted and bounded whatever they compress
+/// to, as Rust's `VarBinArray` validation sets those stats on them (#708).
 class NodeStatsInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();
@@ -180,31 +181,15 @@ class NodeStatsInteropIntegrationTest {
         // When
         List<String> result = EncodingTrees.withStats(java);
 
-        // Then — every flat segment's root, and the whole tree (children and zone table) of the columns
-        // whose encodings do not depend on how each writer trains its string symbol table
-        assertThat(flatRoots(result)).isEqualTo(flatRoots(expected));
+        // Then — the whole tree of every column, its children and zone table included: the FSST symbol
+        // table is Rust's byte for byte (#583), so the string children carry Rust's stats too (#708)
         List<List<String>> expectedColumns = columns(expected);
         List<List<String>> resultColumns = columns(result);
         assertThat(resultColumns).hasSameSizeAs(expectedColumns);
-        for (int c : new int[]{0, 1, 2, 3, 4, 8, 9, 10, 11, 12}) {
+        for (int c = 0; c < expectedColumns.size(); c++) {
             assertThat(resultColumns.get(c)).as("column %d", c).isEqualTo(expectedColumns.get(c));
         }
-        // the zone table of `high` holds three bounds, which Rust's trained symbol table compresses and ours
-        // does not: the string children depend on the trained table, which is not ported byte for byte
-        for (int c = 0; c < expectedColumns.size(); c++) {
-            if (c == 6) {
-                continue;
-            }
-            assertThat(zoneTable(resultColumns.get(c))).as("zone table of column %d", c)
-                    .isEqualTo(zoneTable(expectedColumns.get(c)));
-        }
-    }
-
-    /// The lines of a column's stats-table segment: the last flat under the zoned layout. A constant
-    /// column has none: Rust 0.95 writes it as one constant chunk, not zoned.
-    private static List<String> zoneTable(List<String> column) {
-        int start = column.lastIndexOf("    vortex.flat");
-        return start < 0 ? List.of() : column.subList(start, column.size());
+        assertThat(result).isEqualTo(expected);
     }
 
     /// The tree lines of each top-level column, in file order.
@@ -217,16 +202,5 @@ class NodeStatsInteropIntegrationTest {
             columns.getLast().add(line);
         }
         return columns;
-    }
-
-    /// The root node line of every flat segment, in file order.
-    private static List<String> flatRoots(List<String> tree) {
-        List<String> roots = new java.util.ArrayList<>();
-        for (int i = 0; i + 1 < tree.size(); i++) {
-            if (tree.get(i).strip().equals("vortex.flat")) {
-                roots.add(tree.get(i + 1).strip());
-            }
-        }
-        return roots;
     }
 }

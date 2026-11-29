@@ -198,6 +198,10 @@ it cascades into alike:
 | bool | `vortex.bool` | `is_constant`, `uncompressed_size_in_bytes` |
 | any | any other encoding (`vortex.alp`, `vortex.alprd`, `vortex.fsst`, `vortex.onpair`, `vortex.constant`, `fastlanes.for`, `vortex.dict`, strings, ...) | none |
 
+A parent can set stats on a child it rebuilds around, as Rust's constructors keep what they validate: FSST's codes
+offsets carry `is_sorted`, and `min`/`max` (the first and last offset), on top of what their own encoding keeps,
+whatever they compressed to, a `vortex.sequence` included, as Rust's `VarBinArray` validation sets them ([#708](https://github.com/dfa1/vortex-java/issues/708)).
+
 So a Java-written string column has no bound in its flat segments, as a Rust-written one has none:
 `VortexReader.columnStats()` reports no string `min`/`max` for either, and a string bound lives only in the
 zoned layout's stats table. A decimal column's min and max are decoded from the zone table too: `columnStats()` reports them and

@@ -7,6 +7,7 @@ import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.PTypeIO;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoFSSTMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.fsst.Compressor;
 import io.github.dfa1.vortex.fsst.CompressorBuilder;
 
@@ -106,7 +107,7 @@ public final class FsstEncodingEncoder implements EncodingEncoder {
         }
 
         EncodeNode uncompLensNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, 3);
-        EncodeNode codesOffNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, 4);
+        EncodeNode codesOffNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, 4).withStats(codesOffsetsStats(c));
         EncodeNode root = new EncodeNode(
                 EncodingId.VORTEX_FSST,
                 MemorySegment.ofArray(c.metaBytes()),
@@ -160,8 +161,18 @@ public final class FsstEncodingEncoder implements EncodingEncoder {
                 List.of(EncodedBuffer.of(c.symBuf(), PType.U64), EncodedBuffer.bytes(c.symLenBuf()),
                         EncodedBuffer.bytes(c.compBuf())),
                 List.of(new ChildSlot(new DType.Primitive(c.uncompLenPType(), false), uncompLens, 0, SELF),
-                        new ChildSlot(new DType.Primitive(c.codesOffPType(), false), codesOffsets, 1, SELF)),
+                        new ChildSlot(new DType.Primitive(c.codesOffPType(), false), codesOffsets, 1, SELF,
+                                codesOffsetsStats(c))),
                 stats != null ? stats.min() : null, stats != null ? stats.max() : null, true);
+    }
+
+    /// The stats Rust sets on the codes offsets, whatever they were compressed to: rebuilding the
+    /// codes `VarBinArray` around them validates them (`validate_offset_slice`), which keeps the
+    /// checked facts as exact stats. The offsets are sorted, so they run from the first offset to
+    /// the last. They are unsigned, so both bounds are `uint64` scalars.
+    private static NodeStats codesOffsetsStats(Fsst c) {
+        return new NodeStats(ProtoScalarValue.ofUint64Value(c.codesOffsets()[0]),
+                ProtoScalarValue.ofUint64Value(c.codesOffsets()[c.n()]), null, true, null, null, null, null);
     }
 
     /// The FSST-specific product of compression: the symbol-table buffers, the wire code stream, the
