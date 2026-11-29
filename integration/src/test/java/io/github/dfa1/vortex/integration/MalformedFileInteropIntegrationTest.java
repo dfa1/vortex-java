@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.integration;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.vortex.api.DataSource;
@@ -10,17 +11,21 @@ import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.model.ArrayStats;
+import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.VortexReader;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URISyntaxException;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Objects;
 
 /// Files the Jazzer `scanMalformedFile` target produced (#493) that once escaped vortex-java as a
@@ -62,6 +67,27 @@ class MalformedFileInteropIntegrationTest {
         // When / Then
         assertThatThrownBy(() -> scanJni(file)).as("vortex-jni").isInstanceOf(Exception.class);
         assertThatThrownBy(() -> scanJava(file)).as("vortex-java").isInstanceOf(VortexException.class);
+    }
+
+    /// A zone table claiming 721M zones over 1,100 rows: vortex-jni refuses the zoned layout ("zone
+    /// count must cover 1100 rows of 8192-row zones"), and vortex-java built one `ArrayStats` per
+    /// claimed zone for `columnStats` and ran out of heap. It now reports no zone stats, as for any
+    /// zone map that disagrees with its layout.
+    @Test
+    void zoneCountDisagreeingWithTheRows_jniRefusesIt_javaReportsNoZoneStats() throws Exception {
+        // Given
+        Path file = Path.of(Objects.requireNonNull(
+                getClass().getResource("/fixtures/malformed/zone-table-more-zones-than-rows.vortex")).toURI());
+
+        // When
+        Map<ColumnName, ArrayStats> result;
+        try (VortexReader reader = VortexReader.open(file)) {
+            result = reader.columnStats();
+        }
+
+        // Then
+        assertThatThrownBy(() -> scanJni(file)).as("vortex-jni").hasMessageContaining("zone count must cover");
+        assertThat(result.get(ColumnName.of("v"))).isEqualTo(ArrayStats.empty());
     }
 
     private static void scanJava(Path file) throws Exception {

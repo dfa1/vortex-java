@@ -723,6 +723,14 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         if (nZones < 0 || nZones > Integer.MAX_VALUE) {
             return null;
         }
+        // The zone count must agree with the layout before anything is built per zone, as pruning
+        // already requires (Rust's ZonedReader refuses such a layout: "zoned layout zone count must
+        // cover N rows"). The table's stats can be constants that cost no bytes whatever the
+        // claimed count, while the loop below builds one ArrayStats per zone: a 3 KB file claiming
+        // 721M zones over 1,100 rows ran the heap out (fuzz finding).
+        if (zoneStarts(zoned, (int) nZones) == null) {
+            return null;
+        }
         SegmentSpec spec = file.footer().segmentSpecs().get(segIdx);
         try (Arena tableArena = Arena.ofConfined()) {
             Array decoded = file.decodeSegment(spec, statsDtype, nZones, tableArena);
