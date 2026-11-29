@@ -13,6 +13,7 @@ import dev.vortex.api.Partition;
 import dev.vortex.api.Scan;
 import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
+import dev.vortex.api.VortexWriteSummary;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
@@ -24,12 +25,17 @@ import io.github.dfa1.vortex.parquet.ParquetExporter;
 import io.github.dfa1.vortex.parquet.ParquetImporter;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.WriteSummary;
+import org.apache.arrow.c.ArrowArray;
+import org.apache.arrow.c.ArrowSchema;
+import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.TimeStampVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Schema;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +46,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
@@ -195,6 +202,74 @@ class ParquetImportInteropIntegrationTest {
         assertThat(all).containsExactly(expected);
         assertThat(filtered).containsExactlyElementsOf(Arrays.stream(expected).filter(Objects::nonNull).toList());
         assertThat(range).containsExactly(Arrays.copyOfRange(expected, 1000, 20_000));
+    }
+
+    /// The summary an import returns (#728) is the file vortex-jni opens: its size and row count, and
+    /// per column the null and NaN counts and bounds Rust's writer reports for the same rows (written
+    /// again by vortex-jni from its own read of the imported file). Nulls, a NaN and a text value past
+    /// the 64-byte bound cut cover each statistic; small chunks make the import write several.
+    @Test
+    void importSummary_matchesWhatJniReadsAndWrites(@TempDir Path tmp) throws Exception {
+        // Given
+        long[] longs = new long[ROWS];
+        double[] doubles = new double[ROWS];
+        byte[][] bytes = new byte[ROWS][];
+        boolean[] nulls = new boolean[ROWS];
+        for (int i = 0; i < ROWS; i++) {
+            longs[i] = i * 3L - 500;
+            doubles[i] = i == 77 ? Double.NaN : i * 0.25;
+            nulls[i] = i % 9 == 0;
+            String text = i == 5 ? "z".repeat(80) : "row-" + i;
+            bytes[i] = nulls[i] ? new byte[0] : text.getBytes(StandardCharsets.UTF_8);
+        }
+        Path parquet = tmp.resolve("summary.parquet");
+        FileSchema schema = FileSchema.builder("schema")
+                .primitive("n", PhysicalType.INT64, RepetitionType.REQUIRED, primitive -> { })
+                .primitive("d", PhysicalType.DOUBLE, RepetitionType.OPTIONAL, primitive -> { })
+                .primitive("s", PhysicalType.BYTE_ARRAY, RepetitionType.OPTIONAL,
+                        primitive -> primitive.logicalType(new LogicalType.StringType()))
+                .build();
+        try (ParquetFileWriter writer = ParquetFileWriter.create(OutputFile.of(parquet), schema)) {
+            writer.columnWriter().writeBatch(batch -> batch.longs(0, longs).doubles(1, doubles, nulls)
+                    .bytes(2, bytes, nulls));
+        }
+        Path imported = tmp.resolve("imported.vortex");
+
+        // When
+        WriteSummary result = ParquetImporter.importParquet(parquet, imported,
+                ImportOptions.defaults().withChunkSize(5000));
+
+        // Then
+        assertThat(result.fileSize()).isEqualTo(Files.size(imported));
+        assertThat(result.rowCount()).isEqualTo(ROWS);
+        try (DataSource ds = DataSource.open(SESSION, imported.toAbsolutePath().toUri().toString())) {
+            assertThat(ds.rowCount().asOptional()).hasValue(result.rowCount());
+            VortexWriteSummary jni = rewriteWithJni(ds, tmp.resolve("jni.vortex"));
+            List<ColumnName> names = List.of(ColumnName.of("n"), ColumnName.of("d"), ColumnName.of("s"));
+            assertThat(WriteSummaryInteropIntegrationTest.columns(result))
+                    .isEqualTo(WriteSummaryInteropIntegrationTest.columns(jni, names));
+        }
+    }
+
+    /// Writes every row vortex-jni reads from `ds` with vortex-jni's own writer.
+    private static VortexWriteSummary rewriteWithJni(DataSource ds, Path out) throws IOException {
+        Schema schema = ds.arrowSchema(ALLOCATOR);
+        try (dev.vortex.api.VortexWriter writer = dev.vortex.api.VortexWriter.builder(SESSION,
+                out.toAbsolutePath().toUri().toString(), schema, ALLOCATOR).build()) {
+            Scan scan = ds.scan(ScanOptions.builder().build());
+            while (scan.hasNext()) {
+                try (ArrowReader reader = scan.next().scanArrow(ALLOCATOR)) {
+                    while (reader.loadNextBatch()) {
+                        try (ArrowArray array = ArrowArray.allocateNew(ALLOCATOR);
+                             ArrowSchema arrowSchema = ArrowSchema.allocateNew(ALLOCATOR)) {
+                            Data.exportVectorSchemaRoot(ALLOCATOR, reader.getVectorSchemaRoot(), null, array, arrowSchema);
+                            writer.writeBatch(array.memoryAddress(), arrowSchema.memoryAddress());
+                        }
+                    }
+                }
+            }
+            return writer.finish();
+        }
     }
 
     private static Path toParquet(Path tmp, DType.Extension dtype, List<Instant> values) throws IOException {

@@ -81,7 +81,7 @@ class WriteSummaryInteropIntegrationTest {
 
         // Then
         assertThat(result.rowCount()).isEqualTo(jni.rowCount());
-        assertThat(columns(result)).isEqualTo(columns(jni));
+        assertThat(columns(result)).isEqualTo(columns(jni, NAMES));
     }
 
     @Test
@@ -213,7 +213,8 @@ class WriteSummaryInteropIntegrationTest {
 
     // ── comparison ──────────────────────────────────────────────────────────
 
-    private static List<String> columns(WriteSummary summary) {
+    /// Each column of `summary` as one line, spelled as [#columns(VortexWriteSummary, List)] spells vortex-jni's.
+    static List<String> columns(WriteSummary summary) {
         List<String> out = new ArrayList<>();
         for (Map.Entry<ColumnName, WriteSummary.Column> e : summary.columns().entrySet()) {
             ArrayStats s = e.getValue().stats();
@@ -223,10 +224,11 @@ class WriteSummaryInteropIntegrationTest {
         return out;
     }
 
-    private static List<String> columns(VortexWriteSummary summary) {
+    /// Each column of vortex-jni's `summary` as one line, named by its index into `names`.
+    static List<String> columns(VortexWriteSummary summary, List<ColumnName> names) {
         List<String> out = new ArrayList<>();
         for (VortexColumnStatistics c : summary.columnStatistics()) {
-            out.add(NAMES.get(c.columnIndex()) + ": nulls=" + count(c.nullValueCount()) + " nans=" + count(c.nanValueCount())
+            out.add(names.get(c.columnIndex()) + ": nulls=" + count(c.nullValueCount()) + " nans=" + count(c.nanValueCount())
                     + " lower=" + text(c.lowerBound()) + " upper=" + text(c.upperBound()));
         }
         return out;

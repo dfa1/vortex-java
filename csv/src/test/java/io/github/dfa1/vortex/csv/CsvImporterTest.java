@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.csv;
 
+import io.github.dfa1.vortex.core.model.ArrayStats;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -12,6 +13,7 @@ import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.WriteSummary;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -68,6 +70,27 @@ class CsvImporterTest {
                 }
             }
         }
+    }
+
+    /// The import returns the writer's summary (#728), so a caller need not reopen the file for its
+    /// size or statistics. The empty `id` cell checks the summary carries the null the CSV holds.
+    @Test
+    void returnsTheSummaryOfTheWrittenFile(@TempDir Path tmp) throws Exception {
+        // Given
+        Path csv = tmp.resolve("data.csv");
+        Files.writeString(csv, "id,name\n1,Alice\n,Bob\n3,Carol\n");
+        Path vortex = tmp.resolve("data.vortex");
+
+        // When
+        WriteSummary result = CsvImporter.importCsv(csv, vortex);
+
+        // Then
+        assertThat(result.fileSize()).isEqualTo(Files.size(vortex));
+        assertThat(result.rowCount()).isEqualTo(3);
+        assertThat(result.columns()).containsOnlyKeys(ColumnName.of("id"), ColumnName.of("name"));
+        assertThat(result.columns().get(ColumnName.of("id")).stats())
+                .extracting(ArrayStats::nullCount, ArrayStats::min, ArrayStats::max)
+                .containsExactly(1L, 1L, 3L);
     }
 
     @Test

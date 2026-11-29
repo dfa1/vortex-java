@@ -24,6 +24,7 @@ import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
+import io.github.dfa1.vortex.writer.WriteSummary;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -35,6 +36,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -612,6 +614,26 @@ class ParquetImporterTest {
                 assertThat(schema.fieldNames()).contains(ColumnName.of("c_customer_sk"), ColumnName.of("c_first_name"));
                 assertThat(reader.layout().rowCount()).isEqualTo(100L);
             }
+        }
+
+        /// The import returns the writer's summary (#728): the fixture's 100 rows, one entry per
+        /// column, and the size of the file on disk, so a caller need not reopen it.
+        @Test
+        void importsFixture_returnsTheSummaryOfTheWrittenFile(@TempDir Path tmp) throws Exception {
+            // Given
+            Path vortex = tmp.resolve("out.vortex");
+
+            // When
+            WriteSummary result = ParquetImporter.importParquet(fixture(), vortex);
+
+            // Then
+            assertThat(result.fileSize()).isEqualTo(Files.size(vortex));
+            assertThat(result.rowCount()).isEqualTo(100L);
+            try (VortexReader reader = VortexReader.open(vortex)) {
+                assertThat(result.columns().keySet())
+                        .containsExactlyElementsOf(((DType.Struct) reader.dtype()).fieldNames());
+            }
+            assertThat(result.columns().get(ColumnName.of("c_customer_sk")).stats().nullCount()).isZero();
         }
 
         @Test
