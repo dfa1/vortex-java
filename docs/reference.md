@@ -394,15 +394,16 @@ targeted edition is ever persisted into a `.vortex` file.
 |--------------------------------------|------------------------------------------------------------------------------|
 | `CORE_2025_05_0` … `CORE_2026_08_3` | The frozen `core` editions (forever read-compatibility guarantee)           |
 | `PREVIEW_2026_08_0`                  | The first `preview` edition: opt-in components not yet in `core` (`fastlanes.delta`) |
-| `PREVIEW_2026_11_0`                  | `vortex.decimal_byte_parts.v2` and `vortex.widen`, which vortex-java neither reads nor writes yet (#662) |
+| `PREVIEW_2026_11_0`                  | `vortex.decimal_byte_parts.v2` and `vortex.widen`, both read only |
 | `UNSTABLE_2026_10_0`                 | The `unstable` family's never-frozen draft edition; no encoding members (Rust adds only a dtype) |
 | `ZSTD_2026_02_0`                     | The `zstd` family's draft edition (`vortex.zstd_buffers`), declared by Rust's `vortex-zstd` plugin |
 | `ALL`                                | Every declared edition, in Rust's declaration order                          |
 | `cumulativeMembers(Edition)`         | The edition's own additions plus every earlier same-family edition's         |
 | `owningEdition(EncodingId)`          | The edition an id first joined, or empty if it belongs to none               |
 
-vortex-java implements every encoding in the catalog except `preview2026.11.0`'s; `vortex.parquet.variant`
-and `zstd`'s `vortex.zstd_buffers` are read only.
+vortex-java implements every encoding in the catalog; `vortex.parquet.variant`, `zstd`'s
+`vortex.zstd_buffers` and `preview2026.11.0`'s `vortex.decimal_byte_parts.v2` and `vortex.widen` are
+read only.
 `vortex.patched` belongs to no edition, as in Rust.
 
 ### Writer integration (`WriteOptions#editions()`)

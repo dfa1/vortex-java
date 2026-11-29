@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `ParquetImporter`, `CsvImporter` and `JdbcImporter` return the `WriteSummary` of the file they write. ([#728](https://github.com/dfa1/vortex-java/issues/728))
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
 
 ### Changed
 - The edition catalog matches Rust 0.95: `fastlanes.delta` joins `preview2026.08.0`, and `preview2026.11.0` and the `unstable` family are declared. ([#662](https://github.com/dfa1/vortex-java/issues/662))
@@ -58,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a file over HTTP follows redirects (`Redirect.NORMAL`), so hosts that answer with a 302/307 to their storage CDN (e.g. Hugging Face's `/resolve/`) work. ([#742](https://github.com/dfa1/vortex-java/issues/742))
 - A `416` to the opening suffix `Range` retries once with the total from `Content-Range: bytes */<total>`, so files smaller than 65 KiB open from servers (e.g. Hugging Face's storage) that reject over-long suffix ranges. ([#741](https://github.com/dfa1/vortex-java/issues/741))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - A struct column is written as Rust's `vortex.struct` layout, each field chunked and compressed on its own, so files are smaller and a reader can prune one field. ([#724](https://github.com/dfa1/vortex-java/issues/724))
 - Tested against vortex-jni 0.95.0, up from 0.91.0. ([#730](https://github.com/dfa1/vortex-java/pull/730), [#768](https://github.com/dfa1/vortex-java/pull/768))
@@ -66,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Thanks to @bfs2021 for the HTTP redirect and `416` retry fixes ([#741](https://github.com/dfa1/vortex-java/issues/741), [#742](https://github.com/dfa1/vortex-java/issues/742)), and to @prajwalpoojari04 ([#754](https://github.com/dfa1/vortex-java/pull/754)), @Contributerr27 ([#757](https://github.com/dfa1/vortex-java/pull/757)) and @jay23606 ([#770](https://github.com/dfa1/vortex-java/pull/770)) for their cleanups.
 
 ## [0.20.0] — 2026-11-10
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - `EncodeContext` has a new last component, `trace`, so code calling its canonical constructor passes `EncodeTrace.NONE`. ([#601](https://github.com/dfa1/vortex-java/issues/601))
@@ -95,6 +104,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VortexWriter.finish()` returns a `WriteSummary` with the file size, row count and each column's compressed size and statistics, so a write needs no read to learn them; `close()` after it does nothing. ([#664](https://github.com/dfa1/vortex-java/issues/664))
 
 ## [0.19.1] — 2026-11-07
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - `VortexWriter` is split into smaller internal parts and writes byte-identical files. ([#663](https://github.com/dfa1/vortex-java/issues/663))
@@ -141,6 +154,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ScanIterator.chunkStats` is public: each chunk's own array stats, which carry a string column's exact min/max where the zone map only bounds it. ([#608](https://github.com/dfa1/vortex-java/pull/608))
 - `vortex explore` shows what is in a file: null %, min/max and a zone sparkline per column at once, then each column's total, mean, distinct count and value counts or histogram, served to the browser or written to one HTML file with `--html`. ([#608](https://github.com/dfa1/vortex-java/pull/608))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** `RowFilter` is renamed `ScanFilter`, matching `ScanOptions`. ([#598](https://github.com/dfa1/vortex-java/pull/598))
 - **Breaking:** a filtered scan returns only the rows that match, and a limit counts those rows, as Rust's scan does; the filter only skipped whole chunks before, so a scan returned their non-matching rows too and a limit could cut matching ones. ([#598](https://github.com/dfa1/vortex-java/pull/598))
@@ -178,6 +195,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `VortexWriter` accepts a `Utf8` column as its UTF-8 bytes (`byte[][]`), skipping the per-string encoding; malformed UTF-8 is rejected. ([#590](https://github.com/dfa1/vortex-java/pull/590))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** SQL identifiers are quoted with double quotes, as IntelliJ and DBeaver generate them, instead of back-ticks, so opening a table or sorting its grid works; write `"date"` where you wrote `` `date` ``. ([#588](https://github.com/dfa1/vortex-java/pull/588))
 - **Breaking:** the `ScanIterator` constructor and the reader's Pco helpers (`PcoTansDecoder`, `PcoBin`, `LeBitReader`) are no longer public, and the built-in extension codecs are reached only through their `INSTANCE`. ([4ba6ea12](https://github.com/dfa1/vortex-java/commit/4ba6ea12))
@@ -203,6 +224,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vortex.json` and the `vortex.st.*` geometry columns open without a decoder and read as their storage, as vortex-jni reads them. ([#547](https://github.com/dfa1/vortex-java/pull/547))
 - The CLI takes `--allow-unknown` to open files with extension types it has no decoder for, and CSV `ExportOptions.withReadRegistry` picks the registry an export opens the file with. ([#547](https://github.com/dfa1/vortex-java/pull/547))
 - Custom extension types: register an `ExtensionDecoder` on `ReadRegistry` and an `ExtensionEncoder` on `WriteRegistry`, with a `validate` hook on both sides, and `Chunk.as` decodes any registered type. ([#530](https://github.com/dfa1/vortex-java/issues/530))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - **Breaking:** `ArrayStats` has one component per field of Rust's array stats, so `minExact`, `maxExact`, `isSorted`, `isStrictSorted`, `isConstant`, `uncompressedSizeInBytes` and `nanCount` are read from the file and `trueCount` is gone (a bool column's true count is its `sum`). ([#581](https://github.com/dfa1/vortex-java/pull/581))
@@ -268,6 +293,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.17.2] — 2026-10-17
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - Cascading writes allocate about 13% less and run faster, from cheaper ALP-RD encoding, dictionary string statistics and float statistics. ([#543](https://github.com/dfa1/vortex-java/pull/543))
 - The opt-in Vector API kernels now sum floats and check 64-bit overflow exactly as Rust does. ([#535](https://github.com/dfa1/vortex-java/issues/535))
@@ -276,6 +305,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Opt-in Vector API kernels for min/max, sums, run counting, widening and bit-packing, enabled by `--add-modules jdk.incubator.vector` (over 10× faster on byte and short columns); float sums and 64-bit overflow checks differ slightly from Rust's order, see `docs/compatibility.md`. ([#516](https://github.com/dfa1/vortex-java/issues/516))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - Pco encodes 16-bit ramps (and any data suiting second-order or higher consecutive delta) about 13× smaller, matching pco 1.0.1. ([#520](https://github.com/dfa1/vortex-java/issues/520))
@@ -294,6 +327,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vortex import --compact` and `WriteOptions#withCompact` follow Rust's compact preset: Zstandard for text and Pco for numbers compete in the cascade, e.g. a 4.6M-row ClinVar summary 392 → 251 MB. ([#510](https://github.com/dfa1/vortex-java/pull/510))
 - Every `vortex` subcommand takes `--timing`, which prints the elapsed time to stderr without counting the JVM's start-up. ([#507](https://github.com/dfa1/vortex-java/issues/507))
 - `vortex select` takes `--where "<expr>"` (repeatable) to print only some columns of the rows that match, e.g. one price column over a time interval. ([#507](https://github.com/dfa1/vortex-java/issues/507))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - **Breaking:** all options types (`WriteOptions`, `ScanOptions`, and the CSV, Parquet and JDBC import and export options) have a private constructor: start from `defaults()` (or `ScanOptions.all()`) and adjust with `withXxx`; `ScanOptions` and the import/export options are classes, not records. ([#514](https://github.com/dfa1/vortex-java/pull/514))
@@ -328,6 +365,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zone-map metadata varint whose 10th byte exceeds 1 is rejected instead of silently truncated. ([#504](https://github.com/dfa1/vortex-java/pull/504))
 
 ## [0.16.0] — 2026-10-09
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - Bit-packing encodes about 45% faster. ([#475](https://github.com/dfa1/vortex-java/issues/475))
@@ -375,6 +416,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VortexWriter` writes decimal columns. ([#434](https://github.com/dfa1/vortex-java/pull/434))
 - Read and write `vortex.onpair`. ([#425](https://github.com/dfa1/vortex-java/issues/425))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - Low-cardinality `Binary` columns are written as a global dictionary, as Rust does. ([#443](https://github.com/dfa1/vortex-java/pull/443))
 - Cascading writes offer `vortex.zigzag` and `fastlanes.rle`, with Rust's exclusions. ([#436](https://github.com/dfa1/vortex-java/pull/436), [#437](https://github.com/dfa1/vortex-java/pull/437))
@@ -400,6 +445,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - vortex-jni no longer aborts the JVM on filtered or row-range reads of vortex-java files. ([#418](https://github.com/dfa1/vortex-java/issues/418))
 - Filtered vortex-jni reads of zone-mapped vortex-java files no longer return too few rows. ([#418](https://github.com/dfa1/vortex-java/issues/418))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** removed `WriteOptions#chunkSize`. ([#418](https://github.com/dfa1/vortex-java/issues/418))
 - **Breaking (custom encoders):** `EncodeResult` buffers are `EncodedBuffer`s carrying their alignment. ([#418](https://github.com/dfa1/vortex-java/issues/418))
@@ -413,6 +462,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `inspect --html` names each column's encoding and shows its compression ratio. ([2ee03bc](https://github.com/dfa1/vortex-java/commit/2ee03bc6))
 - `inspect --html` writes a self-contained HTML report of a file. ([d62af4f](https://github.com/dfa1/vortex-java/commit/d62af4f9))
 - `MIN`/`MAX` over a `VARCHAR` column push down to zone-map stats. ([#406](https://github.com/dfa1/vortex-java/issues/406))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - A `vortex.timestamp` column competes as `vortex.datetimeparts`, shrinking timestamp columns. ([#417](https://github.com/dfa1/vortex-java/issues/417))
@@ -443,6 +496,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.3] — 2026-09-19
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - FSST trains and compresses from contiguous row bytes, cutting the live set during a write. ([997ecfe](https://github.com/dfa1/vortex-java/commit/997ecfef))
 - FSST's matcher skips symbol probes where no multi-byte symbol can start. ([60c3a5a](https://github.com/dfa1/vortex-java/commit/60c3a5a2))
@@ -469,6 +526,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CsvImporter.importCsv(URI, Path)` imports a CSV file over HTTP(S). ([#363](https://github.com/dfa1/vortex-java/pull/363))
 - Parquet import and export work against remote sources over HTTP(S). ([#362](https://github.com/dfa1/vortex-java/pull/362))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - `hardwood-core` 1.0.0.Final → 1.1.0.Beta1 speeds up `ParquetImporter`. ([e66fb6eb](https://github.com/dfa1/vortex-java/commit/e66fb6eb))
 
@@ -476,6 +537,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `FsstEncodingEncoder`, `VarBinViewEncodingEncoder` and `ZstdEncodingEncoder` handle `DType.Binary`. ([#352](https://github.com/dfa1/vortex-java/issues/352))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - `vortex-jni` 0.84.0 → 0.85.0; Rust-written files no longer get a pushed-down zone `SUM`. ([#360](https://github.com/dfa1/vortex-java/pull/360))
@@ -485,6 +550,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ParquetImporter` imports nested `LIST`/`STRUCT` schemas. ([f0e7d3ba](https://github.com/dfa1/vortex-java/commit/f0e7d3ba))
 - `DType.Map` and the `vortex.map` encoding, read and write. ([#351](https://github.com/dfa1/vortex-java/issues/351))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - `fastlanes.rle` reads its run values and indices in place. ([#342](https://github.com/dfa1/vortex-java/issues/342))
@@ -526,6 +595,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Malformed RunEnd, Constant, zone-map stats and Pco columns fail as `VortexException`. ([12d7466c](https://github.com/dfa1/vortex-java/commit/12d7466c))
 - `vortex.constant` Utf8/Binary columns broadcast lazily. ([987fe412](https://github.com/dfa1/vortex-java/commit/987fe412))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** `VarBinArray`'s representations are top-level classes. ([7e0d6e75](https://github.com/dfa1/vortex-java/commit/7e0d6e75))
 
@@ -542,6 +615,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - ALP-RD (`vortex.alprd`) competes in the cascade for high-precision floats. ([#307](https://github.com/dfa1/vortex-java/pull/307), [#308](https://github.com/dfa1/vortex-java/pull/308))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - Default Parquet-import chunk size is 65536 rows. ([fbedbf03](https://github.com/dfa1/vortex-java/commit/fbedbf03))
@@ -597,6 +674,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CsvExporter` renders `FixedSizeList` and `List` columns as JSON arrays. ([#257](https://github.com/dfa1/vortex-java/issues/257))
 - `VortexWriter` encodes `vortex.list` columns by default. ([#257](https://github.com/dfa1/vortex-java/issues/257))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - `fbs-gen` strips trailing `_` from generated class names. ([84c912fe](https://github.com/dfa1/vortex-java/commit/84c912fe))
 - **Breaking:** `ReadRegistry` and `WriteRegistry` are builder-only. ([#255](https://github.com/dfa1/vortex-java/issues/255))
@@ -648,6 +729,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `core.model.LayoutId` typed layout identity. ([7df3a0db](https://github.com/dfa1/vortex-java/commit/7df3a0db))
 - Pluggable layout decode through `LayoutDecoder` and `LayoutRegistry`. ([fc488d04](https://github.com/dfa1/vortex-java/commit/fc488d04), [dd196f17](https://github.com/dfa1/vortex-java/commit/dd196f17))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** column names are typed as `ColumnName`. ([84769863](https://github.com/dfa1/vortex-java/commit/84769863))
 - **Breaking:** `ScanOptions.columns()` returns `List<ColumnName>`. ([e478a3a7](https://github.com/dfa1/vortex-java/commit/e478a3a7))
@@ -675,6 +760,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VortexReader.decodeChunk(chunkIndex, columns)` and `chunkCount()` decode a single chunk. ([084a0133](https://github.com/dfa1/vortex-java/commit/084a0133))
 - `ScanIterator.columnZoneStats(column)` surfaces per-zone statistics without decoding data. ([05dd9204](https://github.com/dfa1/vortex-java/commit/05dd9204))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - `io.github.dfa1.zstd` 0.3 → 0.6. ([677c2cf7](https://github.com/dfa1/vortex-java/commit/677c2cf7), [6dcdbe94](https://github.com/dfa1/vortex-java/commit/6dcdbe94), [fec0a0d3](https://github.com/dfa1/vortex-java/commit/fec0a0d3))
 - Apache Calcite 1.40 → 1.42. ([2f9f02c6](https://github.com/dfa1/vortex-java/commit/2f9f02c6))
@@ -692,6 +781,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `vortex.zstd` encoder writes nullable columns. ([e0da32ff](https://github.com/dfa1/vortex-java/commit/e0da32ff), [1b3713b9](https://github.com/dfa1/vortex-java/commit/1b3713b9))
 - `new ZstdEncodingEncoder(valuesPerFrame)` writes independently compressed frames. ([#170](https://github.com/dfa1/vortex-java/pull/170))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - `vortex.zstd` compresses through `io.github.dfa1.zstd` instead of `aircompressor-v3`. ([689a30a9](https://github.com/dfa1/vortex-java/commit/689a30a9))
 
@@ -706,6 +799,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Canonical non-nullable `DType` constants. ([f4b22e42](https://github.com/dfa1/vortex-java/commit/f4b22e42))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - **Breaking:** every `vortex-core` type moved under `io.github.dfa1.vortex.core.*`. ([52f30c16](https://github.com/dfa1/vortex-java/commit/52f30c16))
@@ -740,6 +837,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - The map-based `writeChunk` path accepts boxed nullable arrays. ([4d18939a](https://github.com/dfa1/vortex-java/commit/4d18939a))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** `ExtensionEncoder.encodeAll` is abstract. ([2dcd69ce](https://github.com/dfa1/vortex-java/commit/2dcd69ce))
 - **Breaking:** `Estimate` is an enum. ([c355a4bf](https://github.com/dfa1/vortex-java/commit/c355a4bf))
@@ -762,6 +863,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CSV import streams rows instead of running out of memory on large files. ([d5280ae2](https://github.com/dfa1/vortex-java/commit/d5280ae2), [0b6784b5](https://github.com/dfa1/vortex-java/commit/0b6784b5), [62863616](https://github.com/dfa1/vortex-java/commit/62863616))
 - CLI: `IoWorker.runAndAwait` no longer reports a finished task as pending. ([95c06b1a](https://github.com/dfa1/vortex-java/commit/95c06b1a), [27446d81](https://github.com/dfa1/vortex-java/commit/27446d81))
 - `BoolArray.materialize` no longer sign-promotes the accumulator byte. ([bc8e9d4e](https://github.com/dfa1/vortex-java/commit/bc8e9d4e))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - Transform encodings decode lazily only. ([cd59fefa](https://github.com/dfa1/vortex-java/commit/cd59fefa))
@@ -801,6 +906,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vortex.constant` decodes lazily. ([3edf6e8c](https://github.com/dfa1/vortex-java/commit/3edf6e8c))
 - Top-N read benchmarks (N=10, 100). ([c00fdf7f](https://github.com/dfa1/vortex-java/commit/c00fdf7f), [33714d7b](https://github.com/dfa1/vortex-java/commit/33714d7b), [a6fd92fc](https://github.com/dfa1/vortex-java/commit/a6fd92fc))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - CLI `schema` prints a per-row column listing. ([9b3fe4b5](https://github.com/dfa1/vortex-java/commit/9b3fe4b5))
 - CLI: `Terminal.readKey` takes a `Duration`. ([2942a4da](https://github.com/dfa1/vortex-java/commit/2942a4da))
@@ -824,6 +933,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BitpackedEncodingEncoder` picks the best `bit_width` and stores overflow as sparse patches. ([007e6c47](https://github.com/dfa1/vortex-java/commit/007e6c47))
 - Per-chunk zone-map stats shown in the TUI inspector. ([5e24fb62](https://github.com/dfa1/vortex-java/commit/5e24fb62))
 - The writer validates per-chunk column row counts. ([c54c8dab](https://github.com/dfa1/vortex-java/commit/c54c8dab))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - Primitive `Array` types are non-sealed interfaces with default `fold` and `forEach`. ([aec4d813](https://github.com/dfa1/vortex-java/commit/aec4d813), [f500afe3](https://github.com/dfa1/vortex-java/commit/f500afe3))
@@ -893,6 +1006,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CLI uber-jar is deployed to Maven Central under classifier `all`. ([3e2c552](https://github.com/dfa1/vortex-java/commit/3e2c552), [cfc5cc8](https://github.com/dfa1/vortex-java/commit/cfc5cc8))
 - The writer emits a global dictionary for low-cardinality `Utf8` columns. ([b4d1b43](https://github.com/dfa1/vortex-java/commit/b4d1b43))
 
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
+
 ### Changed
 - **Breaking:** `ScanIterator` implements `Iterator<Chunk>`, with closeable chunks. ([b45fd98](https://github.com/dfa1/vortex-java/commit/b45fd98))
 - **Breaking:** `EncodingRegistry` is immutable. ([64ffbaa](https://github.com/dfa1/vortex-java/commit/64ffbaa))
@@ -940,6 +1057,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in Zstd compression through `WriteOptions.withZstd(boolean)`. ([ea10d37](https://github.com/dfa1/vortex-java/commit/ea10d37))
 - `DecodeContext.decodeChild(int, DType, long)` typed child-decode helper. ([d07faf0](https://github.com/dfa1/vortex-java/commit/d07faf0), [a1512da](https://github.com/dfa1/vortex-java/commit/a1512da))
 - Typed accessors on concrete array types. ([84a34f4](https://github.com/dfa1/vortex-java/commit/84a34f4))
+
+### Added
+- Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+
 
 ### Changed
 - **Breaking:** `Array` drops `buffer(int)`, `child(int)` and `segment()`. ([bdb4e7d](https://github.com/dfa1/vortex-java/commit/bdb4e7d), [1283168](https://github.com/dfa1/vortex-java/commit/1283168), [ba5957c](https://github.com/dfa1/vortex-java/commit/ba5957c), [df6ab3f](https://github.com/dfa1/vortex-java/commit/df6ab3f), [bb7b656](https://github.com/dfa1/vortex-java/commit/bb7b656))

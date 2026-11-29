@@ -30,6 +30,7 @@ import io.github.dfa1.vortex.reader.array.ListViewArray;
 import io.github.dfa1.vortex.reader.array.LazyConstantDecimalArray;
 import io.github.dfa1.vortex.reader.array.LazyDecimalArray;
 import io.github.dfa1.vortex.reader.array.LazyDecimalBytePartsArray;
+import io.github.dfa1.vortex.reader.array.WidenedDecimalArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.Mask;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
@@ -1148,9 +1149,17 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 yield new FixedSizeListArray(fd, length, elementsSlice);
             }
             // Decimals: rebuild each representation over the window - a byte-parts array slices its
-            // mantissa child, a buffer-backed one its buffer (zero-copy), a constant just its length.
-            case LazyDecimalBytePartsArray a -> new LazyDecimalBytePartsArray(dtype, length,
-                    sliceArray(a.msp(), offset, length, a.msp().dtype()));
+            // mantissa children, a buffer-backed one its buffer (zero-copy), a constant just its length.
+            case LazyDecimalBytePartsArray a -> {
+                List<Array> lowerParts = new ArrayList<>(a.lowerParts().size());
+                for (Array part : a.lowerParts()) {
+                    lowerParts.add(sliceArray(part, offset, length, part.dtype()));
+                }
+                yield new LazyDecimalBytePartsArray(dtype, length,
+                        sliceArray(a.msp(), offset, length, a.msp().dtype()), lowerParts);
+            }
+            case WidenedDecimalArray a -> new WidenedDecimalArray(dtype,
+                    (DecimalArray) sliceArray(a.values(), offset, length, a.values().dtype()));
             case LazyDecimalArray a -> new LazyDecimalArray(dtype, length,
                     a.buf().asSlice(offset * a.byteWidth(), length * a.byteWidth()), a.byteWidth());
             case LazyConstantDecimalArray a -> new LazyConstantDecimalArray(dtype, length, a.value(), a.byteWidth());

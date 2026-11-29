@@ -24,9 +24,8 @@ import java.util.Set;
 /// dtype). An encoding in no edition at all, such as `vortex.patched`, is writable only with the
 /// guard turned off, as in Rust.
 ///
-/// vortex-java implements every encoding in the catalog except `preview2026.11.0`'s
-/// `vortex.decimal_byte_parts.v2` and `vortex.widen` (#662); `vortex.parquet.variant` and
-/// `vortex.zstd_buffers` are read only.
+/// vortex-java implements every encoding in the catalog; `vortex.parquet.variant`,
+/// `vortex.zstd_buffers`, `vortex.decimal_byte_parts.v2` and `vortex.widen` are read only.
 public final class Editions {
 
     /// The baseline `core` edition: stable encodings writable by Vortex (Rust reference) 0.36.0.
