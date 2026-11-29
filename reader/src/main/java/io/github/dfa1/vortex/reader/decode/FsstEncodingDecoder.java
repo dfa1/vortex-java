@@ -27,6 +27,9 @@ import java.lang.foreign.ValueLayout;
 /// read (ADR 0026). No decompression happens here.
 public final class FsstEncodingDecoder implements EncodingDecoder {
 
+    /// Rust's `FSST_SYMBOL_TABLE_LEN`: code 255 is the escape, so at most 255 symbols.
+    private static final int MAX_SYMBOLS = 255;
+
     /// Creates the decoder.
     public FsstEncodingDecoder() {
     }
@@ -81,13 +84,26 @@ public final class FsstEncodingDecoder implements EncodingDecoder {
         // long per symbol, so its size divided by 8 is the symbol count. An empty table is a 0-byte
         // buffer; vortex-java up to 0.15.1 wrote it as a 1-byte placeholder, which still floors to
         // 0 symbols here — an all-escape column decodes without touching the symbol table.
-        int numSymbols = (int) (symbolsBuf.byteSize() / 8);
+        long numSymbolsLong = symbolsBuf.byteSize() / 8;
+        if (numSymbolsLong > MAX_SYMBOLS) {
+            throw new VortexException(EncodingId.VORTEX_FSST,
+                    "symbols array must have length <= " + MAX_SYMBOLS + ", found " + numSymbolsLong);
+        }
+        int numSymbols = (int) numSymbolsLong;
+        // As Rust's FSSTData::try_new: one length per symbol. The legacy placeholder (a symbols
+        // buffer that is not whole longs) keeps its 0 symbols whatever its lengths buffer holds.
+        boolean legacyPlaceholder = symbolsBuf.byteSize() % 8 != 0;
+        if (symbolLensBuf.byteSize() < numSymbols || !legacyPlaceholder && symbolLensBuf.byteSize() != numSymbols) {
+            throw new VortexException(EncodingId.VORTEX_FSST, "symbols and symbol_lengths arrays must have same length, got "
+                    + numSymbols + " symbols and " + symbolLensBuf.byteSize() + " lengths");
+        }
         long[] packedSymbols = new long[numSymbols];
         int[] symbolLengths = new int[numSymbols];
         for (int code = 0; code < numSymbols; code++) {
             packedSymbols[code] = symbolsBuf.getAtIndex(VortexFormat.LE_LONG, code);
             symbolLengths[code] = Byte.toUnsignedInt(symbolLensBuf.get(ValueLayout.JAVA_BYTE, code));
         }
+        validateSymbolLengths(symbolLengths);
         Decompressor decompressor = Decompressor.of(packedSymbols, symbolLengths);
 
         // Bounds the codes-offsets child's `n + 1` element count decoded above; not, unlike the old
@@ -112,5 +128,34 @@ public final class FsstEncodingDecoder implements EncodingDecoder {
         Array validity = ctx.decodeChild(2, DTypes.BOOL, n);
         return new MaskedArray(strings, MaskedArray.requireBoolArray(validity, EncodingId.VORTEX_FSST,
                 "validity child"));
+    }
+
+    /// Rust's `validate_symbol_lengths`: every length is 1 to 8, the multi-byte symbols come first
+    /// in non-decreasing length, and the one-byte symbols last. The decompressor sizes its output
+    /// from that bound (at most 8 bytes per code), so a longer symbol would overrun it.
+    private static void validateSymbolLengths(int[] lengths) {
+        int expected = 2;
+        for (int idx = 0; idx < lengths.length; idx++) {
+            int len = lengths[idx];
+            if (len > 8 || len == 0) {
+                throw new VortexException(EncodingId.VORTEX_FSST,
+                        "symbol length at index " + idx + " must be between 1 and 8, found " + len);
+            }
+            if (expected == 1) {
+                if (len != 1) {
+                    throw new VortexException(EncodingId.VORTEX_FSST,
+                            "symbol length at index " + idx + " must be 1 after one-byte symbols begin, found " + len);
+                }
+            } else {
+                if (len == 1) {
+                    expected = 1;
+                }
+                if (len < expected) {
+                    throw new VortexException(EncodingId.VORTEX_FSST,
+                            "symbol length at index " + idx + " violates FSST symbol table ordering");
+                }
+                expected = len;
+            }
+        }
     }
 }
