@@ -167,7 +167,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var longs = new ArrayList<Long>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -191,7 +191,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var longs = new ArrayList<Long>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -214,7 +214,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var doubles = new ArrayList<Double>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -238,7 +238,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var floats = new ArrayList<Float>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -266,7 +266,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var halfs = new ArrayList<Short>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -294,7 +294,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var ints = new ArrayList<Integer>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -326,7 +326,7 @@ class JavaWritesRustReadsIntegrationTest {
         ScanOptions opts = builder.build();
         var strings = new ArrayList<String>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -380,7 +380,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var bools = new ArrayList<Boolean>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -404,7 +404,7 @@ class JavaWritesRustReadsIntegrationTest {
         String uri = file.toAbsolutePath().toUri().toString();
         long count = 0;
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -424,7 +424,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var elements = new ArrayList<Long>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -658,7 +658,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var values = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -1010,7 +1010,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust parses the zone-map layout and returns every row, nulls included
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var values = new ArrayList<Long>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -1118,7 +1118,7 @@ class JavaWritesRustReadsIntegrationTest {
                                    .build();
         var values = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -1781,7 +1781,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads a nullable BigInt vector; null positions survive, values round-trip
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var values = new ArrayList<Long>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -1816,7 +1816,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads the nullable Utf8 vector; null positions survive, values round-trip
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var values = new ArrayList<String>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2040,7 +2040,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads a nullable BigInt vector; null positions survive, values round-trip
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var values = new ArrayList<Long>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2076,7 +2076,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads the nullable Utf8 vector; null positions survive, values round-trip
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var values = new ArrayList<String>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2377,6 +2377,7 @@ class JavaWritesRustReadsIntegrationTest {
         Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString())
                 .scan(ScanOptions.builder()
                         .projection(Expression.select(new String[]{"id"}, Expression.root()))
+                        .ordered(true)
                         .build());
         var ids = new ArrayList<Long>();
         while (scan.hasNext()) {
@@ -2450,7 +2451,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads Date32 vector; row 1 null, rows 0/2 round-trip as epoch-day
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var dates = new ArrayList<LocalDate>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2485,7 +2486,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads Time32(ms) vector; row 1 null, rows 0/2 round-trip as millis-of-day
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var times = new ArrayList<LocalTime>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2520,7 +2521,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then — Rust reads Timestamp(ms) vector; row 1 null, rows 0/2 round-trip as epoch millis
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var timestamps = new ArrayList<Instant>();
         while (scan.hasNext()) {
             Partition partition = scan.next();
@@ -2559,7 +2560,7 @@ class JavaWritesRustReadsIntegrationTest {
         ExtensionTypeRegistry.register(UuidType.INSTANCE);
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         var uuids = new ArrayList<UUID>();
         while (scan.hasNext()) {
             Partition partition = scan.next();

@@ -502,5 +502,10 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
 - **Large arrays: `isEqualTo`, never `containsExactly`.** AssertJ's `containsExactly` is O(n²) even when
   it passes: on 500k elements it costs ~20 s locally and ~80 s on CI (`RepartitionerTest` 19 s → 0.1 s,
   `DictLayoutInteropIntegrationTest` 82 s on CI, 43 s → 3 s locally). `isEqualTo` on arrays is a linear `Arrays.equals`.
+- **Integration test classes run concurrently** (`integration/src/test/resources/junit-platform.properties`),
+  so no mutable static state and no global JVM settings (system properties, default locale); a class that
+  needs the JVM to itself takes `@Isolated`. vortex-jni scans are **unordered by default**
+  (`ScanOptions#ordered()` is `false`) and do reorder under that load: wrap the options with the integration
+  module's `JniScans` helper, or set `ordered(true)`, whenever the result is compared row by row.
 - `@Nested` groups related scenarios (`@BeforeEach` in a nested class applies only to it). Private
   helpers go after all `@Test` methods.

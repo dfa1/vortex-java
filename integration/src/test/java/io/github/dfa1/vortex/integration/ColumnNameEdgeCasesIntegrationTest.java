@@ -77,10 +77,12 @@ class ColumnNameEdgeCasesIntegrationTest {
         // When
         Throwable result = catchThrowable(() -> writeJni(file, schema, new long[][]{{1, 2}, {30, 40}}));
 
-        // Then — the reference writer refuses to produce a duplicate-name file
+        // Then — the reference writer refuses to produce a duplicate-name file. Its writer task runs
+        // asynchronously: under load writeBatch fails first with "receiver is gone" and the reason
+        // only surfaces from close(), as a suppressed exception, so look anywhere in the trace
         assertThat(result)
                 .isInstanceOf(IOException.class)
-                .hasRootCauseMessage("Vortex Error: StructLayout must have unique field names");
+                .hasStackTraceContaining("Vortex Error: StructLayout must have unique field names");
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

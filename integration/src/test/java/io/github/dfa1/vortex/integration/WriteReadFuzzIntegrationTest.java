@@ -354,7 +354,7 @@ class WriteReadFuzzIntegrationTest {
         Map<ColumnName, List<Object>> read = new LinkedHashMap<>();
         table.columns().forEach(c -> read.put(c.name(), new ArrayList<>()));
         Scan scan = DataSource.open(Session.create(), path.toAbsolutePath().toUri().toString())
-                .scan(ScanOptions.builder().build());
+                .scan(ScanOptions.builder().ordered(true).build());
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ArrowAllocation.rootAllocator())) {

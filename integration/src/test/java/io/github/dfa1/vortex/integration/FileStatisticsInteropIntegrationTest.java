@@ -609,7 +609,7 @@ class FileStatisticsInteropIntegrationTest {
 
     private static long jniRowCount(Path file) throws IOException {
         long rows = 0;
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(ScanOptions.builder().build());
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(ScanOptions.builder().ordered(true).build());
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

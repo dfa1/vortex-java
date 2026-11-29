@@ -146,7 +146,7 @@ class WellKnownExtensionsInteropIntegrationTest {
 
     private static List<Row> readJni(Path file) throws IOException {
         List<Row> rows = new ArrayList<>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(ScanOptions.of());
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(ScanOptions.of()));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

@@ -290,7 +290,7 @@ class MapEncodingInteropIntegrationTest {
                                    .build();
         List<Map<String, Long>> rows = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
