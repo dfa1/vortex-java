@@ -27,6 +27,7 @@ jobs:
           - { module: fuzz, target: 'VortexReaderFuzzTest#scanMalformedFile' }
           - { module: fuzz, target: 'VortexReaderFuzzTest#filterMalformedFile' }
           - { module: fuzz, target: 'VortexReaderFuzzTest#parseMetadataBlobs' }
+          - { module: fuzz, target: 'VortexHttpReaderFuzzTest#openAndScanOverHttp' }
           - { module: fuzz, target: 'FsstFuzzTest#compressDecompressRoundTrip' }
           - { module: integration, target: 'WriteReadFuzzIntegrationTest#javaRoundTrip' }
           - { module: integration, target: 'WriteReadFuzzIntegrationTest#jniReadsJavaWrite' }
