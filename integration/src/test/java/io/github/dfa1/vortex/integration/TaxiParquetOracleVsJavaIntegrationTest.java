@@ -46,7 +46,7 @@ class TaxiParquetOracleVsJavaIntegrationTest {
     void parquetImport_csvExport_matchesDirectParquetRead(@TempDir Path tmp) throws Exception {
         // Given
         Path taxiParquet = LocalHttpCache.downloadIfMissingOrSkip(
-                tmp, Path.of("/tmp"), URI.create(TAXI_URL), TAXI_NAME);
+                tmp, LocalHttpCache.ROOT, URI.create(TAXI_URL), TAXI_NAME);
 
         Path oracleCsv = tmp.resolve("oracle.csv");
         Path sutVortex = tmp.resolve("sut.vortex");

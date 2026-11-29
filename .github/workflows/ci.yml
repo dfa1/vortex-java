@@ -33,26 +33,32 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-maven-
 
-      # The integration tests download Rust-written fixtures from S3 (a snapshot pinned to the
-      # vortex-jni version) and LocalHttpCache keeps them here, so a cache hit takes the S3 round
-      # trips, and their occasional connection resets, out of the run. Windows downloads them
-      # every run: its /tmp is C:\tmp to the JVM, not the path actions/cache would save.
+      # The integration tests download fixtures (Rust-written files from S3 pinned to the vortex-jni
+      # version, Parquet test files, the NYC taxi month, Rust's edition declarations) and
+      # LocalHttpCache keeps them under $VORTEX_TEST_CACHE, which the build steps point here: a cache
+      # hit takes the downloads, and their occasional connection resets, out of the run. The key
+      # hashes the files that name the URLs; the restore key reuses an older cache after one changes.
       - name: Cache downloaded test fixtures
-        if: runner.os != 'Windows'
         uses: actions/cache@v6
         with:
-          path: /tmp/vortex-compat-fixtures
-          key: fixtures-${{ runner.os }}-${{ hashFiles('integration/src/test/java/io/github/dfa1/vortex/integration/RustFixtures.java') }}
+          path: ${{ runner.temp }}/vortex-test-cache
+          key: fixtures-${{ runner.os }}-${{ hashFiles('integration/src/test/java/io/github/dfa1/vortex/integration/RustFixtures.java', 'integration/src/test/java/io/github/dfa1/vortex/integration/EditionCatalogParityIntegrationTest.java', 'integration/src/test/java/io/github/dfa1/vortex/integration/ParquetImportIntegrationTest.java', 'integration/src/test/java/io/github/dfa1/vortex/integration/TaxiParquetOracleVsJavaIntegrationTest.java') }}
+          restore-keys: |
+            fixtures-${{ runner.os }}-
 
       # Every OS runs the full reactor, the vortex-jni cross-checks included: vortex-jni ships
       # native libs for darwin-aarch64, linux-aarch64, linux-amd64 and win-amd64. bash, so
       # ./mvnw is the same script everywhere.
       - name: Build and test
         shell: bash
+        env:
+          VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
         run: ./mvnw verify
 
       # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
       # This leg runs everything again without the module, the configuration most users run.
       - name: Build and test without the Vector API module
         if: matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
+        env:
+          VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
         run: ./mvnw verify -Dtest.vector.args=
