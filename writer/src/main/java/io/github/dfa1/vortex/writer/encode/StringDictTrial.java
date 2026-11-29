@@ -44,7 +44,7 @@ final class StringDictTrial {
     /// OnPair 16 to a 2-byte one.
     private static final double MAX_VALUES_RATIO = 8.0;
     /// `size_of::<BinaryView>()`.
-    private static final int VIEW_BYTES = 16;
+    private static final long VIEW_BYTES = 16;
     /// Values up to this long live inside their view.
     private static final int MAX_INLINED = 12;
 
@@ -177,6 +177,7 @@ final class StringDictTrial {
     }
 
     /// `InputProfile`: the complete input, one pass over its rows.
+    @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
     private record Profile(byte[][] values, boolean[] validity, int rows, int validRows, long valueBytes,
                            long uncompressedBytes) {
 

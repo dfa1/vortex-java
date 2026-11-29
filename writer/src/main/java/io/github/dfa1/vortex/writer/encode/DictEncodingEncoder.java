@@ -155,9 +155,6 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         }
         if (dtype instanceof DType.Utf8 && data instanceof NullableData(Object rows, boolean[] rowValidity)) {
             EncodeResult dict = encodeNullableUtf8(dtype, rows, rowValidity, ctx);
-            if (dict == null) {
-                return CascadeStep.notApplicable();
-            }
             return CascadeStep.terminal(dict).withStats(ZoneMapStats.of(dtype.withNullable(false), data));
         }
         if (dtype instanceof DType.Utf8) {
@@ -671,6 +668,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         }
 
         /// The decimals and their validity, `null` when every row is valid.
+        @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
         private record Rows(BigDecimal[] values, boolean[] validity) {
 
             static Rows of(Object data) {

@@ -117,7 +117,7 @@ final class BitmapCompressor {
         if (tail != 0 && decodesPaddingSet(validity, compress(validity, ctx))) {
             MemorySegment bits = bitmap.buffers().getFirst();
             long last = bits.byteSize() - 1;
-            bits.set(ValueLayout.JAVA_BYTE, last, (byte) (bits.get(ValueLayout.JAVA_BYTE, last) | (0xFF << tail)));
+            bits.set(ValueLayout.JAVA_BYTE, last, (byte) ((bits.get(ValueLayout.JAVA_BYTE, last) & 0xFF) | (0xFF << tail)));
         }
         return bitmap;
     }

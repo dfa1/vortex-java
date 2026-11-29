@@ -145,6 +145,7 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
         return buildScalar(ptype, bits.getAsLong());
     }
 
+    @SuppressWarnings("javabugs:S6466") // runScalar returns before this on zero rows, so values[0] exists.
     private static ProtoScalarValue boolRunScalar(boolean[] values) {
         if (!SimdOperationsSupport.preferred().allEqual(values)) {
             return null;
