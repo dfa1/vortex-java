@@ -59,6 +59,9 @@ class MalformedFileInteropIntegrationTest {
             // A vortex.fsst whose symbol-lengths buffer is shorter than its symbol table: escaped as
             // IndexOutOfBoundsException reading the missing lengths.
             "fsst-symbol-lengths-short",
+            // A fastlanes.rle claiming more rows than its indices cover: a filtered scan read a
+            // chunk offset past the table and escaped as ArrayIndexOutOfBoundsException.
+            "rle-rows-past-indices",
             // A primitive child whose buffer is empty for a non-empty array: the Materialized*
             // arrays broadcast with `i % elementCount` and divided by zero on the first read.
             "materialized-empty-buffer"})

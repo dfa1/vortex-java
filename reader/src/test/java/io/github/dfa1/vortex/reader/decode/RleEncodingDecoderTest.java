@@ -326,12 +326,55 @@ class RleEncodingDecoderTest {
                     .hasMessageContaining("values_idx_offsets holds 1 entries");
         }
 
+        /// Rust's validate_parts: every row needs an index in a whole chunk. One row past the one
+        /// chunk read a second chunk offset that does not exist (fuzz finding: a raw
+        /// ArrayIndexOutOfBoundsException from a filtered scan).
+        @Test
+        void rowsPastTheIndices_areRejected() {
+            // Given
+            MemorySegment values = TestSegments.leDoubles(1.5);
+            MemorySegment indices = u8Indices(FL_CHUNK_SIZE, 0);
+            MemorySegment offsets = TestSegments.leLongs(0);
+
+            // When / Then
+            assertThatThrownBy(() -> decodeRle(DTypes.F64, 1, FL_CHUNK_SIZE + 1, indices, offsets, values, 0))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("must not exceed the indices length");
+        }
+
+        @Test
+        void offsetOfAWholeChunk_isRejected() {
+            // Given — Rust's RLEData::try_new: the offset is into the first chunk
+            MemorySegment values = TestSegments.leDoubles(1.5);
+            MemorySegment indices = u8Indices(FL_CHUNK_SIZE * 2, 0);
+            MemorySegment offsets = TestSegments.leLongs(0, 1);
+
+            // When / Then
+            assertThatThrownBy(() -> decodeRle(DTypes.F64, 1, 4, indices, offsets, values, FL_CHUNK_SIZE))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("Offset must be smaller than 1024");
+        }
+
+        @Test
+        void indicesNotWholeChunks_areRejected() {
+            // Given
+            MemorySegment values = TestSegments.leDoubles(1.5);
+            MemorySegment indices = u8Indices(FL_CHUNK_SIZE + 1, 0);
+            MemorySegment offsets = TestSegments.leLongs(0);
+
+            // When / Then
+            assertThatThrownBy(() -> decodeRle(DTypes.F64, 1, 4, indices, offsets, values, 0))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("multiple of 1024");
+        }
+
         @Test
         void unsupportedIndicesPtype_isRejected() {
             // Given — a u32 index table; FastLanes only ever emits u8 or u16, and the record's
-            // two specialized read paths cover exactly those.
+            // two specialized read paths cover exactly those. One whole chunk of 4-byte entries, so
+            // only the ptype is wrong.
             MemorySegment values = TestSegments.leDoubles(1.5);
-            MemorySegment indices = u8Indices(FL_CHUNK_SIZE, 0);
+            MemorySegment indices = u8Indices(FL_CHUNK_SIZE * 4, 0);
             MemorySegment offsets = TestSegments.leLongs(0);
 
             // When / Then
