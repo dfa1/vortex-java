@@ -618,37 +618,46 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
         }
     }
 
+    /// Pco's FloatMult `join_latents`: `to_latent_ordered(mult * base) + adj`, then `toggle_center`.
+    /// `split_latents` stored each ULP adjustment centered (`^ MID`), since it is a signed quantity,
+    /// so the sum is re-centered with the same xor.
     private static void combineFloatMult(PType ptype, long baseLatent, int chunkN,
             MemorySegment rawLatents, long multsOffset, MemorySegment rawAdjs) {
         switch (ptype) {
             case F16 -> {
                 float baseFloat = Float.float16ToFloat((short) fromLatentOrdered(baseLatent, PType.F16));
+                long mid = typeMid(16);
+                long mask = typeMask(16);
                 for (int i = 0; i < chunkN; i++) {
                     long off = multsOffset + (long) i * Long.BYTES;
                     long mult = rawLatents.get(LE_LONG, off);
                     long adj = rawAdjs.get(LE_LONG, (long) i * Long.BYTES);
                     long unadjusted = toLatentOrderedF16(intFloatFromLatentF16(mult) * baseFloat);
-                    rawLatents.set(LE_LONG, off, (unadjusted + adj) & 0xFFFFL);
+                    rawLatents.set(LE_LONG, off, ((unadjusted + adj) ^ mid) & mask);
                 }
             }
             case F32 -> {
                 float baseFloat = Float.intBitsToFloat((int) fromLatentOrdered(baseLatent, PType.F32));
+                long mid = typeMid(32);
+                long mask = typeMask(32);
                 for (int i = 0; i < chunkN; i++) {
                     long off = multsOffset + (long) i * Long.BYTES;
                     long mult = rawLatents.get(LE_LONG, off);
                     long adj = rawAdjs.get(LE_LONG, (long) i * Long.BYTES);
                     long unadjusted = toLatentOrderedF32(intFloatFromLatentF32(mult) * baseFloat);
-                    rawLatents.set(LE_LONG, off, (unadjusted + adj) & 0xFFFFFFFFL);
+                    rawLatents.set(LE_LONG, off, ((unadjusted + adj) ^ mid) & mask);
                 }
             }
             case F64 -> {
                 double baseDouble = Double.longBitsToDouble(fromLatentOrdered(baseLatent, PType.F64));
+                long mid = typeMid(64);
                 for (int i = 0; i < chunkN; i++) {
                     long off = multsOffset + (long) i * Long.BYTES;
                     long mult = rawLatents.get(LE_LONG, off);
                     long adj = rawAdjs.get(LE_LONG, (long) i * Long.BYTES);
                     long unadjusted = toLatentOrderedF64(intFloatFromLatentF64(mult) * baseDouble);
-                    rawLatents.set(LE_LONG, off, unadjusted + adj);
+                    // 64 bits wide: the sum already wraps like Rust's wrapping_add, nothing to mask
+                    rawLatents.set(LE_LONG, off, (unadjusted + adj) ^ mid);
                 }
             }
             default -> throw new VortexException(EncodingId.VORTEX_PCO,
