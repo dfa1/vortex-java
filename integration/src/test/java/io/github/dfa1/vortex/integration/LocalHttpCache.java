@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -33,6 +35,9 @@ final class LocalHttpCache {
     /// the directory it saves with actions/cache, on Windows too, where `/tmp` would be a drive-relative
     /// path the JVM and actions/cache need not agree on.
     static final Path ROOT = Path.of(System.getenv().getOrDefault("VORTEX_TEST_CACHE", "/tmp"));
+
+    /// [#assumeNetworkAvailable(URI)]'s answer per ping URL.
+    private static final Map<URI, Boolean> REACHABLE = new ConcurrentHashMap<>();
 
     private static final int ATTEMPTS = 3;
     private static final Duration BACKOFF = Duration.ofSeconds(2);
@@ -136,12 +141,25 @@ final class LocalHttpCache {
     /// Skips the running test (via `assumeTrue`) if `pingUrl` cannot be reached at all —
     /// distinguishes "no network" (skip, infrastructure) from "fixture missing" (fail, signal).
     ///
+    /// Checked once per host per JVM, with a `HEAD`: a GET on the S3 bucket root downloads its
+    /// 400 KB listing, 1-4 s that every parameterized case used to pay before reading a fixture
+    /// already in the cache.
+    ///
     /// @param pingUrl a URL known to be reachable whenever the test network is up
     static void assumeNetworkAvailable(URI pingUrl) {
+        assumeTrue(REACHABLE.computeIfAbsent(pingUrl, LocalHttpCache::reachable), "no network");
+    }
+
+    /// Any HTTP response means the network is up; only a connection failure means it is not.
+    private static boolean reachable(URI url) {
         try {
-            pingUrl.toURL().openStream().close();
-        } catch (Exception _) {
-            assumeTrue(false, "no network");
+            HttpURLConnection conn = open(url);
+            conn.setRequestMethod("HEAD");
+            conn.getResponseCode();
+            conn.disconnect();
+            return true;
+        } catch (IOException _) {
+            return false;
         }
     }
 }
