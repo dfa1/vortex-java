@@ -140,8 +140,11 @@ Jazzer fuzz targets in the `fuzz` module (`@FuzzTest`, ADR 0020) are **not** exc
 `JAZZER_FUZZ=1` each replays its saved inputs (`*Inputs/<method>/`: seeds plus every past finding)
 in about a second, as part of the routine build. `JAZZER_FUZZ=1` explores new inputs, one target per run, bounded by
 `JAZZER_MAX_DURATION`; the weekly `Fuzz` workflow does that for every target. Targets: reader
-`open`/`scan`/`filter`/metadata-blob and FSST round-trip in `fuzz`; write→read round-trip and the
-vortex-jni differential in `integration` (`WriteReadFuzzIntegrationTest`). A finding is written
+`open`/`scan`/`filter`/metadata-blob, `VortexHttpReader` over an in-memory server that can also
+misbehave (`VortexHttpReaderFuzzTest`), and FSST round-trip in `fuzz`; write→read round-trip and the
+vortex-jni differential in `integration` (`WriteReadFuzzIntegrationTest`). A hang is not reported:
+a JUnit `@Timeout` would also bound the whole fuzzing session, so a run that stops printing
+progress is the sign; take a thread dump. A finding is written
 next to the target's inputs as `crash-<hash>`: rename it after the bug, fix, and commit it with
 the fix, plus a `MalformedFileInteropIntegrationTest` case when it is a file vortex-jni also
 reads.

@@ -19,6 +19,7 @@ for target in \
     VortexReaderFuzzTest:scanMalformedFile \
     VortexReaderFuzzTest:filterMalformedFile \
     VortexReaderFuzzTest:parseMetadataBlobs \
+    VortexHttpReaderFuzzTest:openAndScanOverHttp \
     FsstFuzzTest:compressDecompressRoundTrip; do
   class=${target%%:*}
   method=${target##*:}
