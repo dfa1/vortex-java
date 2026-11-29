@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Float columns Rust compresses with Pco's FloatMult mode now decode to Rust's values instead of wrong numbers and NaN. ([#787](https://github.com/dfa1/vortex-java/issues/787))
+- A Pco chunk combining Conv1 delta with a non-Classic mode is refused instead of decoding to wrong values. ([#788](https://github.com/dfa1/vortex-java/pull/788))
 - List, map and fixed-size-list columns are cut into Rust's ~1 MB chunks of 8192-row blocks instead of one chunk per batch, so a list column such as Raincloud `coig`'s `conversations` is chunked as Rust chunks it. ([#723](https://github.com/dfa1/vortex-java/issues/723))
 - The codes offsets of a `vortex.fsst` node carry the sorted flag and the bounds Rust writes on them, whatever they compress to. ([#708](https://github.com/dfa1/vortex-java/issues/708))
 - A malformed zone table claiming more zones than its layout covers reports no zone stats instead of running the heap out. ([#779](https://github.com/dfa1/vortex-java/pull/779))
