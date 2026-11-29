@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A malformed `vortex.fsst` symbol table is rejected as Rust rejects it instead of escaping as an `IndexOutOfBoundsException`. ([#786](https://github.com/dfa1/vortex-java/pull/786))
 - A `fastlanes.rle` array claiming more rows than its indices cover is rejected as in Rust instead of escaping as an `ArrayIndexOutOfBoundsException`. ([#786](https://github.com/dfa1/vortex-java/pull/786))
 - A file whose layout row counts disagree, which a 2 KB file can use to make a scan loop for good or allocate petabytes, is rejected at open as in Rust. ([#786](https://github.com/dfa1/vortex-java/pull/786))
+- An HTTP range response is read no further than the range, so a hostile server can no longer fill the heap with an oversized body. ([#786](https://github.com/dfa1/vortex-java/pull/786))
 
 ## [0.21.0] — 2026-11-28
 

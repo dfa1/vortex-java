@@ -11,6 +11,7 @@ import io.github.dfa1.vortex.core.jfr.HttpRangeEvent;
 import io.github.dfa1.vortex.reader.layout.Layout;
 import io.github.dfa1.vortex.reader.layout.LayoutRegistry;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -27,9 +28,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Flow;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 
@@ -261,13 +264,14 @@ public final class VortexHttpReader implements VortexHandle {
 
     /// Sends a range request, committing an [HttpRangeEvent] whether or not it got a response.
     private static HttpResponse<byte[]> sendRange(
-            HttpRequest req, HttpClient client, URI uri, long offset, long length)
+            HttpRequest req, HttpClient client, URI uri, long offset, long length,
+            HttpResponse.BodyHandler<byte[]> bodyHandler)
             throws IOException, InterruptedException {
         var event = new HttpRangeEvent();
         event.begin();
         int status = 0;
         try {
-            HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> resp = client.send(req, bodyHandler);
             status = resp.statusCode();
             return resp;
         } finally {
@@ -292,6 +296,12 @@ public final class VortexHttpReader implements VortexHandle {
             // it with 416 + `Content-Range: bytes */<total>`. Retry once with that total.
             long total = parseUnsatisfiedRange(resp.headers().firstValue("Content-Range")
                     .orElseThrow(() -> new VortexException("416 response missing Content-Range from " + uri)), uri);
+            // The 416 says the suffix is longer than the file, so the file is shorter than it: a
+            // larger total is a server lying about the file, and would size the retry from the lie.
+            if (total >= TAIL_SIZE.bytes()) {
+                throw new VortexException("416 for a " + TAIL_SIZE.bytes() + "-byte suffix of " + uri
+                        + " declares a " + total + "-byte file");
+            }
             resp = sendTailRequest(uri, client, total);
         }
 
@@ -336,7 +346,11 @@ public final class VortexHttpReader implements VortexHandle {
                               .GET()
                               .build();
         try {
-            return sendRange(req, client, uri, -1, suffixLength);
+            // A 200 is the whole file from a server without Range support, so only that body is
+            // read uncapped; any other answer to a suffix request holds at most `suffixLength` bytes.
+            return sendRange(req, client, uri, -1, suffixLength, info -> info.statusCode() == 200
+                    ? HttpResponse.BodySubscribers.ofByteArray()
+                    : new CappedBody(suffixLength));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("interrupted fetching tail of " + uri, e);
@@ -399,7 +413,10 @@ public final class VortexHttpReader implements VortexHandle {
                               .GET()
                               .build();
         try {
-            HttpResponse<byte[]> resp = sendRange(req, client, uri, from, to - from + 1);
+            // Whatever the status, a body of any other length than the range fails below, so no more
+            // than one byte past the range is ever read.
+            HttpResponse<byte[]> resp = sendRange(req, client, uri, from, to - from + 1,
+                    _ -> new CappedBody(to - from + 1));
             int status = resp.statusCode();
             if (status != 206 && status != 200) {
                 throw new VortexException(httpError(resp, "fetching range from " + uri));
@@ -704,5 +721,60 @@ public final class VortexHttpReader implements VortexHandle {
 
     @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
     private record TailFetch(byte[] bytes, long start, long fileSize) {
+    }
+
+    /// Reads a response body of at most `expected` bytes, keeping no more than one byte past it and
+    /// cancelling the rest of the stream. The caller's length check then fails such a body as a
+    /// [VortexException], where buffering it whole let a hostile or broken server answer a 64 KiB
+    /// tail request with as many bytes as the heap holds.
+    static final class CappedBody implements HttpResponse.BodySubscriber<byte[]> {
+
+        private final int limit;
+        private final ByteArrayOutputStream out;
+        private final CompletableFuture<byte[]> body;
+        private Flow.Subscription subscription;
+
+        CappedBody(long expected) {
+            this.limit = (int) Math.min(expected + 1, Integer.MAX_VALUE - 8L);
+            this.out = new ByteArrayOutputStream(Math.min(limit, 1 << 16));
+            this.body = new CompletableFuture<>();
+            this.subscription = null;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            for (ByteBuffer item : items) {
+                int take = Math.min(item.remaining(), limit - out.size());
+                byte[] chunk = new byte[take];
+                item.get(chunk);
+                out.write(chunk, 0, take);
+                if (out.size() >= limit) {
+                    subscription.cancel();
+                    body.complete(out.toByteArray());
+                    return;
+                }
+            }
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            body.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            body.complete(out.toByteArray());
+        }
     }
 }

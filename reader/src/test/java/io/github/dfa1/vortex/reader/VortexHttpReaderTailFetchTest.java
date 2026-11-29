@@ -130,6 +130,19 @@ class VortexHttpReaderTailFetchTest {
                 .hasMessageContaining("Content-Range");
     }
 
+    /// A 416 for the 64 KiB suffix says the file is shorter than that. A server declaring a larger
+    /// total is lying, and the retry would have requested, and buffered, a body of that size.
+    @Test
+    void open_416DeclaringAFileAtLeastAsLongAsTheSuffix_throws() throws Exception {
+        // Given
+        doReturn(response(416, "bytes */" + (1L << 40), new byte[0])).when(client).send(any(), any());
+
+        // When / Then
+        assertThatThrownBy(() -> VortexHttpReader.open(URI, ReadRegistry.empty(), client))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("declares a " + (1L << 40) + "-byte file");
+    }
+
     @ParameterizedTest(name = "[{index}] {0}")
     @ValueSource(strings = {
             "*/4728",            // missing the "bytes " prefix
