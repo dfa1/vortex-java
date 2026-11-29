@@ -66,7 +66,9 @@ public final class RleEncodingDecoder implements EncodingDecoder {
         int offset = (int) meta.offset();
 
         long rowCount = ctx.rowCount();
-        if (rowCount == 0 || indicesLen == 0) {
+        // An array of rows needs indices for them: no indices for a non-empty array fails the
+        // offset + length check below, as in Rust, instead of decoding to an empty array.
+        if (rowCount == 0) {
             return emptyArray(ctx);
         }
 
@@ -78,6 +80,21 @@ public final class RleEncodingDecoder implements EncodingDecoder {
         if (valuesLen > indicesLen) {
             throw new VortexException(EncodingId.FASTLANES_RLE,
                     "values_len " + valuesLen + " exceeds indices_len " + indicesLen);
+        }
+        // Rust's RLEData::try_new and validate_parts: every row the array claims must have an index
+        // in a whole chunk. A row past the indices looked up a chunk offset that does not exist and
+        // escaped as ArrayIndexOutOfBoundsException (fuzz finding).
+        if (meta.offset() < 0 || meta.offset() >= FL_CHUNK_SIZE) {
+            throw new VortexException(EncodingId.FASTLANES_RLE,
+                    "Offset must be smaller than " + FL_CHUNK_SIZE + ", got " + meta.offset());
+        }
+        if (indicesLen % FL_CHUNK_SIZE != 0) {
+            throw new VortexException(EncodingId.FASTLANES_RLE,
+                    "indices length must be a multiple of " + FL_CHUNK_SIZE + ", got " + indicesLen);
+        }
+        if (offset + rowCount > indicesLen) {
+            throw new VortexException(EncodingId.FASTLANES_RLE, "offset + length, " + offset + " + " + rowCount
+                    + ", must not exceed the indices length " + indicesLen);
         }
         int numChunks = (int) (indicesLen / FL_CHUNK_SIZE);
 
