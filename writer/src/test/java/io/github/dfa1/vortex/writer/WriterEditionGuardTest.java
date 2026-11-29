@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.Editions;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.encode.DeltaEncodingEncoder;
@@ -47,7 +48,7 @@ class WriterEditionGuardTest {
 
     @Test
     void defaultGuard_forcedOutOfEditionEncoder_throwsNamingIdAndEdition(@TempDir Path tmp) {
-        // Given — fastlanes.delta is in no edition, so outside the default core2026.08.3 guard;
+        // Given — fastlanes.delta is in preview2026.08.0, so outside the default core2026.08.3 guard;
         // at depth 0 the explicit single-encoder list forces findEncoder's first-match dispatch
         // straight to it, bypassing CascadingCompressor's exclusion-aware competition entirely
         Path file = tmp.resolve("delta_guarded.vtx");
@@ -65,13 +66,13 @@ class WriterEditionGuardTest {
                     .isInstanceOf(VortexException.class)
                     .hasMessageContaining("fastlanes.delta")
                     .hasMessageContaining("core2026.08.3")
-                    .hasMessageContaining("not part of any edition")
-                    .hasMessageContaining("withoutEditions");
+                    .hasMessageContaining("it joins preview2026.08.0")
+                    .hasMessageContaining("withEdition");
     }
 
     @Test
     void withoutEditions_allowsTheForcedEncoder(@TempDir Path tmp) throws IOException {
-        // Given — the guard turned off, as Rust's disable_editions(): the only way to emit delta
+        // Given — the guard turned off, as Rust's disable_editions()
         Path file = tmp.resolve("delta_no_editions.vtx");
         long[] data = {100L, 105L, 110L, 115L, 120L};
         WriteOptions options = WriteOptions.defaults().withoutEditions();
@@ -88,9 +89,9 @@ class WriterEditionGuardTest {
         }
     }
 
-    /// Delta joins the cascade like Rust's `DeltaScheme`: registered, but in no edition, so only
-    /// offered when editions are disabled (issue #410). Default writes must never emit it, even on
-    /// data it would win.
+    /// Delta joins the cascade like Rust's `DeltaScheme`: registered, but in `preview2026.08.0`, so
+    /// only offered when that edition is enabled or editions are disabled (issue #410). Default
+    /// writes must never emit it, even on data it would win.
     @Test
     void cascading_defaultEditions_neverEmitDelta(@TempDir Path tmp) throws IOException {
         // Given
@@ -115,6 +116,29 @@ class WriterEditionGuardTest {
         Path file = tmp.resolve("delta_no_editions_cascade.vtx");
         long[] data = jitteredTimestamps();
         WriteOptions options = WriteOptions.cascading(3).withoutEditions();
+
+        // When
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var sut = VortexWriter.create(ch, I64_SCHEMA, options)) {
+            sut.writeChunk(Map.of(ColumnName.of("ts"), data));
+        }
+
+        // Then
+        try (var vf = VortexReader.open(file)) {
+            assertThat(vf.footer().arraySpecs()).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+        }
+    }
+
+    /// Rust 0.95 moved delta into `preview2026.08.0`, and its compressor offers `DeltaScheme`
+    /// whenever the enabled editions allow it (`delta_follows_editions_in_all_writer_presets`), so
+    /// enabling preview next to the default core edition is enough.
+    @Test
+    void cascading_previewEdition_picksDeltaOnJitteredTimestamps(@TempDir Path tmp) throws IOException {
+        // Given
+        Path file = tmp.resolve("delta_preview_cascade.vtx");
+        long[] data = jitteredTimestamps();
+        WriteOptions options = WriteOptions.cascading(3).withEdition(Editions.PREVIEW_2026_08_0);
 
         // When
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);

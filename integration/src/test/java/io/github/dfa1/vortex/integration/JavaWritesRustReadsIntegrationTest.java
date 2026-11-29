@@ -1582,7 +1582,7 @@ class JavaWritesRustReadsIntegrationTest {
         assertThat(decoded).containsExactly(data);
     }
 
-    /// Cascaded delta (in no edition, so editions disabled; Rust's DeltaScheme, issue #410): bases and deltas go through
+    /// Cascaded delta (outside the default core edition, so editions disabled; Rust's DeltaScheme, issue #410): bases and deltas go through
     /// the cascade (FoR / bit-packing) instead of raw buffers. vortex-jni must read the column back on
     /// a full scan, a mid-chunk row range, and a zone-pruned filter, which slice the delta children.
     @Test

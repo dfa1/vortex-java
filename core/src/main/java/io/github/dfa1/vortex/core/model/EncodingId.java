@@ -73,6 +73,12 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
         VORTEX_DECIMAL("vortex.decimal"),
         /// Decimal split into MSP + LSP children (`vortex.decimal_byte_parts`).
         VORTEX_DECIMAL_BYTE_PARTS("vortex.decimal_byte_parts"),
+        /// Decimal byte parts with one to three unsigned 64-bit lower parts after the signed most
+        /// significant one (`vortex.decimal_byte_parts.v2`); Rust 0.95's `preview2026.11.0`.
+        VORTEX_DECIMAL_BYTE_PARTS_V2("vortex.decimal_byte_parts.v2"),
+        /// An integer or decimal stored in a narrower child (`vortex.widen`); Rust 0.95's
+        /// `preview2026.11.0`.
+        VORTEX_WIDEN("vortex.widen"),
         /// Timestamp split into days/seconds/subseconds (`vortex.datetimeparts`).
         VORTEX_DATETIMEPARTS("vortex.datetimeparts"),
         /// Zstandard compressed encoding (`vortex.zstd`).
@@ -218,6 +224,10 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
     WellKnown VORTEX_DECIMAL = WellKnown.VORTEX_DECIMAL;
     /// Well-known `vortex.decimal_byte_parts` id.
     WellKnown VORTEX_DECIMAL_BYTE_PARTS = WellKnown.VORTEX_DECIMAL_BYTE_PARTS;
+    /// Well-known `vortex.decimal_byte_parts.v2` id.
+    WellKnown VORTEX_DECIMAL_BYTE_PARTS_V2 = WellKnown.VORTEX_DECIMAL_BYTE_PARTS_V2;
+    /// Well-known `vortex.widen` id.
+    WellKnown VORTEX_WIDEN = WellKnown.VORTEX_WIDEN;
     /// Well-known `vortex.datetimeparts` id.
     WellKnown VORTEX_DATETIMEPARTS = WellKnown.VORTEX_DATETIMEPARTS;
     /// Well-known `vortex.zstd` id.

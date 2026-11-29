@@ -40,8 +40,9 @@ class EditionCatalogParityIntegrationTest {
             URI.create("https://api.github.com/repos/vortex-data/vortex/contents/encodings?ref=" + TAG);
     private static final Path CACHE_DIR = Path.of("/tmp/vortex-edition-declarations", TAG);
 
-    // `&core::v2026_08::DECLARATION_0,` in mod.rs's EDITION_DECLARATIONS list
-    private static final Pattern DECLARATION_REF = Pattern.compile("&(\\w+)::(\\w+)::(\\w+),");
+    // `&core::v2026_08::DECLARATION_0,` in mod.rs's EDITION_DECLARATIONS list, or
+    // `&unstable::DECLARATION,` for a family that declares its one edition in its own mod.rs
+    private static final Pattern DECLARATION_REF = Pattern.compile("&(\\w+)::(?:(\\w+)::)?(\\w+),");
     // `pub const CORE_2026_08_1: EditionId = EditionId::new("core", 2026, 8, 1);`
     private static final Pattern EDITION_CONST = Pattern.compile(
             "const (\\w+): EditionId = EditionId::new\\(\"(\\w+)\", (\\d+), (\\d+), (\\d+)\\)");
@@ -77,7 +78,7 @@ class EditionCatalogParityIntegrationTest {
         Map<String, String> fileCache = new HashMap<>();
         Matcher ref = DECLARATION_REF.matcher(mod.substring(mod.indexOf("EDITION_DECLARATIONS")));
         while (ref.find()) {
-            String file = ref.group(1) + "/" + ref.group(2) + ".rs";
+            String file = ref.group(1) + "/" + (ref.group(2) == null ? "mod" : ref.group(2)) + ".rs";
             String source = fileCache.computeIfAbsent(file, f -> fetchUnchecked(tmp, f));
             Map<String, String> consts = editionConstants(source);
             Matcher block = DECLARATION_BLOCK.matcher(source);
