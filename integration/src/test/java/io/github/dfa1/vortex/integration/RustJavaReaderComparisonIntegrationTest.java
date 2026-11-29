@@ -19,7 +19,6 @@ import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.ReadRegistry;
-import io.github.dfa1.vortex.inspect.VortexInspector;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.reader.Chunk;
@@ -55,7 +54,8 @@ import static org.assertj.core.data.Percentage.withPercentage;
 /// Both readers decode the same local bytes — no auth, no network dependency during
 /// decode. A mismatch in any column value points to a decoding bug in the Java reader.
 ///
-/// Tagged `slow` (~24 s, ~1 s per fixture): skipped locally, run on CI.
+/// Tagged `slow` for the first run, which downloads every fixture: skipped locally, run on CI.
+/// Once they are cached it takes well under a second.
 @Tag("slow")
 class RustJavaReaderComparisonIntegrationTest {
 
@@ -392,8 +392,6 @@ class RustJavaReaderComparisonIntegrationTest {
         // Given
         RustFixtures.assumeNetworkAvailable();
         Path local = RustFixtures.downloadArray(tmp, fixture);
-        String inspect = VortexInspector.inspect(VortexReader.open(local));
-        System.out.println(inspect);
         // When
         Stats resultRust = rustStats(local);
         Stats resultJava = javaStats(local);
