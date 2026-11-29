@@ -560,6 +560,9 @@ precision and scale; a `DECIMAL` nested in a `LIST`/`STRUCT` is not yet supporte
 | `importParquet(URI in, Path out)`                 | Remote source over HTTP(S), defaults |
 | `importParquet(URI in, Path out, ImportOptions)`  | Remote source over HTTP(S), tuned    |
 
+Each returns the `WriteSummary` of the written file, as `VortexWriter#finish()` does: its size, row count and
+per-column compressed sizes and statistics.
+
 A `URI` source is fetched entirely through targeted HTTP Range requests (`HttpInputFile`,
 internal) — no full-file download occurs.
 
@@ -636,6 +639,9 @@ too), and a non-nullable number or boolean column fails the import with
 | `importCsv(URI in, Path out)`                | Remote source over HTTP(S), defaults                       |
 | `importCsv(URI in, Path out, ImportOptions)` | Remote source over HTTP(S), tuned                           |
 
+Each returns the `WriteSummary` of the written file, as `VortexWriter#finish()` does: its size, row count and
+per-column compressed sizes and statistics.
+
 A `URI` source streams the response body directly, front to back, as it arrives — unlike
 Parquet's random-access footer-first format, CSV needs no Range requests and no local temp file.
 
@@ -657,6 +663,9 @@ placeholder plus a validity bit (`0`, `0.0`, `false`, `""`); `vortex.date`/`vort
 | `static importTable(Connection, String tableName, Path out)` | `SELECT * FROM tableName`, default options       |
 | `static importQuery(Connection, String sql, Path out)`       | Arbitrary `SELECT`, default options              |
 | `static importQuery(Connection, String sql, Path out, JdbcImportOptions)` | Arbitrary `SELECT`, tuned            |
+
+Each returns the `WriteSummary` of the written file, as `VortexWriter#finish()` does: its size, row count and
+per-column compressed sizes and statistics.
 
 ### `JdbcImportOptions` (`io.github.dfa1.vortex.jdbc.JdbcImportOptions`)
 

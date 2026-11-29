@@ -12,12 +12,14 @@ import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.WriteSummary;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -48,6 +50,27 @@ class JdbcImporterTest {
 
     @Nested
     class ImportQuery {
+
+        /// The import returns the writer's summary (#728), so a caller need not reopen the file for
+        /// its size or statistics. The SQL `NULL` checks the summary carries the table's null.
+        @Test
+        void returnsTheSummaryOfTheWrittenFile(@TempDir Path tmp) throws Exception {
+            // Given
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("CREATE TABLE scores (id BIGINT NOT NULL, score INT)");
+                stmt.execute("INSERT INTO scores VALUES (1, 10), (2, NULL), (3, 30)");
+            }
+            Path vortex = tmp.resolve("scores.vortex");
+
+            // When
+            WriteSummary result = JdbcImporter.importTable(conn, "scores", vortex);
+
+            // Then
+            assertThat(result.fileSize()).isEqualTo(Files.size(vortex));
+            assertThat(result.rowCount()).isEqualTo(3);
+            assertThat(result.columns()).containsOnlyKeys(ColumnName.of("ID"), ColumnName.of("SCORE"));
+            assertThat(result.columns().get(ColumnName.of("SCORE")).stats().nullCount()).isEqualTo(1L);
+        }
 
         @Test
         void roundTripsAllSupportedTypes(@TempDir Path tmp) throws Exception {

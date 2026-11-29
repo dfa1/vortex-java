@@ -6,6 +6,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.VortexWriter;
+import io.github.dfa1.vortex.writer.WriteSummary;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 
 import java.io.IOException;
@@ -67,9 +68,10 @@ public final class CsvImporter {
     ///
     /// @param csvPath    path to the source CSV file
     /// @param vortexPath path to write the output Vortex file
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if reading or writing fails
-    public static void importCsv(Path csvPath, Path vortexPath) throws IOException {
-        importCsv(csvPath, vortexPath, ImportOptions.defaults());
+    public static WriteSummary importCsv(Path csvPath, Path vortexPath) throws IOException {
+        return importCsv(csvPath, vortexPath, ImportOptions.defaults());
     }
 
     /// Imports a CSV file to a Vortex file.
@@ -82,11 +84,12 @@ public final class CsvImporter {
     /// @param csvPath    path to the source CSV file
     /// @param vortexPath path to write the output Vortex file
     /// @param options    import configuration
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException              if reading or writing fails
     /// @throws IllegalArgumentException if the CSV file has no data rows
-    public static void importCsv(Path csvPath, Path vortexPath, ImportOptions options) throws IOException {
+    public static WriteSummary importCsv(Path csvPath, Path vortexPath, ImportOptions options) throws IOException {
         try (CsvByteReader reader = new CsvByteReader(Files.newInputStream(csvPath), options.delimiter())) {
-            importCsv(reader, vortexPath, options);
+            return importCsv(reader, vortexPath, options);
         }
     }
 
@@ -94,9 +97,10 @@ public final class CsvImporter {
     ///
     /// @param csvUri     the `http(s)://` URL of the source CSV file
     /// @param vortexPath path to write the output Vortex file
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if reading or writing fails
-    public static void importCsv(URI csvUri, Path vortexPath) throws IOException {
-        importCsv(csvUri, vortexPath, ImportOptions.defaults());
+    public static WriteSummary importCsv(URI csvUri, Path vortexPath) throws IOException {
+        return importCsv(csvUri, vortexPath, ImportOptions.defaults());
     }
 
     /// Imports a CSV file served over HTTP(S) to a Vortex file.
@@ -108,9 +112,10 @@ public final class CsvImporter {
     /// @param csvUri     the `http(s)://` URL of the source CSV file
     /// @param vortexPath path to write the output Vortex file
     /// @param options    import configuration
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException              if fetching `csvUri` or writing `vortexPath` fails
     /// @throws IllegalArgumentException if the CSV file has no data rows
-    public static void importCsv(URI csvUri, Path vortexPath, ImportOptions options) throws IOException {
+    public static WriteSummary importCsv(URI csvUri, Path vortexPath, ImportOptions options) throws IOException {
         HttpRequest request = HttpRequest.newBuilder(csvUri).GET().build();
         HttpResponse<InputStream> response;
         try {
@@ -134,7 +139,7 @@ public final class CsvImporter {
             throw failure;
         }
         try (CsvByteReader reader = new CsvByteReader(response.body(), options.delimiter())) {
-            importCsv(reader, vortexPath, options);
+            return importCsv(reader, vortexPath, options);
         }
     }
 
@@ -143,7 +148,7 @@ public final class CsvImporter {
     private record FirstChunk(ColumnChunk rows, DType.Struct schema) {
     }
 
-    private static void importCsv(CsvByteReader reader, Path vortexPath, ImportOptions options)
+    private static WriteSummary importCsv(CsvByteReader reader, Path vortexPath, ImportOptions options)
             throws IOException {
         FirstChunk firstChunk = readFirstChunk(reader, options);
         DType.Struct schema = firstChunk.schema();
@@ -160,6 +165,7 @@ public final class CsvImporter {
             long totalRows = writeFirstChunk(chunkWriter, firstChunk, options);
             streamRemainingChunks(reader, chunkWriter, options, totalRows);
             chunkWriter.await();
+            return writer.finish();
         }
     }
 

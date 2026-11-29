@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.VortexWriter;
+import io.github.dfa1.vortex.writer.WriteSummary;
 
 import io.github.dfa1.vortex.core.model.ExtensionId;
 
@@ -41,10 +42,11 @@ public final class JdbcImporter {
     /// @param conn       open JDBC connection
     /// @param tableName  name of the table to export
     /// @param vortexPath destination path; created or truncated
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws SQLException if the query fails
     /// @throws IOException  if writing the Vortex file fails
-    public static void importTable(Connection conn, String tableName, Path vortexPath) throws SQLException, IOException {
-        importQuery(conn, "SELECT * FROM " + tableName, vortexPath);
+    public static WriteSummary importTable(Connection conn, String tableName, Path vortexPath) throws SQLException, IOException {
+        return importQuery(conn, "SELECT * FROM " + tableName, vortexPath);
     }
 
     /// Imports all rows returned by `sql` using default options.
@@ -52,10 +54,11 @@ public final class JdbcImporter {
     /// @param conn       open JDBC connection
     /// @param sql        SELECT statement to execute
     /// @param vortexPath destination path; created or truncated
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws SQLException if the query fails
     /// @throws IOException  if writing the Vortex file fails
-    public static void importQuery(Connection conn, String sql, Path vortexPath) throws SQLException, IOException {
-        importQuery(conn, sql, vortexPath, JdbcImportOptions.defaults());
+    public static WriteSummary importQuery(Connection conn, String sql, Path vortexPath) throws SQLException, IOException {
+        return importQuery(conn, sql, vortexPath, JdbcImportOptions.defaults());
     }
 
     /// Imports all rows returned by `sql` with the given options.
@@ -64,9 +67,10 @@ public final class JdbcImporter {
     /// @param sql        SELECT statement to execute
     /// @param vortexPath destination path; created or truncated
     /// @param options    fetch size, chunk size, write options, and optional progress listener
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws SQLException if the query fails
     /// @throws IOException  if writing the Vortex file fails
-    public static void importQuery(Connection conn, String sql, Path vortexPath, JdbcImportOptions options)
+    public static WriteSummary importQuery(Connection conn, String sql, Path vortexPath, JdbcImportOptions options)
             throws SQLException, IOException {
         try (PreparedStatement stmt = conn.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
             stmt.setFetchSize(options.fetchSize());
@@ -78,6 +82,7 @@ public final class JdbcImporter {
                         StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
                      VortexWriter writer = VortexWriter.create(channel, schema, options.writeOptions())) {
                     importRows(rs, writer, schema, colCount, options);
+                    return writer.finish();
                 }
             }
         }

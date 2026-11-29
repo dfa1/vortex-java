@@ -19,6 +19,7 @@ import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.core.model.TimestampDtype;
 import io.github.dfa1.vortex.writer.VortexWriter;
+import io.github.dfa1.vortex.writer.WriteSummary;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -65,9 +66,10 @@ public final class ParquetImporter {
     ///
     /// @param parquetPath the Parquet file to read
     /// @param vortexPath  the Vortex file to write
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if either file cannot be read or written
-    public static void importParquet(Path parquetPath, Path vortexPath) throws IOException {
-        importParquet(parquetPath, vortexPath, ImportOptions.defaults());
+    public static WriteSummary importParquet(Path parquetPath, Path vortexPath) throws IOException {
+        return importParquet(parquetPath, vortexPath, ImportOptions.defaults());
     }
 
     /// Imports a Parquet file into a Vortex file.
@@ -75,9 +77,10 @@ public final class ParquetImporter {
     /// @param parquetPath the Parquet file to read
     /// @param vortexPath  the Vortex file to write
     /// @param options     column projection, chunk size, progress listener and write options
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if either file cannot be read or written
-    public static void importParquet(Path parquetPath, Path vortexPath, ImportOptions options) throws IOException {
-        importParquet(InputFile.of(parquetPath), parquetPath.toString(), vortexPath, options);
+    public static WriteSummary importParquet(Path parquetPath, Path vortexPath, ImportOptions options) throws IOException {
+        return importParquet(InputFile.of(parquetPath), parquetPath.toString(), vortexPath, options);
     }
 
     /// Imports a Parquet file served over HTTP(S), fetched entirely through targeted Range
@@ -85,9 +88,10 @@ public final class ParquetImporter {
     ///
     /// @param parquetUri the `http(s)://` URL of the source Parquet file
     /// @param vortexPath destination Vortex file
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if reading `parquetUri` or writing `vortexPath` fails
-    public static void importParquet(URI parquetUri, Path vortexPath) throws IOException {
-        importParquet(parquetUri, vortexPath, ImportOptions.defaults());
+    public static WriteSummary importParquet(URI parquetUri, Path vortexPath) throws IOException {
+        return importParquet(parquetUri, vortexPath, ImportOptions.defaults());
     }
 
     /// Imports a Parquet file served over HTTP(S), tuned by `options`.
@@ -95,12 +99,13 @@ public final class ParquetImporter {
     /// @param parquetUri the `http(s)://` URL of the source Parquet file
     /// @param vortexPath destination Vortex file
     /// @param options    import tuning (chunk size, column projection, progress, write options)
+    /// @return the [WriteSummary] of the written file: its size, row count and per-column sizes and statistics
     /// @throws IOException if reading `parquetUri` or writing `vortexPath` fails
-    public static void importParquet(URI parquetUri, Path vortexPath, ImportOptions options) throws IOException {
-        importParquet(new HttpInputFile(parquetUri), parquetUri.toString(), vortexPath, options);
+    public static WriteSummary importParquet(URI parquetUri, Path vortexPath, ImportOptions options) throws IOException {
+        return importParquet(new HttpInputFile(parquetUri), parquetUri.toString(), vortexPath, options);
     }
 
-    private static void importParquet(InputFile input, String sourceName, Path vortexPath, ImportOptions options)
+    private static WriteSummary importParquet(InputFile input, String sourceName, Path vortexPath, ImportOptions options)
             throws IOException {
         try (ParquetFileReader parquet = ParquetFileReader.open(input)) {
             FileSchema fileSchema = parquet.getFileSchema();
@@ -165,6 +170,7 @@ public final class ParquetImporter {
                         options.progressListener().onProgress(rowsDone, totalRows);
                     }
                 }
+                return writer.finish();
             }
         }
     }
