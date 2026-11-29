@@ -6,7 +6,13 @@ import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.core.model.TimestampDtype;
 import io.github.dfa1.vortex.writer.encode.DateTimePartsData;
+import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
+import io.github.dfa1.vortex.writer.encode.ListData;
+import io.github.dfa1.vortex.writer.encode.ListViewData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
+import io.github.dfa1.vortex.writer.encode.RowCount;
+import io.github.dfa1.vortex.writer.encode.StructData;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -92,6 +98,87 @@ class RepartitionerTest {
             assertThat((long[]) nd.values()).containsExactly(1, 0, 3, 4, 5);
             assertThat(nd.validity()).containsExactly(true, false, true, true, true);
         });
+    }
+
+    @Nested
+    class NestedColumns {
+
+        @Test
+        void listBatches_joinWithRebasedOffsets() {
+            // Given — the first batch's lists start at element 2, so joining must rebase its
+            // offsets to 0 and drop the elements no row references; a nullable batch next to a
+            // plain one needs one validity for both
+            var sut = new Repartitioner(new DType.List(DTypes.I32, true));
+            sut.add(new NullableData(new ListData(new int[]{1, 2, 3, 4, 5, 6}, new long[]{2, 4, 4, 6}, 3),
+                    new boolean[]{true, false, true}), 3);
+            sut.add(new ListData(new int[]{7, 8, 9}, new long[]{0, 1, 3}, 2), 2);
+
+            // When
+            Object result = sut.finish().getFirst();
+
+            // Then
+            assertThat(result).usingRecursiveComparison().isEqualTo(new NullableData(
+                    new ListData(new int[]{3, 4, 5, 6, 7, 8, 9}, new long[]{0, 2, 2, 4, 5, 7}, 5),
+                    new boolean[]{true, false, true, true, true}));
+        }
+
+        @Test
+        void mapBatches_joinTheElementRunTheirRowsReference() {
+            // Given — a map is a list view of key-value structs; the first batch's views start at
+            // entry 2 and its empty row has no meaningful offset
+            var sut = new Repartitioner(new DType.Map(DTypes.UTF8, DTypes.I64, false, false));
+            sut.add(new ListViewData(new StructData(List.of(new String[]{"a", "b", "c", "d"}, new long[]{1, 2, 3, 4})),
+                    new int[]{2, 0}, new int[]{2, 0}, 2), 2);
+            sut.add(new ListViewData(new StructData(List.of(new String[]{"e"}, new long[]{5})),
+                    new int[]{0}, new int[]{1}, 1), 1);
+
+            // When
+            Object result = sut.finish().getFirst();
+
+            // Then
+            assertThat(result).usingRecursiveComparison().isEqualTo(new ListViewData(
+                    new StructData(List.of(new String[]{"c", "d", "e"}, new long[]{3, 4, 5})),
+                    new int[]{0, 0, 2}, new int[]{2, 0, 1}, 3));
+        }
+
+        @Test
+        void tailOfFixedSizeList_keepsWholeRowsOfElements() {
+            // Given — two rows of four bytes
+            var data = new FixedSizeListData(new byte[]{0, 1, 2, 3, 4, 5, 6, 7}, 2);
+
+            // When
+            Object result = Repartitioner.tail(data, 1);
+
+            // Then
+            assertThat(result).usingRecursiveComparison().isEqualTo(new FixedSizeListData(new byte[]{4, 5, 6, 7}, 1));
+        }
+
+        @Test
+        void wideFixedSizeList_cutsRustsNarrowedBlocks() {
+            // Given — 256 bytes a row: Rust's effective_block_len is ceil(1 MiB / 256) = 4096 rows,
+            // each block a chunk of its own
+            var sut = new Repartitioner(new DType.FixedSizeList(DTypes.I32, 64, false));
+            List<Object> chunks = new ArrayList<>();
+
+            // When
+            chunks.addAll(sut.add(new FixedSizeListData(new int[10_000 * 64], 10_000), 10_000));
+            chunks.addAll(sut.finish());
+
+            // Then
+            assertThat(chunks).extracting(RowCount::of).containsExactly(4096, 4096, 1808);
+        }
+
+        @Test
+        void variant_isNotCoalesced() {
+            // Given — Rust sizes a variant block by its buffers, which no carrier here models
+            DType dtype = new DType.List(new DType.Variant(false), false);
+
+            // When
+            boolean result = Repartitioner.supports(dtype);
+
+            // Then
+            assertThat(result).isFalse();
+        }
     }
 
     @Test
