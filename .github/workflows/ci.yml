@@ -56,9 +56,10 @@ jobs:
         run: ./mvnw verify
 
       # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
-      # This leg runs everything again without the module, the configuration most users run.
+      # This leg runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
+      # without the module, the configuration most users run. The rest of the reactor and the
+      # vortex-jni cross-checks run once, above: both kernel sets are Rust-parity by design, and core's
+      # kernel tests check them against each other.
       - name: Build and test without the Vector API module
         if: matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
-        env:
-          VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
-        run: ./mvnw verify -Dtest.vector.args=
+        run: ./mvnw verify -Dtest.vector.args= -pl core,reader,writer -am
