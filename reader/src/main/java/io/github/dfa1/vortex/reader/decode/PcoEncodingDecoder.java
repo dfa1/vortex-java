@@ -762,6 +762,13 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
                 throw new VortexException(EncodingId.VORTEX_PCO,
                         "pco Conv1 delta not supported for 64-bit dtypes (I64/U64/F64)");
             }
+            // Rust's pco allows Conv1 under any mode, but the Conv1 decode path here runs Classic
+            // only: it would return a FloatMult chunk's multipliers as its values (#787's class of
+            // bug), so a non-Classic mode is refused, as with Lookback, rather than decoded wrong
+            if (modeNibble != 0) {
+                throw new VortexException(EncodingId.VORTEX_PCO,
+                        "pco Conv1 delta with non-Classic mode " + modeNibble + " not yet implemented");
+            }
             conv1Quantization = (int) r.readBits(5);
             conv1Bias = r.readBits(64) ^ Long.MIN_VALUE;
             int conv1Order = 1 + (int) r.readBits(5);

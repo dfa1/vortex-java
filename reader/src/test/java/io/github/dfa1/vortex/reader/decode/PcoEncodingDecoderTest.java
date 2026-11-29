@@ -18,6 +18,7 @@ import io.github.dfa1.vortex.core.proto.ProtoPcoPageInfo;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -581,6 +582,25 @@ class PcoEncodingDecoderTest {
             assertThatThrownBy(() -> SUT.decode(ctx))
                     .isInstanceOf(VortexException.class)
                     .hasMessageContaining("Conv1");
+        }
+
+        /// Rust's pco allows Conv1 under any mode, but the Conv1 decode path runs Classic only: a
+        /// FloatMult chunk would come back as its multipliers, silently wrong, so it is refused.
+        /// `fieldBits` is the mode's own field between the mode and delta nibbles: IntMult and
+        /// FloatMult carry a 32-bit base, FloatQuant an 8-bit k, Dict a 25-bit count padded to a byte.
+        @ParameterizedTest(name = "mode {0}")
+        @CsvSource({"1, 32, I32", "2, 32, F32", "3, 8, F32", "4, 28, I32"})
+        void conv1Delta_withNonClassicMode_throwsVortexException(int mode, int fieldBits, PType ptype) {
+            // Given — mode, its field (zero), delta variant Conv1 (3), then zeros for the rest
+            byte[] head = packBitsLsbFirst(new int[]{4, fieldBits, 4}, new long[]{mode, 0L, 3L});
+            DecodeContext ctx = ctxWith(metaWithOneChunk(1), new DType.Primitive(ptype, false), 1,
+                    new MemorySegment[]{segmentOf(java.util.Arrays.copyOf(head, head.length + 32)),
+                            segmentOf((byte) 0x00)});
+
+            // When / Then
+            assertThatThrownBy(() -> SUT.decode(ctx))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("Conv1 delta with non-Classic mode " + mode);
         }
 
         @Test
