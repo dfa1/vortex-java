@@ -15,6 +15,7 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
+import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
@@ -26,7 +27,9 @@ import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.Float2Vector;
+import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.SmallIntVector;
 import org.apache.arrow.vector.VarCharVector;
@@ -219,6 +222,57 @@ class RustWritesJavaReadsIntegrationTest {
             });
             return longs.stream().mapToLong(Long::longValue).toArray();
         }
+    }
+
+    /// A float column's raw bits per row, `null` for a null row, as vortex-jni reads it.
+    private static List<Long> readJniFloatBits(Path file, String column) throws IOException {
+        ScanOptions opts = ScanOptions.builder()
+                                   .projection(Expression.select(new String[]{column}, Expression.root()))
+                                   .build();
+        var bits = new ArrayList<Long>();
+        forEachArrowBatch(file, opts, root -> {
+            FieldVector vec = root.getVector(column);
+            for (int i = 0; i < root.getRowCount(); i++) {
+                bits.add(jniFloatBits(vec, i));
+            }
+        });
+        return bits;
+    }
+
+    private static Long jniFloatBits(FieldVector vec, int i) {
+        if (vec.isNull(i)) {
+            return null;
+        }
+        return switch (vec) {
+            case Float8Vector d -> Double.doubleToRawLongBits(d.get(i));
+            case Float4Vector f -> (long) Float.floatToRawIntBits(f.get(i));
+            default -> throw new AssertionError("not a float column: " + vec.getField());
+        };
+    }
+
+    /// A float column's raw bits per row, `null` for a null row, as the Java reader reads it.
+    private static List<Long> readJavaFloatBits(Path file, String column) throws IOException {
+        try (var vf = VortexReader.open(file, ReadRegistry.loadAll());
+             var iter = vf.scan(io.github.dfa1.vortex.reader.ScanOptions.columns(ColumnName.of(column)))) {
+            var bits = new ArrayList<Long>();
+            iter.forEachRemaining(c -> {
+                Array arr = c.column(ColumnName.of(column));
+                for (long i = 0; i < arr.length(); i++) {
+                    bits.add(javaFloatBits(arr, i));
+                }
+            });
+            return bits;
+        }
+    }
+
+    private static Long javaFloatBits(Array arr, long i) {
+        return switch (arr) {
+            case MaskedArray m when !m.isValid(i) -> null;
+            case MaskedArray m -> javaFloatBits(m.inner(), i);
+            case DoubleArray d -> Double.doubleToRawLongBits(d.getDouble(i));
+            case FloatArray f -> (long) Float.floatToRawIntBits(f.getFloat(i));
+            default -> throw new AssertionError("not a float column: " + arr.dtype());
+        };
     }
 
     // ── S3 fixture round-trip: Rust-written pco → Java reader ────────────────
@@ -871,7 +925,7 @@ class RustWritesJavaReadsIntegrationTest {
     @Tag("slow") // S3 download, 1.5-6 s per case
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
-        "pco.vortex",                        // all pco ptypes: Classic+Consecutive+IntMult+FloatMult
+        "pco.vortex",                        // its I64 column only; float modes: s3_pcoFloatColumnMatchesJni
         "tpch_lineitem.compact.vortex",      // I64/I32/Decimal/date: Classic+Consecutive
         "tpch_orders.compact.vortex",        // I64/I32/Decimal/date: Classic+Consecutive
         "clickbench_hits_5k.compact.vortex"  // I16/I32/I64/ts-I64: Classic+Consecutive
@@ -890,6 +944,26 @@ class RustWritesJavaReadsIntegrationTest {
         Arrays.sort(jni);
         Arrays.sort(java);
         assertThat(java).containsExactly(jni);
+    }
+
+    /// Every float column of Rust's `pco.vortex`, bit for bit, nulls included. `smooth_f64` (F64)
+    /// and `nullable_f32` (F32) are FloatMult chunks, which decoded off by MID in latent space
+    /// until #787 (`NaN, -14982.25, ...` for `0.0, 2.86e-4, ...`); per-column sums stay within a
+    /// tolerance a one-ULP error would pass, so this compares raw bits. `spike_outliers` is a
+    /// Classic F64 chunk, the control.
+    @Tag("slow") // S3 download
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"smooth_f64", "nullable_f32", "spike_outliers"})
+    void s3_pcoFloatColumnMatchesJni(String column, @TempDir Path tmp) throws Exception {
+        // Given
+        RustFixtures.assumeNetworkAvailable();
+        Path file = RustFixtures.downloadArray(tmp, "pco.vortex");
+
+        // When
+        List<Long> result = readJavaFloatBits(file, column);
+
+        // Then
+        assertThat(result).isEqualTo(readJniFloatBits(file, column));
     }
 
     @Tag("slow") // S3 download

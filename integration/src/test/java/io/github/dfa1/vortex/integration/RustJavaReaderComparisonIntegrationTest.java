@@ -377,6 +377,8 @@ class RustJavaReaderComparisonIntegrationTest {
             "fsst.vortex",
             "map.vortex",
             "null.vortex",
+            // FloatMult for its F64 smooth_f64 and F32 nullable_f32 columns (#787)
+            "pco.vortex",
             "primitives.vortex",
             "rle.vortex",
             "runend.vortex",
