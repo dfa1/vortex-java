@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,6 +42,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// It lives in `integration` because every module is on the classpath here, so `Class.forName`
 /// can see the whole project.
 class DocsConsistencyTest {
+
+    // `**`, not `*`: the paths matched are absolute, and `**` crosses directories
+    private static final PathMatcher MARKDOWN = FileSystems.getDefault().getPathMatcher("glob:**.md");
+    private static final PathMatcher JAVA_SOURCE = FileSystems.getDefault().getPathMatcher("glob:**.java");
 
     private static final Pattern FQN = Pattern.compile(
             "io\\.github\\.dfa1\\.vortex(?:\\.[a-z][a-z0-9]*+)*+(?:\\.[A-Z][A-Za-z0-9_]*+)*+");
@@ -82,7 +88,7 @@ class DocsConsistencyTest {
             livingDocs.add(readme);
         }
         try (Stream<Path> docs = Files.list(repoRoot.resolve("docs"))) {
-            docs.filter(p -> p.toString().endsWith(".md")).sorted().forEach(livingDocs::add);
+            docs.filter(MARKDOWN::matches).sorted().forEach(livingDocs::add);
         }
 
         simpleNameToFqns = indexProjectClasses();
@@ -120,7 +126,7 @@ class DocsConsistencyTest {
             Matcher m = SERVICE_FILE.matcher(Files.readString(doc));
             while (m.find()) {
                 String serviceFqn = m.group(1);
-                if (findInAnyModule("src/main/resources/META-INF/services/" + serviceFqn).isEmpty()) {
+                if (findInAnyModule(Path.of("src/main/resources/META-INF/services", serviceFqn)).isEmpty()) {
                     violations.add(doc.getFileName() + ": META-INF/services/" + serviceFqn);
                 }
             }
@@ -225,11 +231,12 @@ class DocsConsistencyTest {
     }
 
     private static boolean resolvesAsPackage(String fqn) {
-        return !findInAnyModule("src/main/java/" + fqn.replace('.', '/')).isEmpty()
-                || !findInAnyModule("src/test/java/" + fqn.replace('.', '/')).isEmpty();
+        String[] packagePath = fqn.split("\\.");
+        return !findInAnyModule(Path.of("src/main/java", packagePath)).isEmpty()
+                || !findInAnyModule(Path.of("src/test/java", packagePath)).isEmpty();
     }
 
-    private static List<Path> findInAnyModule(String relative) {
+    private static List<Path> findInAnyModule(Path relative) {
         try (Stream<Path> modules = Files.list(repoRoot)) {
             return modules
                     .filter(Files::isDirectory)
@@ -250,16 +257,24 @@ class DocsConsistencyTest {
                     continue;
                 }
                 try (Stream<Path> sources = Files.walk(src)) {
-                    sources.filter(p -> p.toString().endsWith(".java")).forEach(p -> {
+                    sources.filter(JAVA_SOURCE::matches).forEach(p -> {
                         String simple = p.getFileName().toString().replace(".java", "");
-                        String fqn = src.relativize(p).toString()
-                                .replace(".java", "").replace('/', '.');
-                        index.computeIfAbsent(simple, k -> new ArrayList<>()).add(fqn);
+                        index.computeIfAbsent(simple, k -> new ArrayList<>()).add(className(src.relativize(p)));
                     });
                 }
             }
         }
         return index;
+    }
+
+    /// `io/github/Foo.java` to `io.github.Foo`, one path name element at a time: the string form of a
+    /// path has the platform separator (`\` on Windows), which a `replace('/', '.')` silently missed.
+    private static String className(Path relativeSource) {
+        List<String> names = new ArrayList<>();
+        relativeSource.forEach(name -> names.add(name.toString()));
+        String file = names.removeLast();
+        names.add(file.substring(0, file.length() - ".java".length()));
+        return String.join(".", names);
     }
 
     private static boolean hasMethod(String fqn, String method) {
