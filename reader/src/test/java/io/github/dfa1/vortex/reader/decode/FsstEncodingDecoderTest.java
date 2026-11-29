@@ -45,6 +45,18 @@ class FsstEncodingDecoderTest {
     /// Escape code copied verbatim by the decompressor (see [io.github.dfa1.vortex.fsst.Decompressor]).
     private static final int ESCAPE = 0xFF;
 
+    static Stream<Arguments> malformedSymbolTables() {
+        long ab = packSymbol("ab");
+        return Stream.of(
+                Arguments.of("fewer lengths than symbols", new long[]{ab, ab}, new byte[]{2}, "same length"),
+                Arguments.of("more lengths than symbols", new long[]{ab}, new byte[]{2, 2}, "same length"),
+                Arguments.of("length over 8", new long[]{ab}, new byte[]{9}, "between 1 and 8"),
+                Arguments.of("length 0", new long[]{ab}, new byte[]{0}, "between 1 and 8"),
+                Arguments.of("multi-byte after one-byte", new long[]{ab, ab}, new byte[]{1, 2}, "after one-byte"),
+                Arguments.of("decreasing length", new long[]{ab, ab}, new byte[]{3, 2}, "ordering"),
+                Arguments.of("256 symbols", new long[256], new byte[256], "<= 255"));
+    }
+
     @Test
     void encodingId_isVortexFsst() {
         // Given / When / Then
@@ -481,6 +493,24 @@ class FsstEncodingDecoderTest {
 
     @Nested
     class Guards {
+
+        /// Rust's `FSSTData::try_new` and `validate_symbol_lengths`: a lengths buffer shorter than the
+        /// symbol table escaped as a raw IndexOutOfBoundsException (fuzz finding), and a symbol
+        /// longer than 8 bytes would overrun the decompressor's 8-bytes-per-code output bound.
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("io.github.dfa1.vortex.reader.decode.FsstEncodingDecoderTest#malformedSymbolTables")
+        void malformedSymbolTable_throws(String name, long[] symbols, byte[] symbolLengths, String message) {
+            // Given
+            byte[] compressed = {0x00};
+            long[] uncompLengths = {2};
+            long[] codeOffsets = {0, 1};
+
+            // When / Then
+            assertThatExceptionOfType(VortexException.class)
+                    .isThrownBy(() -> decodeFsst(1, symbols, symbolLengths, compressed,
+                            PType.U8, uncompLengths, PType.U8, codeOffsets))
+                    .withMessageContaining(message);
+        }
 
         @Test
         void rowCountAtIntMax_throws() {

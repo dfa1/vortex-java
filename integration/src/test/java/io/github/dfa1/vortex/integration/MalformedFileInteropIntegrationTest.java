@@ -56,6 +56,9 @@ class MalformedFileInteropIntegrationTest {
             // A dict column whose codes child is empty for a non-empty chunk: the broadcast's
             // `i % capacity` divided by zero (ArithmeticException).
             "dict-empty-codes",
+            // A vortex.fsst whose symbol-lengths buffer is shorter than its symbol table: escaped as
+            // IndexOutOfBoundsException reading the missing lengths.
+            "fsst-symbol-lengths-short",
             // A primitive child whose buffer is empty for a non-empty array: the Materialized*
             // arrays broadcast with `i % elementCount` and divided by zero on the first read.
             "materialized-empty-buffer"})
