@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -70,7 +71,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, chunks, WriteOptions.cascading(3));
 
         // Then — every value round-trips, and one shared U8-coded dict keeps the file tiny
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(expected);
         assertThat(Files.size(file)).as("global dict for 5k low-card longs").isLessThan(9_000L);
     }
 
@@ -88,7 +89,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, new long[][]{data}, WriteOptions.cascading(3));
 
         // Then — correctness, not size: the fallback round-trips exactly
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -104,7 +105,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, new long[][]{data}, WriteOptions.cascading(3));
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -123,7 +124,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, new long[][]{data}, WriteOptions.cascading(3));
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -149,7 +150,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, new long[][]{c0, c1}, WriteOptions.cascading(3));
 
         // Then — the fallback round-trips every value exactly
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(expected);
     }
 
     @Test
@@ -181,7 +182,7 @@ class GlobalDictPrimitiveTest {
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
             var columnLayout = unwrapZoned(vf.layout().children().getFirst());
             assertThat(columnLayout.isDict()).as("one dictionary holds 5,200 values").isTrue();
-            assertThat(readAllLongs(vf, "v")).containsExactly(expected);
+            assertThat(readAllLongs(vf, "v")).isEqualTo(expected);
         }
     }
 
@@ -212,7 +213,7 @@ class GlobalDictPrimitiveTest {
             var columnLayout = unwrapZoned(vf.layout().children().getFirst());
             assertThat(columnLayout.isChunked()).isTrue();
             assertThat(columnLayout.children()).hasSizeGreaterThan(1).allSatisfy(child -> assertThat(child.isDict()).isTrue());
-            assertThat(readAllLongs(vf, "v")).containsExactly(expected);
+            assertThat(readAllLongs(vf, "v")).isEqualTo(expected);
         }
     }
 
@@ -269,7 +270,7 @@ class GlobalDictPrimitiveTest {
 
             // And every value AND every null round-trips exactly, confirming the nullable
             // reconstruction path (validity restore + NullableData re-wrap) end-to-end.
-            assertThat(readNullableLongs(vf, "v")).containsExactly(expected);
+            assertThat(readNullableLongs(vf, "v")).isEqualTo(Arrays.asList(expected));
         }
     }
 
@@ -305,7 +306,7 @@ class GlobalDictPrimitiveTest {
 
         // And values round-trip exactly.
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(readAllDoubles(vf, "rate")).containsExactly(expected);
+            assertThat(readAllDoubles(vf, "rate")).isEqualTo(expected);
         }
     }
 
@@ -367,7 +368,7 @@ class GlobalDictPrimitiveTest {
         }
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -402,7 +403,7 @@ class GlobalDictPrimitiveTest {
         }
 
         // Then — reads back exactly, no lazy-dict error
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -429,7 +430,7 @@ class GlobalDictPrimitiveTest {
         }
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test
@@ -504,7 +505,7 @@ class GlobalDictPrimitiveTest {
 
         // And both values AND null positions round-trip exactly across all chunks.
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(readNullableLongs(vf, "v")).containsExactly(expected);
+            assertThat(readNullableLongs(vf, "v")).isEqualTo(Arrays.asList(expected));
         }
     }
 
@@ -522,7 +523,7 @@ class GlobalDictPrimitiveTest {
         long[] result = writeI64(file, new long[][]{data}, WriteOptions.cascading(3).withGlobalDict(false));
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     @Test

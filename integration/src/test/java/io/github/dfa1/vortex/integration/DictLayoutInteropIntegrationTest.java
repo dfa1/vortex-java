@@ -118,7 +118,7 @@ class DictLayoutInteropIntegrationTest {
         // Then — Rust fills one dictionary and starts the next, and so do we
         assertThat(dictLayouts(EncodingTrees.of(jni))).isEqualTo(2);
         assertThat(dictLayouts(EncodingTrees.of(java))).isEqualTo(2);
-        assertThat(readAll(java)).containsExactly(values);
+        assertThat(readAll(java)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "constant \"{0}\"")
@@ -145,7 +145,7 @@ class DictLayoutInteropIntegrationTest {
         // Then
         assertThat(dictLayouts(EncodingTrees.of(jni))).isZero();
         assertThat(dictLayouts(EncodingTrees.of(java))).isZero();
-        assertThat(readAll(java)).containsExactly(values);
+        assertThat(readAll(java)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "pool of {0} values")
@@ -185,7 +185,7 @@ class DictLayoutInteropIntegrationTest {
 
         // Then — whatever Rust decides for this column, so do we, dictionary for dictionary
         assertThat(dictLayouts(EncodingTrees.of(java))).isEqualTo(dictLayouts(EncodingTrees.of(jni)));
-        assertThat(readAllLongs(java)).containsExactly(values);
+        assertThat(readAllLongs(java)).isEqualTo(values);
     }
 
     static Stream<Arguments> narrowColumns() {

@@ -499,5 +499,8 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
   For large input spaces use seeded-random `@MethodSource` generators — they find corners examples
   miss. Put generators in `RandomArrays` (integration) or a similar util; keep counts low (10–30)
   when the test does file I/O or JNI.
+- **Large arrays: `isEqualTo`, never `containsExactly`.** AssertJ's `containsExactly` is O(n²) even when
+  it passes: on 500k elements it costs ~20 s locally and ~80 s on CI (`RepartitionerTest` 19 s → 0.1 s,
+  `DictLayoutInteropIntegrationTest` 82 s on CI, 43 s → 3 s locally). `isEqualTo` on arrays is a linear `Arrays.equals`.
 - `@Nested` groups related scenarios (`@BeforeEach` in a nested class applies only to it). Private
   helpers go after all `@Test` methods.
