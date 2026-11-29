@@ -214,6 +214,13 @@ public final class VortexHttpReader implements VortexHandle {
             throw new VortexException("postscript missing layout segment");
         }
         var dtypeSpec = ps.dtype();
+        // As the local-file path checks them in PostscriptParser.parse: a blob outside the file
+        // (a negative u64 offset, a length past its end) became a nonsense Range request instead.
+        PostscriptParser.checkBlobBounds("footer", footerSpec.offset(), footerSpec.length(), fileSize);
+        PostscriptParser.checkBlobBounds("layout", layoutSpec.offset(), layoutSpec.length(), fileSize);
+        if (dtypeSpec != null && dtypeSpec.length() > 0) {
+            PostscriptParser.checkBlobBounds("dtype", dtypeSpec.offset(), dtypeSpec.length(), fileSize);
+        }
 
         MemorySegment footerBuf = fetchBlob(footerSpec.offset(), footerSpec.length(), tailStart, tail, uri, client);
         MemorySegment layoutBuf = fetchBlob(layoutSpec.offset(), layoutSpec.length(), tailStart, tail, uri, client);

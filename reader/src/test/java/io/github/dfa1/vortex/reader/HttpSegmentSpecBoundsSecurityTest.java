@@ -55,19 +55,39 @@ class HttpSegmentSpecBoundsSecurityTest {
                 .hasMessageContaining("out of bounds");
     }
 
+    /// The postscript's blob offsets are checked against the file before any is fetched, as the
+    /// local-file path checks them: a footer at offset -1 (a u64 past 2^63) became a Range request
+    /// for `bytes=-1-…` (fuzz finding over the HTTP target).
+    @Test
+    void open_footerBlobOutsideTheFile_throwsBeforeRequestingIt() throws Exception {
+        // Given
+        byte[] file = buildFile(1L, -1L);
+        doReturn(response206("bytes 0-" + (file.length - 1) + "/" + file.length, file))
+                .when(client).send(any(), any());
+        ReadRegistry emptyRegistry = ReadRegistry.empty();
+
+        // When / Then
+        assertThatThrownBy(() -> VortexHttpReader.open(URI, emptyRegistry, client))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("postscript footer blob out of bounds");
+    }
+
     private static byte[] buildFileWithOobSegment() throws Exception {
-        byte[] body = new byte[8]; // unused placeholder
         // Segment offset 2^40 sits far past any real file size, so validateSegmentSpecs must reject.
+        return buildFile(1L << 40, 8L);
+    }
+
+    private static byte[] buildFile(long segmentOffset, long footerOff) throws Exception {
+        byte[] body = new byte[8]; // unused placeholder
         ByteBuffer footerBuf = buildFooter(
                 new String[]{"vortex.primitive"},
                 new String[]{"vortex.flat"},
-                new long[]{1L << 40},
+                new long[]{segmentOffset},
                 new long[]{0L});
         ByteBuffer dtypeBuf = buildI64Dtype();
         ByteBuffer layoutBuf = buildFlatLayout(0, 1L, 0);
 
-        long footerOff = body.length;
-        long dtypeOff = footerOff + footerBuf.remaining();
+        long dtypeOff = body.length + footerBuf.remaining();
         long layoutOff = dtypeOff + dtypeBuf.remaining();
 
         ByteBuffer psBuf = buildPostscript(

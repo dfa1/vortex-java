@@ -88,7 +88,7 @@ final class PostscriptParser {
         }
     }
 
-    private static void checkBlobBounds(String name, long offset, long length, long fileSize) {
+    static void checkBlobBounds(String name, long offset, long length, long fileSize) {
         // Overflow-safe containment in [0, fileSize], keeping the blob-named message that
         // IoBounds.checkRange's generic text would lose. Two clauses checkRange carries are
         // omitted because they are unreachable here: every caller passes a u32-masked
