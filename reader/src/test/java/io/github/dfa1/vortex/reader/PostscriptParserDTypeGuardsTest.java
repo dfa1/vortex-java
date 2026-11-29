@@ -111,6 +111,51 @@ class PostscriptParserDTypeGuardsTest {
         assertThat(result.dtype()).isEqualTo(new DType.Struct(List.of(), List.of(), false));
     }
 
+    /// Rust's layout `deserialize`: a chunked layout's children add up to its row count, a struct's
+    /// children each equal it. A flat claiming 2^40 rows under a 1,100-row chunked layout sized its
+    /// decode from the claim and looped or allocated without end (fuzz findings).
+    @org.junit.jupiter.params.ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.MethodSource("inconsistentRowCounts")
+    void parseBlobs_childRowCountsDisagreeingWithTheParent_throwVortexException(String name, int layoutId,
+                                                                               long parentRows, long[] childRows,
+                                                                               String message) {
+        // Given
+        MemorySegment dtype = structDType(new String[]{"a"}, 1);
+        MemorySegment footer = flatStructChunkedFooter();
+        MemorySegment layout = parentOverFlats(layoutId, parentRows, childRows);
+
+        // When / Then
+        assertThatThrownBy(() -> PostscriptParser.parseBlobs(footer, layout, dtype))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining(message);
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> inconsistentRowCounts() {
+        return java.util.stream.Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of("chunked children short of the parent", 2, 1100L,
+                        new long[]{1000L}, "do not add up"),
+                org.junit.jupiter.params.provider.Arguments.of("chunked child past the parent", 2, 1100L,
+                        new long[]{1100L + (1L << 40)}, "do not add up"),
+                org.junit.jupiter.params.provider.Arguments.of("chunked children overflowing", 2, 1L,
+                        new long[]{Long.MAX_VALUE, 1L}, "overflow"),
+                org.junit.jupiter.params.provider.Arguments.of("struct child past the parent", 1, 5L,
+                        new long[]{6L}, "Struct child 0 row count 6 does not match parent 5"));
+    }
+
+    @Test
+    void parseBlobs_chunkedChildrenAddingUpToTheParent_isAccepted() {
+        // Given
+        MemorySegment dtype = structDType(new String[]{"a"}, 1);
+        MemorySegment footer = flatStructChunkedFooter();
+        MemorySegment layout = parentOverFlats(2, 1100L, new long[]{1000L, 100L});
+
+        // When
+        PostscriptParser.ParsedFile result = PostscriptParser.parseBlobs(footer, layout, dtype);
+
+        // Then
+        assertThat(result.layout().rowCount()).isEqualTo(1100L);
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 2})
     void parseBlobs_structLayoutChildCountNotFieldCount_throwsVortexException(int children) {
@@ -535,6 +580,37 @@ class PostscriptParserDTypeGuardsTest {
         var fbb = new FbsBuilder(128);
         int segV = FbsLayout.createSegmentsVector(fbb, new long[]{0});
         int off = FbsLayout.createFbsLayout(fbb, 0, 1L, 0, 0, segV);
+        FbsLayout.finishFbsLayoutBuffer(fbb, off);
+        return fbb.dataSegment();
+    }
+
+    /// A footer declaring layout ids 0 = `vortex.flat`, 1 = `vortex.struct`, 2 = `vortex.chunked`.
+    private static MemorySegment flatStructChunkedFooter() {
+        var fbb = new FbsBuilder(256);
+        int asv = FbsFooter.createArraySpecsVector(fbb, new int[]{
+                FbsArraySpec.createFbsArraySpec(fbb, fbb.createString("vortex.primitive"))});
+        int lsv = FbsFooter.createLayoutSpecsVector(fbb, new int[]{
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.flat")),
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.struct")),
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.chunked"))});
+        FbsFooter.startSegmentSpecsVector(fbb, 0);
+        int ssv = fbb.endVector();
+        int footOff = FbsFooter.createFbsFooter(fbb, asv, lsv, ssv, 0, 0);
+        fbb.finish(footOff);
+        return fbb.dataSegment();
+    }
+
+    /// A layout of id `layoutId` (in [#flatStructChunkedFooter()]) claiming `parentRows` over one
+    /// flat per entry of `childRows`, each claiming that many rows.
+    private static MemorySegment parentOverFlats(int layoutId, long parentRows, long[] childRows) {
+        var fbb = new FbsBuilder(256);
+        int[] flats = new int[childRows.length];
+        for (int i = 0; i < childRows.length; i++) {
+            int segV = FbsLayout.createSegmentsVector(fbb, new long[]{0});
+            flats[i] = FbsLayout.createFbsLayout(fbb, 0, childRows[i], 0, 0, segV);
+        }
+        int childV = FbsLayout.createChildrenVector(fbb, flats);
+        int off = FbsLayout.createFbsLayout(fbb, layoutId, parentRows, 0, childV, 0);
         FbsLayout.finishFbsLayoutBuffer(fbb, off);
         return fbb.dataSegment();
     }

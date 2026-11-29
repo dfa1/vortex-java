@@ -116,6 +116,7 @@ final class PostscriptParser {
             }
             DType dtype = convertDType(io.github.dfa1.vortex.core.fbs.FbsDType.getRootAsFbsDType(dtypeBuf));
             checkStructLayouts(layout, dtype);
+            checkRowCounts(layout);
 
             return new ParsedFile(footer, dtype, layout);
         } catch (VortexException e) {
@@ -142,6 +143,50 @@ final class PostscriptParser {
         }
         for (int i = 0; i < struct.fieldTypes().size(); i++) {
             checkStructLayouts(layout.children().get(validity + i), struct.fieldTypes().get(i));
+        }
+    }
+
+    /// Rejects at open a layout whose children's row counts disagree with its own, as Rust's layout
+    /// `deserialize` does: a chunked layout's children add up to it, a struct's children and a
+    /// `vortex.zoned` layout's data child equal it, and so do a dict layout's codes. Left to the
+    /// scan, a flat claiming 2^40 rows under a 1,100-row chunked layout sized its decode from the
+    /// claim: a bit-by-bit loop that never ended, or a petabyte allocation (fuzz findings).
+    private static void checkRowCounts(Layout layout) {
+        List<Layout> children = layout.children();
+        if (layout.isChunked()) {
+            long sum = 0;
+            for (Layout child : children) {
+                sum = sumRows(sum, child.rowCount());
+            }
+            if (sum != layout.rowCount()) {
+                throw new VortexException("Chunked child row counts do not add up to parent row count: "
+                        + sum + " != " + layout.rowCount());
+            }
+        } else if (layout.isStruct()) {
+            for (int i = 0; i < children.size(); i++) {
+                requireRows(children.get(i), layout.rowCount(), "Struct child " + i);
+            }
+        } else if (layout.layoutId() == LayoutId.ZONED && !children.isEmpty()) {
+            requireRows(children.getFirst(), layout.rowCount(), "Zoned data child");
+        } else if (layout.isDict() && children.size() == 2) {
+            requireRows(children.get(1), layout.rowCount(), "Dictionary codes");
+        }
+        for (Layout child : children) {
+            checkRowCounts(child);
+        }
+    }
+
+    private static long sumRows(long sum, long rows) {
+        try {
+            return Math.addExact(sum, rows);
+        } catch (ArithmeticException e) {
+            throw new VortexException("Chunked child row counts overflow", e);
+        }
+    }
+
+    private static void requireRows(Layout child, long expected, String what) {
+        if (child.rowCount() != expected) {
+            throw new VortexException(what + " row count " + child.rowCount() + " does not match parent " + expected);
         }
     }
 
