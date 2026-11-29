@@ -159,12 +159,14 @@ Writes a Vortex file. Implements `Closeable`. The file is complete and readable 
 | `finish()`                                                                       | Finalizes the file (footer, postscript, trailer) and returns a `WriteSummary`: `fileSize()`, `rowCount()` and per column (schema order) its `compressedSize()` and `stats()` — the footer's file statistics (min, max, null and NaN counts and uncompressed size, accumulated over the batches, as vortex-jni's `VortexWriter.finish()` reports them; a UTF-8 or binary min/max is a 64-byte bound, never exact; a `vortex.uuid` min/max is a `java.util.UUID`, in unsigned byte order). Later calls return the same summary; `writeChunk` afterwards throws `IllegalStateException` |
 | `close()`                                                                        | `finish()` unless it already ran                                                                                 |
 
-Batches are not chunks: as Rust's writer does, each primitive, boolean, decimal, string and binary
-column is repartitioned into chunks of whole 8192-row blocks reaching 1 MB of uncompressed data
-(e.g. 131 072 rows of I64, 524 288 of U16 dict codes), the rest becoming the last chunk. Blocks
-count from the column's first row, whatever the batches, and are measured as Rust measures them: a
-string of at most 12 bytes costs only its 16-byte view, and a block without nulls no validity. Nested
-columns, and targets before `core2026.08.0` (legacy `vortex.stats` zones), keep one chunk per batch.
+Batches are not chunks: as Rust's writer does, each column is repartitioned into chunks of whole
+8192-row blocks reaching 1 MB of uncompressed data (e.g. 131 072 rows of I64, 524 288 of U16 dict
+codes), the rest becoming the last chunk. Blocks count from the column's first row, whatever the
+batches, and are measured as Rust measures them: a string of at most 12 bytes costs only its 16-byte
+view, a list 16 bytes a row plus the elements its valid rows use, and a block without nulls no
+validity. A fixed-size list wider than 128 bytes a row takes blocks of `ceil(1 MiB / width)` rows,
+each its own chunk. Variant columns, and targets before `core2026.08.0` (legacy `vortex.stats`
+zones), keep one chunk per batch.
 
 A column whose rows all hold one value, null included, is one flat `vortex.constant` with no
 chunks, zone map or dictionary, as Rust 0.95's `ConstantStrategy` writes it. The writer holds a

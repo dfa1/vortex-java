@@ -55,7 +55,18 @@ final class UncompressedSize {
     /// @param rows  the batch's row count
     /// @return its uncompressed size in bytes
     static long of(DType dtype, Object data, int rows) {
-        return size(dtype, data, Rows.range(0, rows));
+        return of(dtype, data, 0, rows);
+    }
+
+    /// The size of a run of a batch's rows, as Rust measures a slice of it.
+    ///
+    /// @param dtype  the column dtype, one [#supports(DType)] accepts
+    /// @param data   the batch's carrier
+    /// @param offset the first row
+    /// @param rows   how many rows
+    /// @return their uncompressed size in bytes
+    static long of(DType dtype, Object data, int offset, int rows) {
+        return size(dtype, data, Rows.range(offset, rows));
     }
 
     /// Rust's `validity_uncompressed_size_in_bytes`: nothing when every row is valid, and when none

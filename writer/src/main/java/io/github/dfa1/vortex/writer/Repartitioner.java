@@ -3,8 +3,12 @@ package io.github.dfa1.vortex.writer;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.writer.encode.ComparableValues;
 import io.github.dfa1.vortex.writer.encode.DateTimePartsData;
+import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
+import io.github.dfa1.vortex.writer.encode.ListData;
+import io.github.dfa1.vortex.writer.encode.ListViewData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.RowCount;
+import io.github.dfa1.vortex.writer.encode.StructData;
 
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +25,11 @@ import java.util.List;
 /// it tops them up to [#BLOCK_BYTES]. So a fixed-width column gets chunks of the fewest whole blocks
 /// reaching 1 MB: 131 072 rows of 8-byte values, 524 288 of U16 dict codes.
 ///
+/// Nested columns (lists, maps, fixed-size lists) are cut the same way, a block sized as one
+/// canonical array per [UncompressedSize]. A fixed-width dtype wider than 128 bytes a row takes
+/// blocks of `ceil(1 MiB / width)` rows instead (`RepartitionWriterOptions::effective_block_len`),
+/// each one a chunk of its own.
+///
 /// Chunk size drives both segment granularity and compression: a ~1 MB chunk gives the cascade's
 /// sample enough rows to pick what Rust picks (#458, #470).
 final class Repartitioner {
@@ -36,6 +45,7 @@ final class Repartitioner {
     }
 
     private final DType dtype;
+    private final int blockLen;
     private final List<Piece> block = new ArrayList<>();
     private int blockRows;
     private final List<Piece> pending = new ArrayList<>();
@@ -44,15 +54,61 @@ final class Repartitioner {
 
     Repartitioner(DType dtype) {
         this.dtype = dtype;
+        this.blockLen = blockLen(dtype);
     }
 
-    /// Whether this column's carriers can be coalesced. Nested carriers (structs, lists, maps,
-    /// variants) are written one chunk per batch.
+    /// Whether this column's carriers can be coalesced. Columns holding a variant are written one
+    /// chunk per batch.
     static boolean supports(DType dtype) {
-        DType storage = dtype instanceof DType.Extension ext ? ext.storageDType() : dtype;
-        return storage instanceof DType.Primitive || storage instanceof DType.Bool
-                || storage instanceof DType.Decimal || storage instanceof DType.Utf8
-                || storage instanceof DType.Binary;
+        // ponytail: Rust sizes a variant block by the bytes it holds (`nbytes`), which no Java
+        // carrier models; coalesce variants once one does.
+        return switch (storage(dtype)) {
+            case DType.Primitive _, DType.Bool _, DType.Decimal _, DType.Utf8 _, DType.Binary _ -> true;
+            case DType.List _, DType.FixedSizeList _, DType.Map _ -> UncompressedSize.supports(dtype);
+            default -> false;
+        };
+    }
+
+    /// Rust's `effective_block_len`: [#BLOCK_ROWS], or fewer rows when a fixed-width row is so
+    /// wide that a block would pass [#BLOCK_BYTES].
+    private static int blockLen(DType dtype) {
+        long width = elementSize(dtype);
+        if (width <= 0) {
+            return BLOCK_ROWS;
+        }
+        return (int) Math.max(1, Math.min(BLOCK_ROWS, Math.ceilDiv(BLOCK_BYTES, width)));
+    }
+
+    /// Rust's `DType::element_size`: the bytes of one fixed-width row (a bool counts 1), or `-1`
+    /// for a variable-width dtype.
+    private static long elementSize(DType dtype) {
+        return switch (dtype) {
+            case DType.Null _ -> 0;
+            case DType.Bool _ -> 1;
+            case DType.Primitive p -> p.ptype().byteSize();
+            case DType.Decimal d -> d.byteWidth();
+            case DType.Extension ext -> elementSize(ext.storageDType());
+            case DType.FixedSizeList f -> {
+                long element = elementSize(f.elementType());
+                yield element < 0 ? -1 : element * f.fixedSize();
+            }
+            case DType.Struct s -> {
+                long sum = 0;
+                for (DType field : s.fieldTypes()) {
+                    long size = elementSize(field);
+                    if (size < 0) {
+                        yield -1;
+                    }
+                    sum += size;
+                }
+                yield sum;
+            }
+            default -> -1;
+        };
+    }
+
+    private static DType storage(DType dtype) {
+        return dtype instanceof DType.Extension ext ? ext.storageDType() : dtype;
     }
 
     /// The rows added so far: where the next batch starts.
@@ -70,12 +126,12 @@ final class Repartitioner {
     /// @return the out-of-line string bytes of each piece, in order
     static long[] sizePieces(Object data, long rows, long firstRow) {
         int len = (int) rows;
-        int first = pieceRows(len, firstRow);
+        int first = pieceRows(len, firstRow, BLOCK_ROWS);
         long[] sizes = new long[len == 0 ? 0 : 1 + (len - first + BLOCK_ROWS - 1) / BLOCK_ROWS];
         int piece = 0;
         int off = 0;
         while (off < len) {
-            int length = pieceRows(len - off, firstRow + off);
+            int length = pieceRows(len - off, firstRow + off, BLOCK_ROWS);
             sizes[piece] = outOfLineBytes(data, off, length);
             piece++;
             off += length;
@@ -146,14 +202,14 @@ final class Repartitioner {
         int piece = 0;
         int off = 0;
         while (off < len) {
-            int length = pieceRows(len - off, this.rows);
+            int length = pieceRows(len - off, this.rows, blockLen);
             long outOfLine = pieceSizes != null ? pieceSizes[piece] : outOfLineBytes(data, off, length);
             piece++;
             block.add(new Piece(data, off, length, outOfLine));
             blockRows += length;
             this.rows += length;
             off += length;
-            if (blockRows == BLOCK_ROWS) {
+            if (blockRows == blockLen) {
                 pendingBytes += blockBytes();
                 pending.addAll(block);
                 block.clear();
@@ -184,8 +240,8 @@ final class Repartitioner {
     }
 
     // A piece starting at column row `at` runs to the end of that row's block, or of the batch.
-    private static int pieceRows(int remaining, long at) {
-        return (int) Math.min(remaining, BLOCK_ROWS - at % BLOCK_ROWS);
+    private static int pieceRows(int remaining, long at, int blockLen) {
+        return (int) Math.min(remaining, blockLen - at % blockLen);
     }
 
     private Object drainPending() {
@@ -200,6 +256,15 @@ final class Repartitioner {
     /// at their width, Utf8/Binary as a 16-byte view per row plus each valid value too long to
     /// inline in its view, and the validity per [UncompressedSize#validityBytes(long,long)].
     private long blockBytes() {
+        if (isNested(storage(dtype))) {
+            // Rust measures the block as one array: a validity bitmap or a list's element run
+            // spanning two batches is not the sum of its halves.
+            Piece only = block.getFirst();
+            if (block.size() == 1) {
+                return UncompressedSize.of(dtype, only.data(), only.offset(), only.length());
+            }
+            return UncompressedSize.of(dtype, concat(block), blockRows);
+        }
         long outOfLine = 0;
         long valid = 0;
         for (Piece p : block) {
@@ -273,28 +338,139 @@ final class Repartitioner {
         return v instanceof ComparableValues cv ? cv.values() : v;
     }
 
+    private static boolean isNested(DType storage) {
+        return storage instanceof DType.List || storage instanceof DType.FixedSizeList || storage instanceof DType.Map;
+    }
+
     private static Object concat(List<Piece> parts) {
         Piece first = parts.getFirst();
+        Object firstValues = first.data() instanceof NullableData nd ? nd.values() : first.data();
+        if (firstValues instanceof StructData || firstValues instanceof ListData
+                || firstValues instanceof ListViewData || firstValues instanceof FixedSizeListData) {
+            return concatNested(parts);
+        }
         if (parts.size() == 1 && first.offset() == 0 && first.length() == Array.getLength(rawValues(first.data()))) {
             return first.data();
         }
-        boolean nullable = parts.stream().anyMatch(p -> p.data() instanceof NullableData);
         int total = parts.stream().mapToInt(Piece::length).sum();
         Object out = Array.newInstance(rawValues(first.data()).getClass().getComponentType(), total);
-        boolean[] validity = nullable ? new boolean[total] : null;
         int at = 0;
         for (Piece p : parts) {
             System.arraycopy(rawValues(p.data()), p.offset(), out, at, p.length());
-            if (validity != null) {
-                if (p.data() instanceof NullableData nd) {
-                    System.arraycopy(nd.validity(), p.offset(), validity, at, p.length());
-                } else {
-                    Arrays.fill(validity, at, at + p.length(), true);
-                }
+            at += p.length();
+        }
+        return rewrap(first.data(), out, concatValidity(parts, total));
+    }
+
+    /// The pieces' validities end to end, or `null` when no piece is nullable.
+    private static boolean[] concatValidity(List<Piece> parts, int total) {
+        if (parts.stream().noneMatch(p -> p.data() instanceof NullableData)) {
+            return null;
+        }
+        boolean[] validity = new boolean[total];
+        int at = 0;
+        for (Piece p : parts) {
+            if (p.data() instanceof NullableData nd) {
+                System.arraycopy(nd.validity(), p.offset(), validity, at, p.length());
+            } else {
+                Arrays.fill(validity, at, at + p.length(), true);
             }
             at += p.length();
         }
-        return rewrap(first.data(), out, validity);
+        return validity;
+    }
+
+    /// Joins pieces of a struct, list, list view or fixed-size list carrier: the rows' children
+    /// are joined in turn, each list keeping only the element run its rows reference.
+    private static Object concatNested(List<Piece> parts) {
+        Piece first = parts.getFirst();
+        if (parts.size() == 1 && first.offset() == 0 && first.length() == RowCount.of(first.data())) {
+            return first.data();
+        }
+        int total = parts.stream().mapToInt(Piece::length).sum();
+        boolean[] validity = concatValidity(parts, total);
+        List<Piece> values = new ArrayList<>(parts.size());
+        for (Piece p : parts) {
+            Object v = p.data() instanceof NullableData nd ? nd.values() : p.data();
+            values.add(new Piece(v, p.offset(), p.length(), 0));
+        }
+        Object joined = switch (values.getFirst().data()) {
+            case StructData s -> {
+                List<Object> fields = new ArrayList<>(s.fieldArrays().size());
+                for (int f = 0; f < s.fieldArrays().size(); f++) {
+                    List<Piece> field = new ArrayList<>(values.size());
+                    for (Piece p : values) {
+                        field.add(new Piece(((StructData) p.data()).fieldArrays().get(f), p.offset(), p.length(), 0));
+                    }
+                    fields.add(concat(field));
+                }
+                yield new StructData(fields);
+            }
+            case ListData _ -> concatLists(values, total);
+            case ListViewData _ -> concatListViews(values, total);
+            case FixedSizeListData _ -> concatFixedSizeLists(values, total);
+            default -> throw new IllegalStateException("not a nested carrier: " + values.getFirst().data().getClass());
+        };
+        return validity == null ? joined : new NullableData(joined, validity);
+    }
+
+    private static ListData concatLists(List<Piece> parts, int total) {
+        long[] offsets = new long[total + 1];
+        List<Piece> elements = new ArrayList<>(parts.size());
+        int at = 0;
+        for (Piece p : parts) {
+            ListData d = (ListData) p.data();
+            long start = d.offsets()[p.offset()];
+            long base = offsets[at];
+            for (int i = 1; i <= p.length(); i++) {
+                offsets[at + i] = base + d.offsets()[p.offset() + i] - start;
+            }
+            long end = d.offsets()[p.offset() + p.length()];
+            elements.add(new Piece(d.elements(), Math.toIntExact(start), Math.toIntExact(end - start), 0));
+            at += p.length();
+        }
+        return new ListData(concat(elements), offsets, total);
+    }
+
+    private static ListViewData concatListViews(List<Piece> parts, int total) {
+        int[] offsets = new int[total];
+        int[] sizes = new int[total];
+        List<Piece> elements = new ArrayList<>(parts.size());
+        int at = 0;
+        int base = 0;
+        for (Piece p : parts) {
+            ListViewData d = (ListViewData) p.data();
+            int lo = Integer.MAX_VALUE;
+            int hi = 0;
+            for (int r = p.offset(); r < p.offset() + p.length(); r++) {
+                if (d.sizes()[r] > 0) {
+                    lo = Math.min(lo, d.offsets()[r]);
+                    hi = Math.max(hi, d.offsets()[r] + d.sizes()[r]);
+                }
+            }
+            if (lo == Integer.MAX_VALUE) {
+                lo = 0;
+            }
+            for (int i = 0; i < p.length(); i++) {
+                int r = p.offset() + i;
+                sizes[at + i] = d.sizes()[r];
+                offsets[at + i] = d.sizes()[r] > 0 ? base + d.offsets()[r] - lo : base;
+            }
+            elements.add(new Piece(d.elements(), lo, hi - lo, 0));
+            base += hi - lo;
+            at += p.length();
+        }
+        return new ListViewData(concat(elements), offsets, sizes, total);
+    }
+
+    private static FixedSizeListData concatFixedSizeLists(List<Piece> parts, int total) {
+        List<Piece> elements = new ArrayList<>(parts.size());
+        for (Piece p : parts) {
+            FixedSizeListData d = (FixedSizeListData) p.data();
+            int width = Math.toIntExact(RowCount.of(d.elements()) / d.outerLen());
+            elements.add(new Piece(d.elements(), p.offset() * width, p.length() * width, 0));
+        }
+        return new FixedSizeListData(concat(elements), total);
     }
 
     /// The plain array behind a carrier: the values of a [NullableData], the raw timestamps of a
