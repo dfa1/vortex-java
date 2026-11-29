@@ -29,6 +29,11 @@ final class LocalHttpCache {
         HttpURLConnection open(URI url) throws IOException;
     }
 
+    /// Where every download cache lives: `$VORTEX_TEST_CACHE` when set, else `/tmp`. CI sets it to
+    /// the directory it saves with actions/cache, on Windows too, where `/tmp` would be a drive-relative
+    /// path the JVM and actions/cache need not agree on.
+    static final Path ROOT = Path.of(System.getenv().getOrDefault("VORTEX_TEST_CACHE", "/tmp"));
+
     private static final int ATTEMPTS = 3;
     private static final Duration BACKOFF = Duration.ofSeconds(2);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);

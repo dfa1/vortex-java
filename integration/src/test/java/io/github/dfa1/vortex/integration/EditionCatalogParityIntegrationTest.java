@@ -38,7 +38,7 @@ class EditionCatalogParityIntegrationTest {
     private static final String BASE = RAW + "vortex-edition/src/declarations/";
     private static final URI ENCODINGS_LISTING =
             URI.create("https://api.github.com/repos/vortex-data/vortex/contents/encodings?ref=" + TAG);
-    private static final Path CACHE_DIR = Path.of("/tmp/vortex-edition-declarations", TAG);
+    private static final Path CACHE_DIR = LocalHttpCache.ROOT.resolve("vortex-edition-declarations").resolve(TAG);
 
     // `&core::v2026_08::DECLARATION_0,` in mod.rs's EDITION_DECLARATIONS list, or
     // `&unstable::DECLARATION,` for a family that declares its one edition in its own mod.rs

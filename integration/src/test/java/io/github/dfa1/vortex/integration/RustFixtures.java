@@ -21,7 +21,7 @@ final class RustFixtures {
 
     private static final String BUCKET_HOST = "https://vortex-compat-fixtures.s3.amazonaws.com";
     private static final String ARRAYS_BASE = BUCKET_HOST + "/" + VERSION + "/arrays/";
-    private static final Path CACHE_DIR = Path.of("/tmp/vortex-compat-fixtures", VERSION);
+    private static final Path CACHE_DIR = LocalHttpCache.ROOT.resolve("vortex-compat-fixtures").resolve(VERSION);
 
     private RustFixtures() {
     }

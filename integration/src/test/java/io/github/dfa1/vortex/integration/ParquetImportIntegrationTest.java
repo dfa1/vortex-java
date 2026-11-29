@@ -62,7 +62,7 @@ class ParquetImportIntegrationTest {
 
     private static Path download(Path tmp, String name) throws Exception {
         return LocalHttpCache.downloadIfMissing(tmp,
-                Path.of("/tmp/parquet-fixtures"), URI.create(FIXTURE_URL), name);
+                LocalHttpCache.ROOT.resolve("parquet-fixtures"), URI.create(FIXTURE_URL), name);
     }
 
     /// Downloads any other `apache/parquet-testing` fixture by filename (same repo, same
@@ -70,7 +70,7 @@ class ParquetImportIntegrationTest {
     /// below, which are unrelated to the TPC-DS `delta_encoding_optional_column.parquet` fixture
     /// the rest of this class exercises).
     private static Path downloadFixture(Path tmp, String name) throws Exception {
-        return LocalHttpCache.downloadIfMissing(tmp, Path.of("/tmp/parquet-fixtures"),
+        return LocalHttpCache.downloadIfMissing(tmp, LocalHttpCache.ROOT.resolve("parquet-fixtures"),
                 URI.create("https://raw.githubusercontent.com/apache/parquet-testing/master/data/" + name), name);
     }
 
