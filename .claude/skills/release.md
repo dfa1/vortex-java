@@ -42,6 +42,20 @@ The `CHANGELOG.md` file must contain a section for the release version. Two case
 - **Section exists** (e.g. `## [0.4.0] — Unreleased`): rewrite the header to add today's date, e.g. `## [0.4.0] — 2026-06-07`.
 - **Section missing**: stop and tell the user to write the section first. Do not invent release notes from `git log`.
 
+**Credit outside contributors.** List the GitHub logins of everyone but the owner who authored a commit since the last tag (bots excluded):
+
+```bash
+gh api --paginate "repos/{owner}/{repo}/compare/vPREV...main?per_page=100" \
+    --jq '.commits[] | select(.author.type == "User") | .author.login' | sort -u
+```
+
+Thank each one, test and cleanup PRs included, in a `### Contributors` subsection at the end of the version's section: one bullet, bare `@login` (the release page links it and shows the avatar). `scripts/release.sh` refuses to release while one is missing.
+
+```
+### Contributors
+- Thanks to @someone for the HTTP redirect fix ([#742](…)), and to @other ([#754](…)) for their cleanups.
+```
+
 Update the compare link at the bottom of the file from `compare/vPREV...main` to `compare/vPREV...v<releaseVersion>`. The previous version is whatever the second-most-recent `## [x.y.z]` heading shows.
 
 **Each bullet must end with the introducing commit SHA(s) in parens.** GitHub auto-links bare 7+ char SHAs in CHANGELOG.md and release bodies. Use `git log --oneline vPREV..HEAD` and grep for the relevant subjects to find each SHA. If a bullet spans multiple commits, list them comma-separated (newest first).

@@ -55,6 +55,16 @@ if command -v gh > /dev/null; then
     CI=$(gh run list --branch main --commit "$(git rev-parse HEAD)" --workflow CI \
         --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"' 2> /dev/null || true)
     [[ "$CI" == "completed success" ]] || fail "CI on $(git rev-parse --short HEAD) is not green (got: '${CI:-no run}')"
+
+    # Every outside contributor since the last tag is thanked in the section (it becomes the release notes).
+    PREV=$(git describe --tags --abbrev=0 HEAD)
+    SECTION=$(awk -v h="## [$VERSION]" 'index($0,h)==1{p=1;next} /^## \[/{p=0} p' CHANGELOG.md)
+    OWNER=$(gh repo view --json owner --jq .owner.login)
+    for login in $(gh api --paginate "repos/{owner}/{repo}/compare/$PREV...$(git rev-parse HEAD)?per_page=100" \
+        --jq '.commits[] | select(.author.type == "User") | .author.login' | sort -u); do
+        [[ "$login" == "$OWNER" ]] || grep -qF "@$login" <<< "$SECTION" \
+            || fail "@$login contributed since $PREV but is not thanked in the $VERSION section's ### Contributors"
+    done
 else
     echo "release: gh not found, skipping the CI check" >&2
 fi

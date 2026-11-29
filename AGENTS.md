@@ -207,7 +207,9 @@ git push && git push --tags          # GitHub Actions deploys the tag to Maven C
 ```
 
 The tag push also creates the GitHub release, from the version's CHANGELOG section
-(`.github/workflows/publish.yml`).
+(`.github/workflows/publish.yml`). The section ends with a `### Contributors` bullet thanking every
+outside commit author since the last tag by `@login`, cleanups and tests included; the script
+refuses to release while one is missing.
 
 ## File format
 

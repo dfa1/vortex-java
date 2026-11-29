@@ -61,7 +61,8 @@ The numbers and rationale belong in the commit message, not duplicated in the ch
 - Never leave a bullet without a commit link.
 - One sentence per bullet. If it needs two sentences, split it into two bullets, or the
   extra detail belongs in the commit message instead.
-- Skip internal-only commits (matches the `release` skill's CHANGELOG sync policy).
+- Skip internal-only commits (matches the `release` skill's CHANGELOG sync policy). Their outside
+  authors are still thanked, in the `### Contributors` bullet the `release` skill adds.
 
 ## When NOT to use
 

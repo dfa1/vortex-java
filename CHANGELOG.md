@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A struct column is written as Rust's `vortex.struct` layout, each field chunked and compressed on its own, so files are smaller and a reader can prune one field. ([#724](https://github.com/dfa1/vortex-java/issues/724))
 - Tested against vortex-jni 0.95.0, up from 0.91.0. ([#730](https://github.com/dfa1/vortex-java/pull/730), [#768](https://github.com/dfa1/vortex-java/pull/768))
 
+### Contributors
+- Thanks to @bfs2021 for the HTTP redirect and `416` retry fixes ([#741](https://github.com/dfa1/vortex-java/issues/741), [#742](https://github.com/dfa1/vortex-java/issues/742)), and to @prajwalpoojari04 ([#754](https://github.com/dfa1/vortex-java/pull/754)), @Contributerr27 ([#757](https://github.com/dfa1/vortex-java/pull/757)) and @jay23606 ([#770](https://github.com/dfa1/vortex-java/pull/770)) for their cleanups.
+
 ## [0.20.0] — 2026-11-10
 
 ### Changed
