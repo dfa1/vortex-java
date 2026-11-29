@@ -157,7 +157,7 @@ class PreviewEditionInteropIntegrationTest {
     private static List<String> readWithJni(Path file, ImmutableScanOptions.Builder options) throws Exception {
         List<String> rows = new ArrayList<>();
         try (DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString())) {
-            Scan scan = ds.scan(options.build());
+            Scan scan = ds.scan(options.ordered(true).build());
             while (scan.hasNext()) {
                 Partition partition = scan.next();
                 try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
