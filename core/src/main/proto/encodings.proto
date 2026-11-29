@@ -98,6 +98,20 @@ message WidenMetadata {
   }
 }
 
+// vortex.unary (Rust 0.95's UnaryMetadata): the number of set bits, which is also the values' sum,
+// and where the bits start in the buffer's first byte (below 8).
+message UnaryMetadata {
+  uint64 num_ones = 1;
+  uint32 offset = 2;
+}
+
+// vortex.elias_fano (Rust 0.95's EliasFanoMetadata): how many low bits of each value the lower
+// child holds, and the number of buckets, the upper child's length.
+message EliasFanoMetadata {
+  uint32 lower_bits = 1;
+  uint64 num_buckets = 2;
+}
+
 message DateTimePartsMetadata {
   vortex.dtype.PType days_ptype = 1;
   vortex.dtype.PType seconds_ptype = 2;

@@ -404,7 +404,8 @@ targeted edition is ever persisted into a `.vortex` file.
 vortex-java implements every encoding in the catalog; `vortex.parquet.variant`, `zstd`'s
 `vortex.zstd_buffers` and `preview2026.11.0`'s `vortex.decimal_byte_parts.v2` and `vortex.widen` are
 read only.
-`vortex.patched` belongs to no edition, as in Rust.
+`vortex.patched` belongs to no edition, as in Rust, and so do `vortex.elias_fano` and `vortex.unary`,
+which vortex-java reads but does not write.
 
 ### Writer integration (`WriteOptions#editions()`)
 

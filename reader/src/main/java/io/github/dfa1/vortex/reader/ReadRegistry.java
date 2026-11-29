@@ -25,6 +25,7 @@ import io.github.dfa1.vortex.reader.decode.DecimalEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.DecodeContext;
 import io.github.dfa1.vortex.reader.decode.DeltaEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.DictEncodingDecoder;
+import io.github.dfa1.vortex.reader.decode.EliasFanoEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.EncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.ExtEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.FixedSizeListEncodingDecoder;
@@ -45,6 +46,7 @@ import io.github.dfa1.vortex.reader.decode.RunEndEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.SequenceEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.SparseEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.StructEncodingDecoder;
+import io.github.dfa1.vortex.reader.decode.UnaryEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.VarBinEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.VarBinViewEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.UnionEncodingDecoder;
@@ -382,6 +384,8 @@ public final class ReadRegistry {
                     .register(new DecimalBytePartsEncodingDecoder())
                     .register(new DecimalBytePartsV2EncodingDecoder())
                     .register(new WidenEncodingDecoder())
+                    .register(new UnaryEncodingDecoder())
+                    .register(new EliasFanoEncodingDecoder())
                     .register(new DecimalEncodingDecoder())
                     .register(new DeltaEncodingDecoder())
                     .register(new DictEncodingDecoder())

@@ -95,6 +95,12 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
         VORTEX_MAP("vortex.map"),
         /// OnPair dictionary-based short-string compression (`vortex.onpair`, `core2026.08.1`).
         VORTEX_ONPAIR("vortex.onpair"),
+        /// Unsigned integers in unary, a run of set bits closed by an unset one (`vortex.unary`);
+        /// Rust 0.95's `vortex-elias-fano` crate, in no edition.
+        VORTEX_UNARY("vortex.unary"),
+        /// Sorted unsigned integers as Elias-Fano bucket counts plus low bits
+        /// (`vortex.elias_fano`); Rust 0.95's `vortex-elias-fano` crate, in no edition.
+        VORTEX_ELIAS_FANO("vortex.elias_fano"),
 
         // Layout encoding IDs included so parser/registry can represent them safely
         /// Chunked layout encoding (`vortex.chunked`).
@@ -244,6 +250,10 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
     WellKnown VORTEX_MAP = WellKnown.VORTEX_MAP;
     /// Well-known `vortex.onpair` id.
     WellKnown VORTEX_ONPAIR = WellKnown.VORTEX_ONPAIR;
+    /// Well-known `vortex.unary` id.
+    WellKnown VORTEX_UNARY = WellKnown.VORTEX_UNARY;
+    /// Well-known `vortex.elias_fano` id.
+    WellKnown VORTEX_ELIAS_FANO = WellKnown.VORTEX_ELIAS_FANO;
     /// Well-known `vortex.chunked` id.
     WellKnown VORTEX_CHUNKED = WellKnown.VORTEX_CHUNKED;
     /// Well-known `vortex.struct` id.
