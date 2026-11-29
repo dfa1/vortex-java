@@ -81,6 +81,23 @@ message DecimalBytePartsMetadata {
   uint32 lower_part_count = 2;
 }
 
+// vortex.decimal_byte_parts.v2 (Rust 0.95's DecimalBytePartsV2Metadata): the stored PType of the
+// most significant part, then of each lower part, most significant first. The lower parts are
+// PType values declared int32, which is the wire form of a packed repeated enum.
+message DecimalBytePartsV2Metadata {
+  vortex.dtype.PType msp_ptype = 1;
+  repeated int32 lower_part_ptypes = 2;
+}
+
+// vortex.widen (Rust 0.95's WidenMetadata): the narrower child's integer PType (as int32, an
+// enum's wire form) or decimal precision.
+message WidenMetadata {
+  oneof child_type {
+    int32 integer = 1;
+    uint32 decimal_precision = 2;
+  }
+}
+
 message DateTimePartsMetadata {
   vortex.dtype.PType days_ptype = 1;
   vortex.dtype.PType seconds_ptype = 2;

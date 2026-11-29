@@ -1,0 +1,11 @@
+# Writes the preview2026.11.0 interop fixture (#662): vortex.widen and vortex.decimal_byte_parts.v2.
+# vortex-jni cannot emit them: Rust 0.95 registers the preview editions but enables only core.
+[package]
+name = "preview-2026-11-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vortex = { version = "=0.95.0", features = ["tokio"] }
+tokio = { version = "1", features = ["full"] }
