@@ -419,6 +419,10 @@ procedure):
 - **Time quantities use `java.time.Duration`, never `long`** (no `long timeoutMs`/`delayNanos`).
   Exception: low-level JDK interop taking `long ns` (`Thread.sleep`, `LockSupport.parkNanos`,
   `System.nanoTime` math) — convert at the call site via `duration.toNanos()`/`toMillis()`.
+- **File paths stay `Path`, never `String`.** Build with `Path.of(first, more...)`/`resolve`, take
+  parts with `getFileName()`/`getParent()`/the name elements, pick files with a `PathMatcher` glob
+  (`glob:**.md`); `toString()` only at the edge (a message, a URI). A path's string form has the platform separator, so `replace('/', '.')` on it worked
+  everywhere but Windows (`DocsConsistencyTest`, #782).
 
 ### Javadoc
 
