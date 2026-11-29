@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ParquetImporter`, `CsvImporter` and `JdbcImporter` return the `WriteSummary` of the file they write. ([#728](https://github.com/dfa1/vortex-java/issues/728))
 
+### Fixed
+- The codes offsets of a `vortex.fsst` node carry the sorted flag and the bounds Rust writes on them, whatever they compress to. ([#708](https://github.com/dfa1/vortex-java/issues/708))
+
 ## [0.21.0] — 2026-11-28
 
 ### Added

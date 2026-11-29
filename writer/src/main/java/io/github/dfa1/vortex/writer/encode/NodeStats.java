@@ -46,6 +46,24 @@ public record NodeStats(
     /// A node that carries no stats.
     public static final NodeStats NONE = new NodeStats(null, null, null, null, null, null, null, null, null);
 
+    /// These stats with every stat `set` carries replacing this one's, as Rust's `StatsSet::set`
+    /// replaces one stat at a time.
+    ///
+    /// @param set the stats to set
+    /// @return the merged stats
+    public NodeStats overriddenBy(NodeStats set) {
+        return new NodeStats(
+                set.min != null ? set.min : min,
+                set.max != null ? set.max : max,
+                set.isConstant != null ? set.isConstant : isConstant,
+                set.isSorted != null ? set.isSorted : isSorted,
+                set.isStrictSorted != null ? set.isStrictSorted : isStrictSorted,
+                set.nullCount != null ? set.nullCount : nullCount,
+                set.uncompressedSize != null ? set.uncompressedSize : uncompressedSize,
+                set.nanCount != null ? set.nanCount : nanCount,
+                set.sum != null ? set.sum : sum);
+    }
+
     /// Whether this node carries no stat at all.
     ///
     /// @return `true` if every component is `null`

@@ -23,10 +23,24 @@ import java.util.Set;
 ///                       an [EncodeResult] the child already is, taken as it is (a validity bitmap)
 /// @param parentChildIdx index in the parent node's children array where the result will be placed
 /// @param excluded       encoding ids barred from competing for this child
-public record ChildSlot(DType childDtype, Object childData, int parentChildIdx, Set<EncodingId> excluded) {
+/// @param setStats       stats the parent sets on the compressed child, replacing the child's own,
+///                       as Rust's parent constructor does when it validates the child (FSST's codes
+///                       offsets); [NodeStats#NONE] for none
+public record ChildSlot(DType childDtype, Object childData, int parentChildIdx, Set<EncodingId> excluded,
+                        NodeStats setStats) {
 
     /// Normalizes `excluded` to an immutable copy.
     public ChildSlot {
         excluded = Set.copyOf(excluded);
+    }
+
+    /// A slot whose parent sets no stats on the child.
+    ///
+    /// @param childDtype     logical type of the child data
+    /// @param childData      the raw child data to be encoded, or the [EncodeResult] it already is
+    /// @param parentChildIdx index in the parent node's children array where the result will be placed
+    /// @param excluded       encoding ids barred from competing for this child
+    public ChildSlot(DType childDtype, Object childData, int parentChildIdx, Set<EncodingId> excluded) {
+        this(childDtype, childData, parentChildIdx, excluded, NodeStats.NONE);
     }
 }

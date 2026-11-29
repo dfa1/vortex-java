@@ -1088,8 +1088,13 @@ public final class CascadingCompressor {
                 childResult = encodeWithCtx(slot.childDtype(), slot.childData(), childContext(ctx, winner, slot));
             }
 
+            EncodeNode childRoot = childResult.rootNode();
+            if (!slot.setStats().isEmpty()) {
+                NodeStats own = childRoot.stats() == null ? NodeStats.NONE : childRoot.stats();
+                childRoot = childRoot.withStats(own.overriddenBy(slot.setStats()));
+            }
             int bufOffset = allBuffers.size();
-            children[slot.parentChildIdx()] = EncodeNode.remapBufferIndices(childResult.rootNode(), bufOffset);
+            children[slot.parentChildIdx()] = EncodeNode.remapBufferIndices(childRoot, bufOffset);
             allBuffers.addAll(childResult.encodedBuffers());
         }
 

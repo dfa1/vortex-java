@@ -124,6 +124,48 @@ class FsstEncodingEncoderTest {
         }
     }
 
+    /// Rust rebuilds the codes `VarBinArray` around the compressed codes offsets, and its validation
+    /// sets them sorted, from the first offset (0) to the last (the code stream's length), whatever
+    /// they compressed to (#708). The lengths child gets nothing of the kind.
+    @Nested
+    class CodesOffsetsStats {
+
+        private static final String[] DATA = {"k0", "k1", "k2", "k3", "k4", "k5"};
+
+        @Test
+        void encodeCascade_setsSortedBoundsOnTheCodesOffsetsSlot() {
+            // Given
+            EncodeContext ctx = EncodeContext.ofDepth(2, Arena.ofAuto(), WriteRegistry.loadAll());
+
+            // When
+            CascadeStep result = ENCODER.encodeCascade(DTypes.UTF8, DATA, ctx);
+
+            // Then
+            long codesLength = result.ownedBuffers().get(2).data().byteSize();
+            NodeStats offsets = result.openChildren().get(1).setStats();
+            assertThat(offsets.isSorted()).isTrue();
+            assertThat(offsets.min().uint64_value()).isZero();
+            assertThat(offsets.max().uint64_value()).isEqualTo(codesLength);
+            assertThat(result.openChildren().get(0).setStats()).isEqualTo(NodeStats.NONE);
+        }
+
+        @Test
+        void encode_terminalCodesOffsetsNodeCarriesTheSameStats() {
+            // Given — depth 0: the offsets stay a raw primitive child, still validated by Rust
+
+            // When
+            EncodeResult result = ENCODER.encode(DTypes.UTF8, DATA, EncodeTestHelper.testCtx());
+
+            // Then
+            long codesLength = result.encodedBuffers().get(2).data().byteSize();
+            NodeStats offsets = result.rootNode().children()[1].stats();
+            assertThat(offsets.isSorted()).isTrue();
+            assertThat(offsets.min().uint64_value()).isZero();
+            assertThat(offsets.max().uint64_value()).isEqualTo(codesLength);
+            assertThat(result.rootNode().children()[0].stats()).isNull();
+        }
+    }
+
     @Nested
     class Encode {
 
