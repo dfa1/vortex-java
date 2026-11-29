@@ -198,7 +198,7 @@ class DecimalWidthParityInteropIntegrationTest {
                 .projection(Expression.select(new String[]{"d"}, Expression.root())).build();
         List<BigDecimal> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(options);
+        Scan scan = ds.scan(JniScans.ordered(options));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

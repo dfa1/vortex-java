@@ -343,7 +343,7 @@ class DictLayoutInteropIntegrationTest {
         List<Object> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
         Scan scan = ds.scan(dev.vortex.api.ScanOptions.builder()
-                .projection(Expression.select(new String[]{"v"}, Expression.root())).build());
+                .projection(Expression.select(new String[]{"v"}, Expression.root())).ordered(true).build());
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

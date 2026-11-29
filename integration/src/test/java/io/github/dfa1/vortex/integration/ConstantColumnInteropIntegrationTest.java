@@ -184,7 +184,7 @@ class ConstantColumnInteropIntegrationTest {
         ScanOptions opts = options.projection(Expression.select(new String[]{"v"}, Expression.root())).build();
         List<Object> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

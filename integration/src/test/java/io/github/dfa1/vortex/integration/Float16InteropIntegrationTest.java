@@ -361,7 +361,7 @@ class Float16InteropIntegrationTest {
                 .projection(Expression.select(new String[]{"v"}, Expression.root())).build();
         List<Short> bits = new ArrayList<>();
         List<Boolean> valid = new ArrayList<>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(options);
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(options));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -428,7 +428,7 @@ class Float16InteropIntegrationTest {
                 .build();
         List<Short> bits = new ArrayList<>();
         DataSource source = DataSource.open(SESSION, uri);
-        Scan scan = source.scan(options);
+        Scan scan = source.scan(JniScans.ordered(options));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

@@ -256,7 +256,7 @@ class ParquetImportInteropIntegrationTest {
         Schema schema = ds.arrowSchema(ALLOCATOR);
         try (dev.vortex.api.VortexWriter writer = dev.vortex.api.VortexWriter.builder(SESSION,
                 out.toAbsolutePath().toUri().toString(), schema, ALLOCATOR).build()) {
-            Scan scan = ds.scan(ScanOptions.builder().build());
+            Scan scan = ds.scan(ScanOptions.builder().ordered(true).build());
             while (scan.hasNext()) {
                 try (ArrowReader reader = scan.next().scanArrow(ALLOCATOR)) {
                     while (reader.loadNextBatch()) {
@@ -331,7 +331,7 @@ class ParquetImportInteropIntegrationTest {
         ScanOptions opts = options.projection(Expression.select(new String[]{"d"}, Expression.root())).build();
         List<BigDecimal> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -354,7 +354,7 @@ class ParquetImportInteropIntegrationTest {
         ScanOptions opts = options.projection(Expression.select(new String[]{"s"}, Expression.root())).build();
         List<String> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -374,7 +374,7 @@ class ParquetImportInteropIntegrationTest {
         ScanOptions opts = options.projection(Expression.select(new String[]{"ts"}, Expression.root())).build();
         List<Long> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

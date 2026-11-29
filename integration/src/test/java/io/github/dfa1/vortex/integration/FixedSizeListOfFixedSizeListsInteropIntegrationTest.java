@@ -260,7 +260,7 @@ class FixedSizeListOfFixedSizeListsInteropIntegrationTest {
             builder = builder.filter(filter);
         }
         List<List<List<Object>>> rows = new ArrayList<>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(builder.build());
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(builder.ordered(true).build());
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

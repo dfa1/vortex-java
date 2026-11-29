@@ -169,7 +169,7 @@ class ForcedEncodingsNullableInteropIntegrationTest {
         ScanOptions options = ScanOptions.builder()
                 .projection(Expression.select(new String[]{"v"}, Expression.root())).build();
         List<Object> rows = new ArrayList<>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(options);
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(options));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

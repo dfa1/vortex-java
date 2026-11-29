@@ -196,7 +196,7 @@ class RustWritesJavaReadsIntegrationTest {
             throws IOException {
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
@@ -478,7 +478,7 @@ class RustWritesJavaReadsIntegrationTest {
                 .filter(filter)
                 .build();
         var out = new ArrayList<String>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(opts);
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

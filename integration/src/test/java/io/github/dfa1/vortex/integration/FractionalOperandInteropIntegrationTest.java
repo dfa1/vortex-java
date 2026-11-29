@@ -81,7 +81,7 @@ class FractionalOperandInteropIntegrationTest {
                 .filter(Expression.binary(Expression.BinaryOp.GTE, Expression.column("v"), Expression.literal(1.5)))
                 .build();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(opts);
+        Scan scan = ds.scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

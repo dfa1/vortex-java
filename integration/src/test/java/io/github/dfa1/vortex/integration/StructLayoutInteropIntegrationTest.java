@@ -187,7 +187,7 @@ class StructLayoutInteropIntegrationTest {
     private static List<Long> jniReadsField(Path file) throws IOException {
         List<Long> out = new ArrayList<>();
         DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

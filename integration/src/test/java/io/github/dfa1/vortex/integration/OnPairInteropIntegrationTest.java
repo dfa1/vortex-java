@@ -137,7 +137,7 @@ class OnPairInteropIntegrationTest {
 
     private static List<String> read(Path file, ScanOptions opts) throws IOException {
         var out = new ArrayList<String>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(opts);
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(opts));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

@@ -387,7 +387,7 @@ class NullSparseRunEndInteropIntegrationTest {
         var options = dev.vortex.api.ScanOptions.builder()
                 .projection(Expression.select(new String[]{"v"}, Expression.root()));
         long nulls = 0;
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(options.build());
+        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(JniScans.ordered(options.build()));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {

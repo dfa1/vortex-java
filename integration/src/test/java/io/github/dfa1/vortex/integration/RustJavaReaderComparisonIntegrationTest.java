@@ -72,7 +72,7 @@ class RustJavaReaderComparisonIntegrationTest {
         long rowCount = 0;
         String uri = file.toAbsolutePath().toUri().toString();
         DataSource ds = DataSource.open(SESSION, uri);
-        Scan scan = ds.scan(ScanOptions.of());
+        Scan scan = ds.scan(JniScans.ordered(ScanOptions.of()));
         while (scan.hasNext()) {
             Partition partition = scan.next();
             try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
