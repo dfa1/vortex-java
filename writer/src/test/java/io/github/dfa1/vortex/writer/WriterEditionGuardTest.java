@@ -85,7 +85,7 @@ class WriterEditionGuardTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -126,7 +126,7 @@ class WriterEditionGuardTest {
         // Then
         try (var vf = VortexReader.open(file)) {
             assertThat(vf.footer().arraySpecs()).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -149,7 +149,7 @@ class WriterEditionGuardTest {
         // Then
         try (var vf = VortexReader.open(file)) {
             assertThat(vf.footer().arraySpecs()).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 

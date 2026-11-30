@@ -123,7 +123,7 @@ class DateTimePartsEncodingEncoderTest {
             assertThat(result.openChildren().get(0).childDtype()).isEqualTo(DTypes.U8.asNullable());
             assertThat(result.openChildren().get(0).childData()).isInstanceOfSatisfying(NullableData.class, days -> {
                 assertThat((byte[]) days.values()).containsExactly(1, 0, 2);
-                assertThat(days.validity()).containsExactly(validity);
+                assertThat(days.validity()).isEqualTo(validity);
             });
             assertThat(result.openChildren().get(1).childDtype().nullable()).isFalse();
             assertThat(result.openChildren().get(2).childDtype().nullable()).isFalse();

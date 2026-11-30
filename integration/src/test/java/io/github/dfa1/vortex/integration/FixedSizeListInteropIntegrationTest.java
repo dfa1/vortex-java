@@ -265,10 +265,10 @@ class FixedSizeListInteropIntegrationTest {
         assertThat(full).hasSize(ROWS);
         full.forEach(row -> assertThat((List<?>) row[1]).isEqualTo(list(element, size, (Long) row[0])));
         assertThat(full.stream().map(row -> (Long) row[0]).toList())
-                .containsExactlyElementsOf(java.util.stream.LongStream.range(0, ROWS).boxed().toList());
+                .isEqualTo(java.util.stream.LongStream.range(0, ROWS).boxed().toList());
         // pruning may keep rows below the threshold, but must keep every row at or above it
         assertThat(filtered.stream().map(row -> (Long) row[0]).filter(id -> id >= THRESHOLD).toList())
-                .containsExactlyElementsOf(java.util.stream.LongStream.range(THRESHOLD, ROWS).boxed().toList());
+                .isEqualTo(java.util.stream.LongStream.range(THRESHOLD, ROWS).boxed().toList());
         filtered.forEach(row -> assertThat((List<?>) row[1]).isEqualTo(list(element, size, (Long) row[0])));
     }
 
@@ -460,7 +460,7 @@ class FixedSizeListInteropIntegrationTest {
     private static void assertJavaRows(List<Object[]> rows, Element element, int size, Nulls nulls,
                                        ElementNulls elementNulls, int total) {
         assertThat(rows.stream().map(row -> (Long) row[0]).toList())
-                .containsExactlyElementsOf(java.util.stream.LongStream.range(0, total).boxed().toList());
+                .isEqualTo(java.util.stream.LongStream.range(0, total).boxed().toList());
         rows.forEach(row -> assertThat(row[1]).as("row %s", row[0])
                 .isEqualTo(nulls.isNull((Long) row[0]) ? null : list(element, size, (Long) row[0], elementNulls)));
     }

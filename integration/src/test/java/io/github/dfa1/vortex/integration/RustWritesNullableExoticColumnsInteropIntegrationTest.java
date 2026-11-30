@@ -129,7 +129,7 @@ class RustWritesNullableExoticColumnsInteropIntegrationTest {
         }
         String encodings = encodings(file);
         SEEN.addAll(List.of(encodings.replace("Used encodings: ", "").split(", ")));
-        assertThat(result).as(() -> "encodings Rust chose: " + encodings).containsExactlyElementsOf(expected);
+        assertThat(result).as(() -> "encodings Rust chose: " + encodings).isEqualTo(expected);
     }
 
     @AfterAll

@@ -51,7 +51,7 @@ class ColumnEncodingTest {
             assertThat(vf.footer().arraySpecs()).contains(EncodingId.VORTEX_ALP)
                     .isSubsetOf(EncodingId.VORTEX_ALP, EncodingId.FASTLANES_FOR, EncodingId.FASTLANES_BITPACKED,
                             EncodingId.VORTEX_PRIMITIVE, EncodingId.VORTEX_STRUCT);
-            assertThat(readDoubles(vf)).containsExactly(prices);
+            assertThat(readDoubles(vf)).isEqualTo(prices);
         }
     }
 
@@ -104,7 +104,7 @@ class ColumnEncodingTest {
                     }
                 });
             }
-            assertThat(result).containsExactlyElementsOf(java.util.Arrays.stream(codes).boxed().toList());
+            assertThat(result).isEqualTo(java.util.Arrays.stream(codes).boxed().toList());
         }
     }
 

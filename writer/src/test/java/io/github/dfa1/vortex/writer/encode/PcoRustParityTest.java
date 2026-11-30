@@ -56,7 +56,7 @@ class PcoRustParityTest {
         if (mode == 0) {
             assertThat((expected[0] & 0xF0) >>> 4).isEqualTo(deltaVariant);
         }
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(expected);
     }
 
     // Same generator as the Rust program that wrote the fixtures.

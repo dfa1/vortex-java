@@ -50,7 +50,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -69,7 +69,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -88,7 +88,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -107,7 +107,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -126,7 +126,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 
@@ -173,7 +173,7 @@ class DeltaEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, deltaRegistry())) {
-            assertThat(readAllLongs(vf, "ts")).containsExactly(data);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
 }

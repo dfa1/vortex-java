@@ -93,7 +93,7 @@ class GlobalDictF64Test {
         // Then — correctness only; the dict path must give up cleanly when cardinality > cap.
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
             double[] got = readAllDoubles(vf, "rate");
-            assertThat(got).containsExactly(data);
+            assertThat(got).isEqualTo(data);
         }
     }
 }

@@ -369,7 +369,7 @@ class JdbcImporterTest {
                         }
                     });
                 }
-                assertThat(ids).containsExactlyElementsOf(java.util.stream.LongStream.range(0, 23).boxed().toList());
+                assertThat(ids).isEqualTo(java.util.stream.LongStream.range(0, 23).boxed().toList());
                 assertThat(categories).containsExactly(
                         "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM",
                         "HIGH", "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM", "HIGH", "LOW", "MEDIUM");

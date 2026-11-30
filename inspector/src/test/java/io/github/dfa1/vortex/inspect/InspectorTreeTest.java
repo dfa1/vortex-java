@@ -106,7 +106,7 @@ class InspectorTreeTest {
         // Then
         assertThat(sut.segmentCount()).isEqualTo(3);
         assertThat(sut.totalSegmentBytes()).isEqualTo(128L + 256L + 64L);
-        assertThat(sut.segmentSpecs()).containsExactlyElementsOf(segs);
+        assertThat(sut.segmentSpecs()).isEqualTo(segs);
     }
 
     @Test

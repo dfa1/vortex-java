@@ -54,7 +54,7 @@ class NullableDecimalWriteTest {
         // Then
         assertThat(result).hasSize(1);
         assertThat(result.getFirst().nullCount()).isEqualTo(1);
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "DECIMAL({0}, 2)")
@@ -70,7 +70,7 @@ class NullableDecimalWriteTest {
         Path file = write(precision, options, values);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "DECIMAL({0}, 2), {1}")
@@ -87,7 +87,7 @@ class NullableDecimalWriteTest {
         Path file = write(precision, WriteOptions.defaults().withZoneMaps(false), values);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
         assertThat(fileSize(file)).isLessThan(2_000);
     }
 
@@ -102,7 +102,7 @@ class NullableDecimalWriteTest {
         Path file = write(precision, WriteOptions.defaults().withZoneMaps(false), values);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "nullable={0}")
@@ -116,7 +116,7 @@ class NullableDecimalWriteTest {
         Path file = write(38, WriteOptions.defaults(), values, nullable);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "DECIMAL({0}, 2)")
@@ -129,7 +129,7 @@ class NullableDecimalWriteTest {
         Path file = write(precision, WriteOptions.defaults(), values);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "DECIMAL({0}, 2)")
@@ -145,7 +145,7 @@ class NullableDecimalWriteTest {
         Path file = write(precision, WriteOptions.defaults(), values);
 
         // Then
-        assertThat(read(file)).containsExactly(values);
+        assertThat(read(file)).isEqualTo(values);
         assertThat(stats(file).nullCount()).isZero();
     }
 

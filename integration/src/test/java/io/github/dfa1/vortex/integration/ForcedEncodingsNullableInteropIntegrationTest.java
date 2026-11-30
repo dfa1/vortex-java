@@ -141,8 +141,8 @@ class ForcedEncodingsNullableInteropIntegrationTest {
         List<Object> byJava = readJava(file, element);
 
         // Then
-        assertThat(byRust).as("read by vortex-jni").containsExactlyElementsOf(expected);
-        assertThat(byJava).as("read by vortex-java").containsExactlyElementsOf(expected);
+        assertThat(byRust).as("read by vortex-jni").isEqualTo(expected);
+        assertThat(byJava).as("read by vortex-java").isEqualTo(expected);
         try (VortexReader reader = VortexReader.open(file, ReadRegistry.loadAll())) {
             if (VortexInspector.inspect(reader).contains(encoding.toString())) {
                 WRITTEN.add(encoding.toString());

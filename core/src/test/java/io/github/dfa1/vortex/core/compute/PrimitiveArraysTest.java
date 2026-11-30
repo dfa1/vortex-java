@@ -432,7 +432,7 @@ class PrimitiveArraysTest {
         Object result = PrimitiveArrays.fromLongsArray(wide, ptype, EncodingId.VORTEX_PRIMITIVE);
 
         // Then
-        assertThat(PrimitiveArrays.toLongs(result, ptype, EncodingId.VORTEX_PRIMITIVE)).containsExactly(wide);
+        assertThat(PrimitiveArrays.toLongs(result, ptype, EncodingId.VORTEX_PRIMITIVE)).isEqualTo(wide);
     }
 
     @Test

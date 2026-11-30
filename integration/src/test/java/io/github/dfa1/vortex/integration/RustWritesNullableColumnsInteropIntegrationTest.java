@@ -102,7 +102,7 @@ class RustWritesNullableColumnsInteropIntegrationTest {
         for (long row = 0; row < ROWS; row++) {
             expected.add(nulls.isNull(row) ? null : element.value(shape.key.apply(row), 0));
         }
-        assertThat(result).as(() -> "encodings Rust chose: " + encodings(file)).containsExactlyElementsOf(expected);
+        assertThat(result).as(() -> "encodings Rust chose: " + encodings(file)).isEqualTo(expected);
     }
 
     private static void writeWithJni(Path file, Element element, Shape shape, Nulls nulls) throws IOException {

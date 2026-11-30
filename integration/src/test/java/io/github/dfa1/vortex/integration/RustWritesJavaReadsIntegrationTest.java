@@ -413,7 +413,7 @@ class RustWritesJavaReadsIntegrationTest {
         }
 
         // Then
-        assertThat(all).containsExactly(values);
+        assertThat(all).isEqualTo(Arrays.asList(values));
         assertThat(filtered).hasSize((int) expectedMatches).containsOnly("café");
     }
 
@@ -441,7 +441,7 @@ class RustWritesJavaReadsIntegrationTest {
         }
 
         // Then
-        assertThat(result).containsExactly(values);
+        assertThat(result).isEqualTo(Arrays.asList(values));
     }
 
     static Stream<Arguments> dictStringFilters() {
@@ -695,8 +695,8 @@ class RustWritesJavaReadsIntegrationTest {
         double[] jniVals = jniValList.stream().mapToDouble(Double::doubleValue).toArray();
 
         // Then — both readers agree element-wise on the first 10 rows
-        assertThat(javaIds).hasSize(10).containsExactly(jniIds);
-        assertThat(javaVals).hasSize(10).containsExactly(jniVals);
+        assertThat(javaIds).hasSize(10).isEqualTo(jniIds);
+        assertThat(javaVals).hasSize(10).isEqualTo(jniVals);
         assertThat(javaIds).containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
     }
 
@@ -812,7 +812,7 @@ class RustWritesJavaReadsIntegrationTest {
         }
 
         // Then
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     private static final Schema I16_SCHEMA = new Schema(List.of(
@@ -943,7 +943,7 @@ class RustWritesJavaReadsIntegrationTest {
         // Then — same values element-wise (chunk order may differ)
         Arrays.sort(jni);
         Arrays.sort(java);
-        assertThat(java).containsExactly(jni);
+        assertThat(java).isEqualTo(jni);
     }
 
     /// Every float column of Rust's `pco.vortex`, bit for bit, nulls included. `smooth_f64` (F64)

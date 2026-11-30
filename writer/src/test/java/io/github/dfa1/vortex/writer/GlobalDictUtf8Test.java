@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -109,7 +110,7 @@ class GlobalDictUtf8Test {
         // And both values AND null positions round-trip exactly across all chunks.
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
             List<String> got = readNullableStrings(vf, "status");
-            assertThat(got).containsExactly(expected);
+            assertThat(got).isEqualTo(Arrays.asList(expected));
         }
     }
 
@@ -158,7 +159,7 @@ class GlobalDictUtf8Test {
 
         // Then — every value round-trips through the U16-coded dict
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(readAllStrings(vf, "status")).containsExactly(data);
+            assertThat(readAllStrings(vf, "status")).isEqualTo(Arrays.asList(data));
         }
     }
 
@@ -189,8 +190,8 @@ class GlobalDictUtf8Test {
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
             List<String> got = readAllStrings(vf, "status");
             assertThat(got).hasSize(2_700);
-            assertThat(got.subList(0, 1_000)).containsExactly(c0);
-            assertThat(got.subList(1_000, 2_700)).containsExactly(c1);
+            assertThat(got.subList(0, 1_000)).isEqualTo(Arrays.asList(c0));
+            assertThat(got.subList(1_000, 2_700)).isEqualTo(Arrays.asList(c1));
         }
     }
 
@@ -243,7 +244,7 @@ class GlobalDictUtf8Test {
         // Then
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
             List<String> got = readAllStrings(vf, "status");
-            assertThat(got).containsExactly(data);
+            assertThat(got).isEqualTo(Arrays.asList(data));
         }
     }
 
@@ -293,7 +294,7 @@ class GlobalDictUtf8Test {
 
             // And every value round-trips exactly across all chunks despite the mid-file demotion.
             List<String> got = readAllStrings(vf, "status");
-            assertThat(got).containsExactly(expected);
+            assertThat(got).isEqualTo(Arrays.asList(expected));
         }
     }
 
@@ -343,7 +344,7 @@ class GlobalDictUtf8Test {
             // And every value AND every null round-trips exactly, confirming the nullable
             // reconstruction path (validity restore + NullableData re-wrap) end-to-end.
             List<String> got = readNullableStrings(vf, "status");
-            assertThat(got).containsExactly(expected);
+            assertThat(got).isEqualTo(Arrays.asList(expected));
         }
     }
 

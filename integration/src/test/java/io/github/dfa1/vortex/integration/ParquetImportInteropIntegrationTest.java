@@ -199,8 +199,8 @@ class ParquetImportInteropIntegrationTest {
         List<String> range = readTextWithJni(imported, ScanOptions.builder().rowRangeBegin(1000).rowRangeEnd(20_000));
 
         // Then
-        assertThat(all).containsExactly(expected);
-        assertThat(filtered).containsExactlyElementsOf(Arrays.stream(expected).filter(Objects::nonNull).toList());
+        assertThat(all).isEqualTo(Arrays.asList(expected));
+        assertThat(filtered).isEqualTo(Arrays.stream(expected).filter(Objects::nonNull).toList());
         assertThat(range).containsExactly(Arrays.copyOfRange(expected, 1000, 20_000));
     }
 
