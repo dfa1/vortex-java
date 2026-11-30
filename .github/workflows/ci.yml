@@ -48,12 +48,13 @@ jobs:
 
       # Every OS runs the full reactor, the vortex-jni cross-checks included: vortex-jni ships
       # native libs for darwin-aarch64, linux-aarch64, linux-amd64 and win-amd64. bash, so
-      # ./mvnw is the same script everywhere.
+      # ./mvnw is the same script everywhere. Checkstyle and javadoc give the same answer on every
+      # OS and JDK, so they run once, in the checks job below.
       - name: Build and test
         shell: bash
         env:
           VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
-        run: ./mvnw verify
+        run: ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true
 
       # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
       # This leg runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
@@ -62,4 +63,30 @@ jobs:
       # kernel tests check them against each other.
       - name: Build and test without the Vector API module
         if: matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
-        run: ./mvnw verify -Dtest.vector.args= -pl core,reader,writer -am
+        run: ./mvnw verify -Dtest.vector.args= -pl core,reader,writer -am -Dcheckstyle.skip -Dmaven.javadoc.skip=true
+
+  # Checkstyle and javadoc (errors and warnings both fail), once instead of in each build job: they
+  # read the sources, not the platform. Next to the builds, not after them, so they add no time
+  # to the run; the run is green only when this job is too.
+  checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Azul Zulu JDK 25
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: zulu
+          java-version: '25'
+
+      - name: Cache Maven repository
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Checkstyle and javadoc
+        run: ./mvnw verify -DskipTests
