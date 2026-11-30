@@ -12,6 +12,7 @@ import io.github.dfa1.vortex.reader.array.VarBinArray;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -39,6 +40,10 @@ import static org.mockito.Mockito.doReturn;
 /// reader side of the wire format. CSV is read front to back in one streaming pass, so — unlike
 /// the `parquet` module's Range-request-based `HttpInputFile` — a single plain GET response is
 /// all that's needed here.
+///
+/// [Isolated]: it swaps the mock into `CsvImporter.httpClient`, a static field the whole JVM
+/// shares, so no other class may run alongside it (the reader's twin of this seam raced).
+@Isolated
 @ExtendWith(MockitoExtension.class)
 class CsvImporterHttpTest {
 
