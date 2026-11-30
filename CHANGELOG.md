@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ParquetImporter`, `CsvImporter` and `JdbcImporter` return the `WriteSummary` of the file they write. ([#728](https://github.com/dfa1/vortex-java/issues/728))
 - Files Rust writes under its opt-in `preview2026.11.0` edition now read: `vortex.widen` and `vortex.decimal_byte_parts.v2`. ([#662](https://github.com/dfa1/vortex-java/issues/662))
+- Rust's Elias-Fano encoding of sorted unsigned integers now reads: `vortex.elias_fano` and `vortex.unary`. ([#784](https://github.com/dfa1/vortex-java/issues/784))
 
 ### Changed
 - The edition catalog matches Rust 0.95: `fastlanes.delta` joins `preview2026.08.0`, and `preview2026.11.0` and the `unstable` family are declared. ([#662](https://github.com/dfa1/vortex-java/issues/662))

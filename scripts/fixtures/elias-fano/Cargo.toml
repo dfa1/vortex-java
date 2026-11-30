@@ -1,0 +1,13 @@
+# Writes the Elias-Fano interop fixture (#784): vortex.elias_fano over vortex.unary.
+# vortex-jni cannot emit it: Rust 0.95's default compressor never picks EliasFanoScheme, and no
+# edition admits the encoding.
+[package]
+name = "elias-fano-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vortex = { version = "=0.95.0", features = ["tokio"] }
+vortex-btrblocks = "=0.95.0"
+tokio = { version = "1", features = ["full"] }
