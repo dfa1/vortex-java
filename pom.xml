@@ -426,6 +426,19 @@
                              by {@code maven-dependency-plugin:properties} (declared in build/plugins);
                              loading it as a javaagent suppresses the Mockito self-attach warning. -->
                         <argLine>@{argLine} -javaagent:${net.bytebuddy:byte-buddy-agent:jar} ${test.vector.args} ${test.native.args} ${test.unsafe.args}</argLine>
+                        <!-- Unit test classes run concurrently, one per core, and the methods of a class
+                             one after another, as the integration module's do: a class that cannot share
+                             the JVM opts out with @Isolated. Passed as launcher parameters, these win over a
+                             module's junit-platform.properties; fuzz turns them off in its own pom. -->
+                        <properties>
+                            <configurationParameters>
+                                junit.jupiter.execution.parallel.enabled=true
+                                junit.jupiter.execution.parallel.mode.default=same_thread
+                                junit.jupiter.execution.parallel.mode.classes.default=concurrent
+                                junit.jupiter.execution.parallel.config.strategy=dynamic
+                                junit.jupiter.execution.parallel.config.dynamic.factor=1
+                            </configurationParameters>
+                        </properties>
                     </configuration>
                 </plugin>
                 <plugin>

@@ -97,6 +97,14 @@
                         <include>**/*Test.java</include>
                         <include>**/*IT.java</include>
                     </includes>
+                    <!-- One class at a time: the tests capture a command's output by swapping
+                         System.out and System.err, which the whole JVM shares (the parent runs
+                         classes concurrently). -->
+                    <properties>
+                        <configurationParameters combine.self="override">
+                            junit.jupiter.execution.parallel.enabled=false
+                        </configurationParameters>
+                    </properties>
                 </configuration>
             </plugin>
             <plugin>

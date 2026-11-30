@@ -5,6 +5,7 @@ import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -15,6 +16,10 @@ import java.util.List;
 /// Base class for tests that assert on the `io.github.dfa1.vortex.*` JFR events: a [Recording]
 /// runs around each test, and [#events(String)] dumps it, so every event committed before the
 /// call is there (a streaming consumer would race the commits).
+///
+/// [Isolated] (inherited): a recording sees every thread's events, so a test class running
+/// alongside it would add its own; the class runs with no other test class at the same time.
+@Isolated
 public abstract class JfrRecorderBase {
 
     private static final String PREFIX = "io.github.dfa1.vortex.";

@@ -42,4 +42,23 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- One class at a time: Jazzer instruments and drives the JVM while it fuzzes, so
+                         its targets do not share the JVM with each other (the parent runs classes
+                         concurrently). -->
+                    <properties>
+                        <configurationParameters combine.self="override">
+                            junit.jupiter.execution.parallel.enabled=false
+                        </configurationParameters>
+                    </properties>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>
