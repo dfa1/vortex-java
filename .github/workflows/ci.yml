@@ -17,6 +17,14 @@ jobs:
         java-version: [ '25', '27' ]
 
     steps:
+      # Defender scans every file the build writes: on the hosted Windows runner the tests ran about
+      # twice as long as on Linux, worst (3-5x) in the classes that write many small temp files. The
+      # runner is thrown away after the job, so its real-time scanning goes first.
+      - name: Turn off Windows Defender real-time scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+
       - uses: actions/checkout@v7
 
       - name: Set up Azul Zulu JDK ${{ matrix.java-version }}
