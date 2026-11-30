@@ -42,6 +42,7 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -66,6 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// of `ceil(1 MiB / width)` rows instead (`RepartitionWriterOptions::effective_block_len`). Before,
 /// every batch became one chunk: 60,000-row chunks where Rust cuts 8192.
 @Tag("slow") // about 1 s a case: each writes the column with both writers
+@Order(3) // 13-41 s on a CI runner: started early, as the class orderer config explains
 class NestedRepartitionInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();

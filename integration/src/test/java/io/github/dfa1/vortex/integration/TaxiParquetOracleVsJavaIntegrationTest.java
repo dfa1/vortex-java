@@ -9,6 +9,7 @@ import dev.hardwood.schema.FileSchema;
 import io.github.dfa1.vortex.csv.CsvExporter;
 import io.github.dfa1.vortex.csv.ExportOptions;
 import io.github.dfa1.vortex.parquet.ParquetImporter;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,8 +37,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// A zero-diff between the two CSVs proves the Java parquet importer preserves every
 /// value exactly.
 ///
-/// Tagged `slow` (~14 s for ~3M rows): skipped locally, run on CI.
+/// Tagged `slow` (~14 s for ~3M rows): skipped locally, run on CI. Ordered first: one test of
+/// 27-63 s on a CI runner, the longest class, so it bounds the run unless it starts at once.
 @Tag("slow")
+@Order(1)
 class TaxiParquetOracleVsJavaIntegrationTest {
 
     // NYC Yellow Taxi 2024-01, cached under LocalHttpCache.ROOT.

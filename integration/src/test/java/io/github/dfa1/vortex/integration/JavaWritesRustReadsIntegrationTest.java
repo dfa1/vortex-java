@@ -57,6 +57,7 @@ import org.apache.arrow.vector.extension.UuidType;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.ExtensionTypeRegistry;
 import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -89,6 +90,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Cross-compatibility: Java writer → Rust (JNI) reader.
+///
+/// Ordered second: its ~300 cases run one after another, 16-45 s on a CI runner.
+@Order(2)
 class JavaWritesRustReadsIntegrationTest {
 
     private static final Session SESSION = Session.create();
