@@ -459,7 +459,7 @@ class ParquetImporterTest {
                         .isEqualTo(DType.Decimal.of(precision, scale, true));
                 try (Chunk chunk = iter.next()) {
                     assertThat(decimals(chunk.column(ColumnName.of("d")), VALUES.size()))
-                            .containsExactlyElementsOf(VALUES);
+                            .isEqualTo(VALUES);
                 }
             }
         }
@@ -488,7 +488,7 @@ class ParquetImporterTest {
                 assertThat(schema.fieldTypes().getFirst()).isEqualTo(DType.Decimal.of(precision, scale, false));
                 try (Chunk chunk = iter.next()) {
                     assertThat(decimals(chunk.column(ColumnName.of("d")), values.size()))
-                            .containsExactlyElementsOf(values);
+                            .isEqualTo(values);
                 }
             }
         }
@@ -630,8 +630,9 @@ class ParquetImporterTest {
             assertThat(result.fileSize()).isEqualTo(Files.size(vortex));
             assertThat(result.rowCount()).isEqualTo(100L);
             try (VortexReader reader = VortexReader.open(vortex)) {
-                assertThat(result.columns().keySet())
-                        .containsExactlyElementsOf(((DType.Struct) reader.dtype()).fieldNames());
+                // in schema order: the key set's iteration order, compared as a list
+                assertThat(List.copyOf(result.columns().keySet()))
+                        .isEqualTo(((DType.Struct) reader.dtype()).fieldNames());
             }
             assertThat(result.columns().get(ColumnName.of("c_customer_sk")).stats().nullCount()).isZero();
         }

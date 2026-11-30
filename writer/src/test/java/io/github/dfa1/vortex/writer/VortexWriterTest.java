@@ -172,7 +172,7 @@ class VortexWriterTest {
             assertThat(iter.hasNext()).isTrue();
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.as(ColumnName.of("birthdays"), java.time.LocalDate.class))
-                        .containsExactlyElementsOf(dates);
+                        .isEqualTo(dates);
             }
         }
     }
@@ -272,7 +272,7 @@ class VortexWriterTest {
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.rowCount()).isEqualTo(3);
                 assertThat(chunk.as(ColumnName.of("birthdays"), java.time.LocalDate.class))
-                        .containsExactlyElementsOf(dates);
+                        .isEqualTo(dates);
             }
         }
     }
@@ -340,7 +340,7 @@ class VortexWriterTest {
             assertThat(iter.hasNext()).isTrue();
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.as(ColumnName.of("clock"), java.time.LocalTime.class))
-                        .containsExactlyElementsOf(times);
+                        .isEqualTo(times);
             }
         }
     }
@@ -369,7 +369,7 @@ class VortexWriterTest {
             assertThat(iter.hasNext()).isTrue();
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.as(ColumnName.of("events"), java.time.Instant.class))
-                        .containsExactlyElementsOf(instants);
+                        .isEqualTo(instants);
             }
         }
     }
@@ -422,7 +422,7 @@ class VortexWriterTest {
             assertThat(iter.hasNext()).isTrue();
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.as(ColumnName.of("ids"), java.util.UUID.class))
-                        .containsExactlyElementsOf(ids);
+                        .isEqualTo(ids);
             }
         }
     }
@@ -459,7 +459,7 @@ class VortexWriterTest {
              var iter = vf.scan(ScanOptions.all())) {
             try (Chunk chunk = iter.next()) {
                 assertThat(chunk.as(ColumnName.of("events"), java.time.Instant.class))
-                        .containsExactlyElementsOf(instants);
+                        .isEqualTo(instants);
             }
         }
     }
@@ -651,7 +651,7 @@ class VortexWriterTest {
 
         // Then
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(VortexReads.readAllLongs(vf, "v")).containsExactly(data);
+            assertThat(VortexReads.readAllLongs(vf, "v")).isEqualTo(data);
         }
     }
 

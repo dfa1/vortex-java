@@ -50,8 +50,8 @@ class VarBinViewEncodingDecoderTest {
         // Then
         VarBinArray arr = (VarBinArray) result;
         assertThat(arr.length()).isEqualTo(2);
-        assertThat(arr.getBytes(0)).containsExactly(a);
-        assertThat(arr.getBytes(1)).containsExactly(b);
+        assertThat(arr.getBytes(0)).isEqualTo(a);
+        assertThat(arr.getBytes(1)).isEqualTo(b);
     }
 
     @Test

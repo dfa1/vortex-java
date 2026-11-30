@@ -106,7 +106,7 @@ class RustWritesNullableViewsAndDecimalsInteropIntegrationTest {
                     : Base64.getEncoder().encodeToString(randomBytes(row, kind == Kind.UTF8)));
         }
         assertThat(result).as(() -> "encodings Rust chose: " + encodings(file))
-                .containsExactlyElementsOf(expected);
+                .isEqualTo(expected);
     }
 
     static Stream<Arguments> decimalCases() {
@@ -145,7 +145,7 @@ class RustWritesNullableViewsAndDecimalsInteropIntegrationTest {
             expected.add(nulls.isNull(row) ? null : value.apply(row));
         }
         assertThat(result).as(() -> "encodings Rust chose: " + encodings(file))
-                .containsExactlyElementsOf(expected);
+                .isEqualTo(expected);
     }
 
     /// Both ends of the range, so a width that is one byte too narrow shows.

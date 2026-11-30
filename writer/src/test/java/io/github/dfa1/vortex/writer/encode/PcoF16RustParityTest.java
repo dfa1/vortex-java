@@ -62,7 +62,7 @@ class PcoF16RustParityTest {
         }
 
         // Then
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(expected);
     }
 
     @ParameterizedTest

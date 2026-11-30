@@ -145,7 +145,7 @@ class FilterTranslationTest {
 
         // Then
         assertThat(filters).as("captured in full, so Calcite does not re-check").isEmpty();
-        assertThat(result).containsExactlyElementsOf(expectedIds);
+        assertThat(result).isEqualTo(expectedIds);
         assertThat(table.chunksScannedLastQuery()).as("chunks decoded").isEqualTo(expectedChunks);
     }
 

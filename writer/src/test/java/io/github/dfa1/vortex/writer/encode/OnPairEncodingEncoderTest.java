@@ -92,7 +92,7 @@ class OnPairEncodingEncoderTest {
         for (int i = 0; i < data.length; i++) {
             actual[i] = decoded.getString(i);
         }
-        assertThat(actual).containsExactly(data);
+        assertThat(actual).isEqualTo(data);
     }
 
     @ParameterizedTest(name = "{0}")

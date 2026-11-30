@@ -147,7 +147,7 @@ class ScanFilterLimitInteropIntegrationTest {
              var iter = reader.scan(options)) {
             while (iter.hasNext()) {
                 try (Chunk chunk = iter.next()) {
-                    assertThat(chunk.columns().keySet()).containsExactlyElementsOf(columns);
+                    assertThat(List.copyOf(chunk.columns().keySet())).isEqualTo(columns);
                     assertThat(chunk.rowCount()).as("no empty chunk, as Rust returns no empty batch").isPositive();
                     for (long i = 0; i < chunk.rowCount(); i++) {
                         List<Object> row = new ArrayList<>();

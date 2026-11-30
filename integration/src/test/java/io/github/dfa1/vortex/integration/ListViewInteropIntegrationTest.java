@@ -136,7 +136,7 @@ class ListViewInteropIntegrationTest {
         List<List<Object>> result = readJava(file, element);
 
         // Then
-        assertThat(result).containsExactlyElementsOf(
+        assertThat(result).isEqualTo(
                 ListInteropIntegrationTest.expected(element, nulls, elementNulls, 0, ROWS));
     }
 

@@ -143,7 +143,7 @@ class CalciteInteropIntegrationTest {
         }
 
         // Then
-        assertThat(result).containsExactlyElementsOf(
+        assertThat(result).isEqualTo(
                 java.util.Arrays.stream(expected.split(",")).map(String::trim).map(Long::valueOf).toList());
     }
 

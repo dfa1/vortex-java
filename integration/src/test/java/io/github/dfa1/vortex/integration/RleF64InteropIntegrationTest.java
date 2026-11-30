@@ -87,7 +87,7 @@ class RleF64InteropIntegrationTest {
         double[] result = readDoubleColumn(file);
 
         // Then — every value matches the input exactly
-        assertThat(result).containsExactly(vals);
+        assertThat(result).isEqualTo(vals);
     }
 
     @Test
@@ -141,7 +141,7 @@ class RleF64InteropIntegrationTest {
         float[] result = readFloatColumn(file);
 
         // Then
-        assertThat(result).containsExactly(vals);
+        assertThat(result).isEqualTo(vals);
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

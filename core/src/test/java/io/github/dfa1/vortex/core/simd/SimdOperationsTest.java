@@ -290,7 +290,7 @@ abstract class SimdOperationsTest {
         sut.narrowArrayInto(VALUES, PType.F64, doubles);
 
         // Then the 8-byte types are unchanged and each float carrier holds the low bits of the value
-        assertThat(copied).containsExactly(VALUES);
+        assertThat(copied).isEqualTo(VALUES);
         for (int i = 0; i < VALUES.length; i++) {
             assertThat(halves[i]).isEqualTo((short) VALUES[i]);
             assertThat(Float.floatToRawIntBits(floats[i])).isEqualTo((int) VALUES[i]);
@@ -542,7 +542,7 @@ abstract class SimdOperationsTest {
             sut.widenInto(src, 0, VALUES.length, ptype, result);
 
             // Then
-            assertThat(result).containsExactly(expected);
+            assertThat(result).isEqualTo(expected);
         }
     }
 
@@ -914,7 +914,7 @@ abstract class SimdOperationsTest {
                 sut.widenArrayInto(values, from, length, ptype, result);
 
                 // Then, including the untouched slot past count
-                assertThat(result).as("%s length=%d from=%d", ptype, length, from).containsExactly(expected);
+                assertThat(result).as("%s length=%d from=%d", ptype, length, from).isEqualTo(expected);
             }
         }
     }
@@ -936,7 +936,7 @@ abstract class SimdOperationsTest {
                     sut.widenInto(segment, from, length, ptype, result);
 
                     // Then
-                    assertThat(result).as("%s length=%d from=%d", ptype, length, from).containsExactly(expected);
+                    assertThat(result).as("%s length=%d from=%d", ptype, length, from).isEqualTo(expected);
                 }
             }
         }

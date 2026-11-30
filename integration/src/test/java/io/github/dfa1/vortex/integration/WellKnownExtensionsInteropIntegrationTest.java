@@ -83,7 +83,7 @@ class WellKnownExtensionsInteropIntegrationTest {
         for (Row row : java) {
             assertThat(row).as("row %d", row.id()).isEqualTo(expected(row.id()));
         }
-        assertThat(jni).containsExactlyElementsOf(java);
+        assertThat(jni).isEqualTo(java);
     }
 
     /// One row as plain values; `wkb` is compared as a string so record equality works.

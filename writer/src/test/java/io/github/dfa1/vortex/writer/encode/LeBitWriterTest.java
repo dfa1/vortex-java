@@ -44,7 +44,7 @@ class LeBitWriterTest {
 
         // Then
         assertThat(result.byteSize()).isEqualTo(expected.length);
-        assertThat(result.toArray(ValueLayout.JAVA_BYTE)).containsExactly(expected);
+        assertThat(result.toArray(ValueLayout.JAVA_BYTE)).isEqualTo(expected);
     }
 
     @Test

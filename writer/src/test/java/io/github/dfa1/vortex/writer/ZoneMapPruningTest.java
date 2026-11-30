@@ -345,8 +345,8 @@ class ZoneMapPruningTest {
             List<Long> asInt = scanRowCounts(file, make.apply(75));
 
             // Then — both prune to the expected survivors (before #159 the Integer case pruned nothing)
-            assertThat(asLong).containsExactlyElementsOf(expected);
-            assertThat(asInt).containsExactlyElementsOf(expected);
+            assertThat(asLong).isEqualTo(expected);
+            assertThat(asInt).isEqualTo(expected);
         }
     }
 
@@ -376,7 +376,7 @@ class ZoneMapPruningTest {
             List<Long> rowCounts = scanRowCounts(file, filter);
 
             // Then — surviving chunks match unsigned semantics (signed compare would differ)
-            assertThat(rowCounts).containsExactlyElementsOf(expected);
+            assertThat(rowCounts).isEqualTo(expected);
         }
     }
 
@@ -634,7 +634,7 @@ class ZoneMapPruningTest {
                     expected.add((long) chunk.length);
                 }
             }
-            assertThat(scanRowCounts(file, filter)).containsExactlyElementsOf(expected);
+            assertThat(scanRowCounts(file, filter)).isEqualTo(expected);
         }
     }
 

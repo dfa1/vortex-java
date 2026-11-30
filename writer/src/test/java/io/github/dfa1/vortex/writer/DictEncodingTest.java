@@ -54,7 +54,7 @@ class DictEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, dictRegistry())) {
-            assertThat(readAllInts(vf, "category")).containsExactly(data);
+            assertThat(readAllInts(vf, "category")).isEqualTo(data);
         }
     }
 
@@ -75,7 +75,7 @@ class DictEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, dictRegistry())) {
-            assertThat(readAllInts(vf, "category")).containsExactly(data);
+            assertThat(readAllInts(vf, "category")).isEqualTo(data);
         }
     }
 

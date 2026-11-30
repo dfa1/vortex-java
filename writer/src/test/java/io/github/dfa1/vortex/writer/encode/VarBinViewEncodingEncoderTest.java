@@ -12,6 +12,7 @@ import io.github.dfa1.vortex.reader.decode.TestRegistry;
 import io.github.dfa1.vortex.reader.decode.VarBinViewEncodingDecoder;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Arrays;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -246,7 +247,7 @@ class VarBinViewEncodingEncoderTest {
             MemorySegment views = buffers.get(2);
             assertThat(views.get(VortexFormat.LE_INT, 3 * 16L + 8)).as("c's buffer index").isEqualTo(1);
             assertThat(views.get(VortexFormat.LE_INT, 3 * 16L + 12)).as("c's offset").isZero();
-            assertThat(decode(result, values.length)).containsExactly(values);
+            assertThat(decode(result, values.length)).isEqualTo(Arrays.asList(values));
         }
 
         @Test
@@ -261,7 +262,7 @@ class VarBinViewEncodingEncoderTest {
             // Then
             assertThat(result.buffers()).hasSize(3);
             assertThat(result.buffers().get(1).byteSize()).isEqualTo(40);
-            assertThat(decode(result, values.length)).containsExactly(values);
+            assertThat(decode(result, values.length)).isEqualTo(Arrays.asList(values));
         }
 
         @Test
@@ -275,7 +276,7 @@ class VarBinViewEncodingEncoderTest {
 
             // Then — only the views buffer
             assertThat(inlinedResult.buffers()).hasSize(1);
-            assertThat(decode(inlinedResult, inlined.length)).containsExactly(inlined);
+            assertThat(decode(inlinedResult, inlined.length)).isEqualTo(Arrays.asList(inlined));
             assertThat(emptyResult.buffers()).hasSize(1);
         }
 

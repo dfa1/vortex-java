@@ -123,7 +123,7 @@ class ListInteropIntegrationTest {
         List<List<Object>> result = readJava(file, element);
 
         // Then
-        assertThat(result).containsExactlyElementsOf(expected(element, nulls, elementNulls, 0, ROWS));
+        assertThat(result).isEqualTo(expected(element, nulls, elementNulls, 0, ROWS));
     }
 
     static int length(long row) {

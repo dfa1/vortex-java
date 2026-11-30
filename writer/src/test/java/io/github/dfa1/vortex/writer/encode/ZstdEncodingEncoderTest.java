@@ -30,6 +30,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -693,7 +694,7 @@ class ZstdEncodingEncoderTest {
 
             // Then
             assertThat(frameValueCounts(result)).containsExactly(2L, 2L, 1L);
-            assertThat(roundTrip(result)).containsExactly(VALUES);
+            assertThat(roundTrip(result)).isEqualTo(Arrays.asList(VALUES));
         }
 
         @Test
@@ -710,7 +711,7 @@ class ZstdEncodingEncoderTest {
 
             // Then — Rust's frame size (#636), and the frames read back whole
             assertThat(frameValueCounts(result)).containsExactly(8_192L, 8_192L, 3_616L);
-            assertThat(roundTrip(result)).containsExactly(values);
+            assertThat(roundTrip(result)).isEqualTo(Arrays.asList(values));
         }
 
         @Test
@@ -727,7 +728,7 @@ class ZstdEncodingEncoderTest {
             // Then
             assertThat(frameValueCounts(result)).containsExactly(2L, 2L, 1L);
             assertThat(frameValueCounts(countResult)).containsExactly(2L, 2L, 1L);
-            assertThat(roundTrip(result)).containsExactly(VALUES);
+            assertThat(roundTrip(result)).isEqualTo(Arrays.asList(VALUES));
         }
 
         @Test
@@ -741,7 +742,7 @@ class ZstdEncodingEncoderTest {
 
             // Then
             assertThat(frameValueCounts(result)).containsExactly(1L, 1L);
-            assertThat(roundTrip(result)).containsExactly(values);
+            assertThat(roundTrip(result)).isEqualTo(Arrays.asList(values));
         }
 
         private static List<Long> frameValueCounts(EncodeResult result) throws Exception {

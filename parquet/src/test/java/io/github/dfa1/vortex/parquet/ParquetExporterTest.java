@@ -589,7 +589,7 @@ class ParquetExporterTest {
                  ScanIterator iter = reader.scan(ScanOptions.all())) {
                 assertThat(iter.hasNext()).isTrue();
                 try (Chunk chunk = iter.next()) {
-                    assertThat(chunk.as(ColumnName.of("events"), Instant.class)).containsExactlyElementsOf(instants);
+                    assertThat(chunk.as(ColumnName.of("events"), Instant.class)).isEqualTo(instants);
                 }
             }
         }
@@ -619,7 +619,7 @@ class ParquetExporterTest {
                  ScanIterator iter = reader.scan(ScanOptions.all())) {
                 assertThat(iter.hasNext()).isTrue();
                 try (Chunk chunk = iter.next()) {
-                    assertThat(chunk.as(ColumnName.of("events"), Instant.class)).containsExactlyElementsOf(instants);
+                    assertThat(chunk.as(ColumnName.of("events"), Instant.class)).isEqualTo(instants);
                 }
             }
         }
@@ -653,7 +653,7 @@ class ParquetExporterTest {
                     for (int i = 0; i < values.size(); i++) {
                         result.add(masked.isValid(i) ? inner.getDecimal(i) : null);
                     }
-                    assertThat(result).containsExactlyElementsOf(values);
+                    assertThat(result).isEqualTo(values);
                 }
             }
         }

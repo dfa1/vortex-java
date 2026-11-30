@@ -144,7 +144,7 @@ class ProtoRuntimeTest {
             byte[] result = readerOver(w.toByteArray()).readBytes();
 
             // Then
-            assertThat(result).containsExactly(payload);
+            assertThat(result).isEqualTo(payload);
         }
 
         @Test

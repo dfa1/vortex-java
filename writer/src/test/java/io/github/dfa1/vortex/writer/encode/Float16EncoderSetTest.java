@@ -30,7 +30,7 @@ class Float16EncoderSetTest {
         Set<String> expected = new TreeSet<>(f32);
         expected.remove(EncodingId.VORTEX_ALP.toString());
         expected.remove(EncodingId.VORTEX_ALPRD.toString());
-        assertThat(result).containsExactlyElementsOf(expected);
+        assertThat(result).isEqualTo(expected);
         assertThat(result).contains("vortex.constant", "vortex.dict", "fastlanes.rle", "vortex.sparse", "vortex.pco");
     }
 

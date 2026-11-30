@@ -139,7 +139,7 @@ class RewriteCommandTest {
 
         // Then
         assertThat(result.status()).as(result.stderr()).isEqualTo(ExitStatus.OK);
-        assertThat(strings(output, NAME)).containsExactly(values);
+        assertThat(strings(output, NAME)).isEqualTo(java.util.Arrays.asList(values));
     }
 
     @ParameterizedTest

@@ -103,7 +103,7 @@ class CustomExtensionIntegrationTest {
             SequencedMap<Long, float[]> result = readVectors(file, ScanOptions.all());
 
             // Then
-            assertThat(result.keySet()).containsExactlyElementsOf(ids(0, ROWS));
+            assertThat(List.copyOf(result.keySet())).isEqualTo(ids(0, ROWS));
             assertEachVectorMatchesItsId(result);
             // the null rows, listed by id rather than compared with vector(): a fixture that stops
             // writing nulls still agrees with vector() and passes the check above, so only this
@@ -164,7 +164,7 @@ class CustomExtensionIntegrationTest {
             SequencedMap<Long, float[]> result = readVectors(file, ScanOptions.all().withLimit(ScanLimit.of(limit)));
 
             // Then
-            assertThat(result.keySet()).containsExactlyElementsOf(ids(0, limit));
+            assertThat(List.copyOf(result.keySet())).isEqualTo(ids(0, limit));
             assertEachVectorMatchesItsId(result);
         }
 

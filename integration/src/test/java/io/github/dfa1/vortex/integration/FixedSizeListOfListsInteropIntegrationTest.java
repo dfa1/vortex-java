@@ -132,7 +132,7 @@ class FixedSizeListOfListsInteropIntegrationTest {
         List<List<List<Object>>> result = readJava(file, element, size);
 
         // Then
-        assertThat(result).containsExactlyElementsOf(model);
+        assertThat(result).isEqualTo(model);
     }
 
     /// Every row of the column as the reader should see it: null, or `size` inner lists, each null

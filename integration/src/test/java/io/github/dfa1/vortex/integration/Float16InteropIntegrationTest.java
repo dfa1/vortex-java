@@ -145,7 +145,7 @@ class Float16InteropIntegrationTest {
         short[] result = readWithJni(file);
 
         // Then
-        assertThat(result).as(label).containsExactly(data);
+        assertThat(result).as(label).isEqualTo(data);
         if (expectedEncoding != null) {
             try (VortexReader reader = VortexReader.open(file, ReadRegistry.loadAll())) {
                 assertThat(VortexInspector.inspect(reader)).as("%s: the file must hold the forced encoding", label)
@@ -165,7 +165,7 @@ class Float16InteropIntegrationTest {
         short[] result = readWithJava(file);
 
         // Then
-        assertThat(result).as(shape).containsExactly(data);
+        assertThat(result).as(shape).isEqualTo(data);
     }
 
     @ParameterizedTest
@@ -182,7 +182,7 @@ class Float16InteropIntegrationTest {
         short[] result = readWithJava(file);
 
         // Then
-        assertThat(result).containsExactly(data);
+        assertThat(result).isEqualTo(data);
     }
 
     /// Every 7th row null, written in three chunks: Rust must read the validity and the values.
@@ -298,7 +298,7 @@ class Float16InteropIntegrationTest {
         short[] values = (short[]) read[0];
         boolean[] isValid = (boolean[]) read[1];
         assertThat(values).as(label).hasSameSizeAs(data);
-        assertThat(isValid).as(label + " validity").containsExactly(valid);
+        assertThat(isValid).as(label + " validity").isEqualTo(valid);
         for (int i = 0; i < data.length; i++) {
             if (valid[i]) {
                 assertThat(values[i]).as("%s row %d", label, i).isEqualTo(data[i]);

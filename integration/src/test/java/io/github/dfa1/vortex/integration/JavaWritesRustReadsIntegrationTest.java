@@ -572,9 +572,9 @@ class JavaWritesRustReadsIntegrationTest {
             assertThat(reader.footer().arraySpecs())
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_SEQUENCE);
         }
-        assertThat(full).containsExactly(times);
+        assertThat(full).isEqualTo(times);
         assertThat(filtered).containsExactly(Arrays.copyOfRange(times, 70_001, times.length));
-        assertThat(range).containsExactlyElementsOf(slice(Arrays.stream(times).boxed(), 1_501, 70_333));
+        assertThat(range).isEqualTo(slice(Arrays.stream(times).boxed(), 1_501, 70_333));
     }
 
     @Test
@@ -613,9 +613,9 @@ class JavaWritesRustReadsIntegrationTest {
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_DICT);
         }
         assertBitwiseEqualsF64(full, prices);
-        assertThat(filtered).containsExactlyElementsOf(
+        assertThat(filtered).isEqualTo(
                 Arrays.stream(prices).filter(price -> price >= threshold).boxed().map(Object.class::cast).toList());
-        assertThat(range).containsExactlyElementsOf(slice(Arrays.stream(prices).boxed(), 1_501, 70_333));
+        assertThat(range).isEqualTo(slice(Arrays.stream(prices).boxed(), 1_501, 70_333));
     }
 
     @Test
@@ -641,7 +641,7 @@ class JavaWritesRustReadsIntegrationTest {
             assertThat(reader.footer().arraySpecs())
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_CONSTANT);
         }
-        assertThat(full).containsExactly(symbols);
+        assertThat(full).isEqualTo(symbols);
         assertThat(range).hasSize(70_333 - 1_501).containsOnly("ADAUSDT");
     }
 
@@ -741,8 +741,8 @@ class JavaWritesRustReadsIntegrationTest {
         double[] decodedVals = readDoubleColumn(file, "value");
 
         // Then — all rows survive the Java zone-map -> Rust read round-trip
-        assertThat(decodedIds).containsExactly(ids);
-        assertThat(decodedVals).containsExactly(vals);
+        assertThat(decodedIds).isEqualTo(ids);
+        assertThat(decodedVals).isEqualTo(vals);
     }
 
     @Test
@@ -904,7 +904,7 @@ class JavaWritesRustReadsIntegrationTest {
                 Expression.column("p"), Expression.literal(340.0)));
 
         // Then — prices run 50.00 .. 349.99 in 0.01 steps, so 340.00 .. 349.99 (1000 rows) match
-        assertThat(all).containsExactly(prices);
+        assertThat(all).isEqualTo(prices);
         assertThat(filtered).hasSize(1000);
     }
 
@@ -1024,7 +1024,7 @@ class JavaWritesRustReadsIntegrationTest {
                 }
             }
         }
-        assertThat(values).containsExactly(data);
+        assertThat(values).isEqualTo(Arrays.asList(data));
     }
 
     /// Decimal columns written from `BigDecimal[]` (the writer accepted no decimal input before)
@@ -1147,7 +1147,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1164,7 +1164,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1181,7 +1181,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1201,7 +1201,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1218,7 +1218,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1235,7 +1235,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1252,7 +1252,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     /// VarBinView utf8 with arbitrary strings — exercises both inlined and referenced views.
@@ -1268,7 +1268,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("s"), data));
             }
             String[] decoded = readStringColumn(file, "s");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1287,7 +1287,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1309,7 +1309,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decodedIds = readLongColumn(file, "id");
-        assertThat(decodedIds).containsExactly(ids);
+        assertThat(decodedIds).isEqualTo(ids);
     }
 
     @Test
@@ -1329,7 +1329,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(ts);
+        assertThat(decoded).isEqualTo(ts);
     }
 
     @Test
@@ -1365,7 +1365,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("s"), data));
             }
             String[] decoded = readStringColumn(file, "s");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1383,7 +1383,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("s"), data));
             }
             String[] decoded = readStringColumn(file, "s");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1401,7 +1401,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("s"), data));
             }
             String[] decoded = readStringColumn(file, "s");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1419,7 +1419,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("ts"), data));
             }
             long[] decoded = readLongColumn(file, "ts");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1437,7 +1437,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("v"), data));
             }
             double[] decoded = readDoubleColumn(file, "v");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1455,7 +1455,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("v"), data));
             }
             float[] decoded = readFloatColumn(file, "v");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }
@@ -1511,7 +1511,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         short[] decoded = readHalfColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1528,7 +1528,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1545,7 +1545,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1562,7 +1562,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1579,7 +1579,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     /// Cascaded delta (outside the default core edition, so editions disabled; Rust's DeltaScheme, issue #410): bases and deltas go through
@@ -1667,7 +1667,7 @@ class JavaWritesRustReadsIntegrationTest {
         }
 
         // Then
-        assertThat(readDoubleColumn(file, "v")).containsExactly(data);
+        assertThat(readDoubleColumn(file, "v")).isEqualTo(data);
     }
 
     @Test
@@ -1684,7 +1684,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1701,7 +1701,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1718,7 +1718,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1735,7 +1735,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1758,7 +1758,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1868,7 +1868,7 @@ class JavaWritesRustReadsIntegrationTest {
         // And vortex-jni reads every row back, full scan and filtered
         List<Object> full = readColumnFiltered(file, "s", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(0L)));
-        assertThat(full).map(v -> v == null ? null : v.toString()).containsExactly(data);
+        assertThat(full).map(v -> v == null ? null : v.toString()).isEqualTo(Arrays.asList(data));
         List<Object> filtered = readColumnFiltered(file, "s", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(3_000L)));
         assertThat(filtered).map(v -> v == null ? null : v.toString())
@@ -1887,7 +1887,7 @@ class JavaWritesRustReadsIntegrationTest {
                 }
             });
         }
-        assertThat(javaRead).containsExactly(data);
+        assertThat(javaRead).isEqualTo(Arrays.asList(data));
     }
 
     @Test
@@ -1957,7 +1957,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1974,7 +1974,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         String[] decoded = readStringColumn(file, "s");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -1998,7 +1998,7 @@ class JavaWritesRustReadsIntegrationTest {
         String[] range = readStringColumn(file, "s", 9_000, 17_000);
 
         // Then
-        assertThat(full).containsExactly(data);
+        assertThat(full).isEqualTo(data);
         assertThat(range).containsExactly(java.util.Arrays.copyOfRange(data, 9_000, 17_000));
     }
 
@@ -2018,7 +2018,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -2109,7 +2109,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] flatElements = readListLongColumn(file, "items");
-        assertThat(flatElements).containsExactly(elements);
+        assertThat(flatElements).isEqualTo(elements);
     }
 
     @Test
@@ -2129,7 +2129,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then — Rust normalizes ListView to List on read; verify flattened elements
         long[] flatElements = readListLongColumn(file, "items");
-        assertThat(flatElements).containsExactly(elements);
+        assertThat(flatElements).isEqualTo(elements);
     }
 
     @Test
@@ -2178,7 +2178,7 @@ class JavaWritesRustReadsIntegrationTest {
         }
 
         // Then
-        assertThat(readLongColumn(file, "v")).containsExactly(data);
+        assertThat(readLongColumn(file, "v")).isEqualTo(data);
     }
 
     @Test
@@ -2203,7 +2203,7 @@ class JavaWritesRustReadsIntegrationTest {
         System.arraycopy(chunk1, 0, all, 0, chunk1.length);
         System.arraycopy(chunk2, 0, all, chunk1.length, chunk2.length);
         long[] decoded = readLongColumn(file, "v");
-        assertThat(decoded).containsExactly(all);
+        assertThat(decoded).isEqualTo(all);
     }
 
     @Test
@@ -2228,7 +2228,7 @@ class JavaWritesRustReadsIntegrationTest {
         System.arraycopy(chunk1, 0, all, 0, chunk1.length);
         System.arraycopy(chunk2, 0, all, chunk1.length, chunk2.length);
         double[] decoded = readDoubleColumn(file, "v");
-        assertThat(decoded).containsExactly(all);
+        assertThat(decoded).isEqualTo(all);
     }
 
     @Test
@@ -2276,6 +2276,7 @@ class JavaWritesRustReadsIntegrationTest {
         }
         List<Object> full = readColumnFiltered(file, "b", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(0L)));
+        // byte[] elements: AssertJ compares them by content, List.equals would by reference
         assertThat(full).containsExactlyElementsOf(expected);
         List<Object> filtered = readColumnFiltered(file, "b", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(1_500L)));
@@ -2324,10 +2325,10 @@ class JavaWritesRustReadsIntegrationTest {
         }
         List<Object> full = readColumnFiltered(file, "fee", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(0L)));
-        assertThat(full).containsExactlyElementsOf(expected);
+        assertThat(full).isEqualTo(expected);
         List<Object> filtered = readColumnFiltered(file, "fee", Expression.binary(Expression.BinaryOp.GTE,
                 Expression.column("id"), Expression.literal(1_500L)));
-        assertThat(filtered).containsExactlyElementsOf(expected.subList(1_500, expected.size()));
+        assertThat(filtered).isEqualTo(expected.subList(1_500, expected.size()));
     }
 
     private static byte[] dictLayoutMetadata(io.github.dfa1.vortex.inspect.InspectorTree.Node node) {
@@ -2593,7 +2594,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -2610,7 +2611,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -2636,7 +2637,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @ParameterizedTest
@@ -2665,9 +2666,9 @@ class JavaWritesRustReadsIntegrationTest {
         }
 
         // Then
-        assertThat(readLongColumn(file, "ts")).containsExactly(data);
+        assertThat(readLongColumn(file, "ts")).isEqualTo(data);
         assertThat(readRowRange(file, "ts", 5_001, 17_333))
-                .containsExactlyElementsOf(slice(Arrays.stream(data).boxed(), 5_001, 17_333));
+                .isEqualTo(slice(Arrays.stream(data).boxed(), 5_001, 17_333));
     }
 
     @Test
@@ -2684,7 +2685,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -2736,7 +2737,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Tag("slow") // ~2.5 s
@@ -2754,7 +2755,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     @Test
@@ -2771,7 +2772,7 @@ class JavaWritesRustReadsIntegrationTest {
 
         // Then
         long[] decoded = readLongColumn(file, "ts");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     static Stream<long[]> pcoSequentialI64ArrayProvider() {
@@ -2797,7 +2798,7 @@ class JavaWritesRustReadsIntegrationTest {
                 sut.writeChunk(Map.of(ColumnName.of("ts"), data));
             }
             long[] decoded = readLongColumn(file, "ts");
-            assertThat(decoded).containsExactly(data);
+            assertThat(decoded).isEqualTo(data);
         } finally {
             deleteDir(tmp);
         }

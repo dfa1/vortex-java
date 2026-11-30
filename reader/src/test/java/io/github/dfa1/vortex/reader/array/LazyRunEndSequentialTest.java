@@ -50,14 +50,14 @@ class LazyRunEndSequentialTest {
         sut.forEachShort(result::add);
 
         // Then
-        assertThat(result).containsExactlyElementsOf(byIndex);
+        assertThat(result).isEqualTo(byIndex);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = sut.materialize(arena);
             List<Short> materialized = new ArrayList<>();
             for (long i = 0; i < length; i++) {
                 materialized.add(seg.getAtIndex(VortexFormat.LE_SHORT, i));
             }
-            assertThat(materialized).containsExactlyElementsOf(byIndex);
+            assertThat(materialized).isEqualTo(byIndex);
         }
     }
 
@@ -78,14 +78,14 @@ class LazyRunEndSequentialTest {
         sut.forEachByte(result::add);
 
         // Then
-        assertThat(result).containsExactlyElementsOf(byIndex);
+        assertThat(result).isEqualTo(byIndex);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = sut.materialize(arena);
             List<Byte> materialized = new ArrayList<>();
             for (long i = 0; i < length; i++) {
                 materialized.add(seg.get(ValueLayout.JAVA_BYTE, i));
             }
-            assertThat(materialized).containsExactlyElementsOf(byIndex);
+            assertThat(materialized).isEqualTo(byIndex);
         }
     }
 

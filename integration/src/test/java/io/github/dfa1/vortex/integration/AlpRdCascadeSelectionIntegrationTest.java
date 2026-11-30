@@ -81,7 +81,7 @@ class AlpRdCascadeSelectionIntegrationTest {
                     }
                 }
             }
-            assertThat(got).containsExactly(data);
+            assertThat(got).isEqualTo(data);
         }
     }
 }

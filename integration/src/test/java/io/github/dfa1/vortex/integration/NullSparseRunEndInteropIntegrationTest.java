@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.function.ObjIntConsumer;
@@ -110,7 +111,7 @@ class NullSparseRunEndInteropIntegrationTest {
         // Then — encoding is null-fill sparse, and every row round-trips value-for-value
         // (null in ⇒ null out, value in ⇒ value out).
         assertThat(usedEncodings(file)).contains("vortex.sparse");
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     @Test
@@ -137,7 +138,7 @@ class NullSparseRunEndInteropIntegrationTest {
 
         // Then
         assertThat(usedEncodings(file)).contains("vortex.sparse");
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     /// The utf8 sibling of the two null-fill sparse cases above, and the ground-truth cover for
@@ -173,7 +174,7 @@ class NullSparseRunEndInteropIntegrationTest {
         // Then — the column decodes through the lazy sparse carrier, and every row round-trips.
         assertThat(usedEncodings(file)).contains("vortex.sparse");
         assertThat(carrier(file)).isEqualTo(VarBinSparseArray.class);
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     @Test
@@ -201,7 +202,7 @@ class NullSparseRunEndInteropIntegrationTest {
 
         // Then — encoding is run-end, and null runs decode as null (not the run filler).
         assertThat(usedEncodings(file)).contains("vortex.runend");
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     @Test
@@ -228,7 +229,7 @@ class NullSparseRunEndInteropIntegrationTest {
 
         // Then
         assertThat(usedEncodings(file)).contains("vortex.runend");
-        assertThat(result).containsExactly(expected);
+        assertThat(result).isEqualTo(Arrays.asList(expected));
     }
 
     @Test

@@ -48,7 +48,7 @@ class BitpackedEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, bitpackedRegistry())) {
-            assertThat(readAllInts(vf, "value")).containsExactly(data);
+            assertThat(readAllInts(vf, "value")).isEqualTo(data);
         }
     }
 
@@ -67,7 +67,7 @@ class BitpackedEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, bitpackedRegistry())) {
-            assertThat(readAllInts(vf, "value")).containsExactly(data);
+            assertThat(readAllInts(vf, "value")).isEqualTo(data);
         }
     }
 
@@ -86,7 +86,7 @@ class BitpackedEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, bitpackedRegistry())) {
-            assertThat(readAllInts(vf, "value")).containsExactly(data);
+            assertThat(readAllInts(vf, "value")).isEqualTo(data);
         }
     }
 
@@ -132,7 +132,7 @@ class BitpackedEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, bitpackedRegistry())) {
-            assertThat(readAllInts(vf, "value")).containsExactly(data);
+            assertThat(readAllInts(vf, "value")).isEqualTo(data);
         }
     }
 }

@@ -86,7 +86,7 @@ class JavaRoundTripIntegrationTest {
 
         // Then — the Java reader reconstructs base values + patched outliers exactly
         int[] decoded = readIntColumn(file, "v");
-        assertThat(decoded).containsExactly(data);
+        assertThat(decoded).isEqualTo(data);
     }
 
     /// `fastlanes.delta` decode across every width it accepts, over three FastLanes chunks.
@@ -125,7 +125,7 @@ class JavaRoundTripIntegrationTest {
             assertThat(InspectorTree.build(reader).usedEncodings()).contains("fastlanes.delta");
         }
         // compared as stored bit patterns, so signed and unsigned widths assert alike
-        assertThat(readColumnBits(file, "v", mask)).containsExactly(expected);
+        assertThat(readColumnBits(file, "v", mask)).isEqualTo(expected);
     }
 
     /// `fastlanes.delta`'s `offset` metadata — which makes a decode start partway into the

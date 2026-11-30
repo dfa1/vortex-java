@@ -149,7 +149,7 @@ class DictColumnStateTest {
         assertThat((byte[][]) sut.uniques()).isDeepEqualTo(new byte[][]{{1, 2}, {3}, null});
         assertThat(result).isInstanceOfSatisfying(NullableData.class, nd -> {
             assertThat((byte[][]) nd.values()).isDeepEqualTo(values);
-            assertThat(nd.validity()).containsExactly(validity);
+            assertThat(nd.validity()).isEqualTo(validity);
         });
     }
 
@@ -444,7 +444,7 @@ class DictColumnStateTest {
         assertThat((BigDecimal[]) sut.uniques()).containsExactly(new BigDecimal("1.50"), null, new BigDecimal("2.00"));
         // a demoted column must rebuild exactly the rows it buffered
         NullableData rebuilt = (NullableData) sut.reconstructChunk(sut.buildInverseMap(), 0);
-        assertThat((BigDecimal[]) rebuilt.values()).containsExactly(values);
+        assertThat((BigDecimal[]) rebuilt.values()).isEqualTo(values);
     }
 
     @ParameterizedTest(name = "precision {0}, nullable {1}: {2}")
