@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.reader;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -27,6 +28,11 @@ import static org.mockito.Mockito.doReturn;
 /// [VortexHttpReaderTailFetchTest]; this drives the two-arg overload to completion by
 /// substituting the package-private default-client seam with a mocked client serving a
 /// committed fixture, so it stays deterministic and network-free.
+///
+/// [Isolated]: the seam is a static field the whole JVM shares, and while the mock sits in it a
+/// class running alongside (`VortexHttpReaderTailFetchTest` reads its redirect policy) saw the
+/// mock.
+@Isolated
 @ExtendWith(MockitoExtension.class)
 class VortexHttpReaderOpenOverloadTest {
 
