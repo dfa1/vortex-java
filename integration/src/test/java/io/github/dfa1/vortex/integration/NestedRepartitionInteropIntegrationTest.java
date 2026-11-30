@@ -54,6 +54,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -74,6 +75,12 @@ class NestedRepartitionInteropIntegrationTest {
     // batches that are not a multiple of 8192 rows, so a block spans two of them
     private static final int BATCHES = 4;
     private static final int BATCH_ROWS = 60_000;
+
+    // Both tests check the same pair of files per column, which take most of the class's time to
+    // write: each pair is written once and shared. A class's methods run one at a time.
+    @TempDir
+    static Path filesDir;
+    private static final Map<Column, Path[]> FILES = new EnumMap<>(Column.class);
 
     static {
         NativeLoader.loadJni();
@@ -103,14 +110,13 @@ class NestedRepartitionInteropIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(Column.class)
-    void javaCutsTheChunksJniCuts(Column column, @TempDir Path tmp) throws Exception {
-        // Given
-        Path jniFile = tmp.resolve("jni.vortex");
-        Path javaFile = tmp.resolve("java.vortex");
-        writeWithJni(jniFile, column);
+    void javaCutsTheChunksJniCuts(Column column) throws Exception {
+        // Given — the column as vortex-jni cuts it
 
-        // When
-        writeWithJava(javaFile, column);
+        // When — and as the Java writer cuts it (both written once per class, shared)
+        Path[] files = files(column);
+        Path jniFile = files[0];
+        Path javaFile = files[1];
 
         // Then
         long[] expected = chunkRowCounts(jniFile);
@@ -126,12 +132,11 @@ class NestedRepartitionInteropIntegrationTest {
     /// range starts and ends mid-chunk and spans a batch boundary, so vortex-jni slices the joins.
     @ParameterizedTest
     @EnumSource(Column.class)
-    void jniReadsTheJavaChunksAsItsOwn(Column column, @TempDir Path tmp) throws Exception {
+    void jniReadsTheJavaChunksAsItsOwn(Column column) throws Exception {
         // Given
-        Path jniFile = tmp.resolve("jni.vortex");
-        Path javaFile = tmp.resolve("java.vortex");
-        writeWithJni(jniFile, column);
-        writeWithJava(javaFile, column);
+        Path[] files = files(column);
+        Path jniFile = files[0];
+        Path javaFile = files[1];
 
         // When
         List<String> result = readWithJni(javaFile, 0, (long) BATCHES * BATCH_ROWS);
@@ -140,6 +145,18 @@ class NestedRepartitionInteropIntegrationTest {
         // Then
         assertThat(result).isEqualTo(readWithJni(jniFile, 0, (long) BATCHES * BATCH_ROWS));
         assertThat(slice).isEqualTo(readWithJni(jniFile, 50_000, 130_000));
+    }
+
+    /// `column` written by vortex-jni (`[0]`) and by the Java writer (`[1]`), once per class.
+    private static Path[] files(Column column) throws Exception {
+        Path[] files = FILES.get(column);
+        if (files == null) {
+            files = new Path[]{filesDir.resolve(column + "-jni.vortex"), filesDir.resolve(column + "-java.vortex")};
+            writeWithJni(files[0], column);
+            writeWithJava(files[1], column);
+            FILES.put(column, files);
+        }
+        return files;
     }
 
     // ── row model, shared by both writers ──────────────────────────────────────
