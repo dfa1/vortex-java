@@ -7,7 +7,11 @@ on:
     branches: [ main ]
 
 jobs:
+  # Every OS and JDK runs the unit tests and the vortex-jni cross-checks as two jobs side by side,
+  # not one after the other: the run then takes as long as the slower of the two, and a slow runner
+  # stretches only one of them.
   build:
+    name: ${{ matrix.suite }} (${{ matrix.os }}, ${{ matrix.java-version }})
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -15,6 +19,7 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-latest, windows-latest ]
         java-version: [ '25', '27' ]
+        suite: [ unit, integration ]
 
     steps:
       - uses: actions/checkout@v7
@@ -39,6 +44,7 @@ jobs:
       # hit takes the downloads, and their occasional connection resets, out of the run. The key
       # hashes the files that name the URLs; the restore key reuses an older cache after one changes.
       - name: Cache downloaded test fixtures
+        if: matrix.suite == 'integration'
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/vortex-test-cache
@@ -46,23 +52,36 @@ jobs:
           restore-keys: |
             fixtures-${{ runner.os }}-
 
-      # Every OS runs the full reactor, the vortex-jni cross-checks included: vortex-jni ships
-      # native libs for darwin-aarch64, linux-aarch64, linux-amd64 and win-amd64. bash, so
-      # ./mvnw is the same script everywhere. Checkstyle and javadoc give the same answer on every
-      # OS and JDK, so they run once, in the checks job below.
-      - name: Build and test
+      # Every OS runs both suites, the vortex-jni cross-checks included: vortex-jni ships native libs
+      # for darwin-aarch64, linux-aarch64, linux-amd64 and win-amd64. bash, so ./mvnw is the same
+      # script everywhere. Checkstyle and javadoc give the same answer on every OS and JDK, so they
+      # run once, in the checks job below.
+      #
+      # unit: the whole reactor's unit tests (the integration module's own surefire tests, the docs
+      # fitness checks, included), failsafe skipped.
+      - name: Unit tests
+        if: matrix.suite == 'unit'
+        shell: bash
+        run: ./mvnw verify -DskipITs -Dcheckstyle.skip -Dmaven.javadoc.skip=true
+
+      # integration: only what the integration module needs is built, with no unit tests (the unit
+      # job runs them), then the vortex-jni cross-checks.
+      - name: Integration tests
+        if: matrix.suite == 'integration'
         shell: bash
         env:
           VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
-        run: ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true
+        run: >-
+          ./mvnw verify -pl integration -am -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false
+          -Dcheckstyle.skip -Dmaven.javadoc.skip=true
 
       # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
       # This leg runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
       # without the module, the configuration most users run. The rest of the reactor and the
       # vortex-jni cross-checks run once, above: both kernel sets are Rust-parity by design, and core's
       # kernel tests check them against each other.
-      - name: Build and test without the Vector API module
-        if: matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
+      - name: Unit tests without the Vector API module
+        if: matrix.suite == 'unit' && matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
         run: ./mvnw verify -Dtest.vector.args= -pl core,reader,writer -am -Dcheckstyle.skip -Dmaven.javadoc.skip=true
 
   # Checkstyle and javadoc (errors and warnings both fail), once instead of in each build job: they
