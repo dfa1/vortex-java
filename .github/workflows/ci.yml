@@ -15,6 +15,15 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-latest, windows-latest ]
         java-version: [ '25', '27' ]
+        # JDK 27 runs on Linux only. GitHub-hosted runners are shared by every repository of the
+        # account, and macOS ones are the scarcest (a job was once never acquired, "capacity
+        # constraints"); Windows ones are the slowest. The JDK difference is caught on Linux, where
+        # the vortex-jni cross-checks run on both JDKs.
+        exclude:
+          - os: macos-latest
+            java-version: '27'
+          - os: windows-latest
+            java-version: '27'
 
     steps:
       - uses: actions/checkout@v7
