@@ -341,24 +341,43 @@ class DictEncodingEncoderTest {
         }
 
         @Test
-        void encodeCascade_firstSeenValuesWithANullEntryAndNonNullCodes() {
-            // Given — rows 7, null, 3, 7, null: `dict_encode` adds the null entry at the first null
-            NullableData data = new NullableData(decimals(7, 0, 3, 7, 0),
+        void encodeCascade_valuesByFrequencyWithNullableCodes() {
+            // Given — rows 3, null, 7, 7, null: Rust 0.96 counts the valid values only, so 7
+            // (twice) takes code 0, and the codes, not the values, carry the nulls
+            NullableData data = new NullableData(decimals(3, 0, 7, 7, 0),
                     new boolean[]{true, false, true, true, false});
 
             // When
             CascadeStep result = new DictEncodingEncoder().encodeCascade(DType.Decimal.of(10, 2, true), data,
                     EncodeTestHelper.cascadingCtx());
 
-            // Then
+            // Then — a null row's code is 0, as zero is not in the dictionary
             ChildSlot codes = result.openChildren().get(0);
-            assertThat(codes.childDtype()).isEqualTo(new DType.Primitive(PType.U8, false));
-            assertThat((byte[]) codes.childData()).containsExactly(0, 1, 2, 0, 1);
+            assertThat(codes.childDtype()).isEqualTo(new DType.Primitive(PType.U8, true));
+            NullableData codeRows = (NullableData) codes.childData();
+            assertThat((byte[]) codeRows.values()).containsExactly(1, 0, 0, 0, 0);
+            assertThat(codeRows.validity()).containsExactly(true, false, true, true, false);
             ChildSlot values = result.openChildren().get(1);
-            NullableData entries = (NullableData) values.childData();
-            assertThat(entries.validity()).containsExactly(true, false, true);
-            assertThat(((java.math.BigDecimal[]) entries.values())[2]).isEqualByComparingTo("0.03");
+            java.math.BigDecimal[] entries = (java.math.BigDecimal[]) values.childData();
+            assertThat(entries).hasSize(2);
+            assertThat(entries[0]).isEqualByComparingTo("0.07");
+            assertThat(entries[1]).isEqualByComparingTo("0.03");
             assertThat(values.excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
+        }
+
+        @Test
+        void encodeCascade_aTieGoesToTheSmallerValue() {
+            // Given — 9 and 5 once each
+            java.math.BigDecimal[] data = decimals(9, 5);
+
+            // When
+            CascadeStep result = new DictEncodingEncoder().encodeCascade(DType.Decimal.of(10, 2, false), data,
+                    EncodeTestHelper.cascadingCtx());
+
+            // Then
+            java.math.BigDecimal[] entries = (java.math.BigDecimal[]) result.openChildren().get(1).childData();
+            assertThat(entries[0]).isEqualByComparingTo("0.05");
+            assertThat(entries[1]).isEqualByComparingTo("0.09");
         }
 
         private static java.math.BigDecimal[] decimals(long... unscaled) {
