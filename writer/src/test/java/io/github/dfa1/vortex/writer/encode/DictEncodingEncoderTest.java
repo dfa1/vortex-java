@@ -274,14 +274,31 @@ class DictEncodingEncoderTest {
         // so a float pool goes through ALP instead of being written raw. The codes bar a dictionary
         // of codes and a sequence over them (codes are dictionary positions, so an arithmetic
         // description adds a level without compressing anything — issue #410) and FoR anywhere
-        // below them (Rust's `FoRScheme` pull rule); the values only bar a second dictionary
+        // below them (Rust's `FoRScheme` pull rule); the values only bar a second integer
+        // dictionary, Rust's self-exclusion of `IntDictScheme`
         assertThat(result.ownedBytes()).isZero();
         assertThat(result.openChildren()).hasSize(2);
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
                 EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
         assertThat(result.openChildren().get(1).excluded())
-            .containsExactly(EncodingId.VORTEX_DICT);
+            .containsExactly(EncodingId.parse("vortex.int.dict"));
         assertThat((int[]) result.openChildren().get(1).childData()).containsExactly(10, 20, 30);
+    }
+
+    /// Rust 0.96's `FloatDictScheme` bars `IntDictScheme` on its values as well as its codes: the
+    /// values reach integers through ALP already deduplicated, so a second dictionary there would
+    /// let Java pick a tree Rust cannot.
+    @Test
+    void encodeCascade_float_valuesBarIntegerDictionaryToo() {
+        // Given
+        double[] data = {1.5, 2.5, 1.5, 2.5, 1.5, 2.5};
+
+        // When
+        CascadeStep result = ENCODER.encodeCascade(DTypes.F64, data, EncodeTestHelper.testCtx());
+
+        // Then
+        assertThat(result.openChildren().get(1).excluded())
+            .containsExactlyInAnyOrder(EncodingId.parse("vortex.float.dict"), EncodingId.parse("vortex.int.dict"));
     }
 
     @Test
@@ -292,12 +309,29 @@ class DictEncodingEncoderTest {
         // When
         CascadeStep result = ENCODER.encodeCascade(DTypes.UTF8, data, EncodeTestHelper.testCtx());
 
-        // Then — codes bar sequence as above, while the values pool only bars a second dict: the
-        // per-slot exclusion exists precisely because two children of one encoding differ here
+        // Then — codes bar sequence as above, while the values pool only bars a second string
+        // dict: the per-slot exclusion exists precisely because two children of one encoding differ
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
                 EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
         assertThat(result.openChildren().get(1).excluded())
-            .containsExactly(EncodingId.VORTEX_DICT);
+            .containsExactly(EncodingId.parse("vortex.string.dict"));
+    }
+
+    /// Rust bars a scheme anywhere in its own chain, not every dictionary: below a string
+    /// dictionary's values an FSST pool may still dictionary-encode its integer lengths, as Rust
+    /// 0.96's probe does on `NullableTextInteropIntegrationTest`'s "unique, 85% null".
+    @Test
+    void dictExcluded_stringDictionaryBarsOnlyStringValues() {
+        // Given
+        java.util.Set<EncodingId> belowStringDict = java.util.Set.of(EncodingId.parse("vortex.string.dict"));
+
+        // When
+        boolean result = DictEncodingEncoder.dictExcluded(DTypes.UTF8, belowStringDict);
+
+        // Then
+        assertThat(result).isTrue();
+        assertThat(DictEncodingEncoder.dictExcluded(DTypes.U8, belowStringDict)).isFalse();
+        assertThat(DictEncodingEncoder.dictExcluded(DTypes.U8, java.util.Set.of(EncodingId.VORTEX_DICT))).isTrue();
     }
 
     /// Rust 0.95's `DecimalDictScheme` estimates with the integer dict cost model at the stored
