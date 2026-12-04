@@ -115,7 +115,7 @@ final class PostscriptParser {
                 throw new VortexException("Vortex file doesn't embed a DType");
             }
             DType dtype = convertDType(io.github.dfa1.vortex.core.fbs.FbsDType.getRootAsFbsDType(dtypeBuf));
-            checkStructLayouts(layout, dtype);
+            checkLayoutDTypes(layout, dtype);
             checkRowCounts(layout);
 
             return new ParsedFile(footer, dtype, layout);
@@ -126,23 +126,37 @@ final class PostscriptParser {
         }
     }
 
-    /// Rejects at open a struct layout whose children do not match its struct dtype, as Rust does
-    /// while deserializing the layout tree (`Layout::<Struct>::validate_children`): one child per
-    /// field, plus a leading validity child when the struct is nullable. Left to the scan, a
-    /// mismatch indexed the field list by layout child and escaped as a raw JDK exception.
-    /// Recurses only through directly nested struct layouts, whose dtype is the field's own.
-    private static void checkStructLayouts(Layout layout, DType dtype) {
-        if (!layout.isStruct() || !(dtype instanceof DType.Struct struct)) {
-            return;
-        }
-        int validity = struct.nullable() ? 1 : 0;
-        int expected = struct.fieldTypes().size() + validity;
-        if (layout.children().size() != expected) {
-            throw new VortexException("vortex.struct layout has " + layout.children().size()
-                    + " children but its struct dtype needs " + expected);
-        }
-        for (int i = 0; i < struct.fieldTypes().size(); i++) {
-            checkStructLayouts(layout.children().get(validity + i), struct.fieldTypes().get(i));
+    /// Rejects at open a layout its dtype does not fit, as Rust does while deserializing the layout
+    /// tree with each node's dtype. A struct layout needs one child per field, plus a leading
+    /// validity child when the struct is nullable (`Layout::<Struct>::validate_children`): left to
+    /// the scan, a mismatch indexed the field list by layout child and escaped as a raw JDK
+    /// exception. A dict layout needs two children and metadata Rust 0.96 accepts
+    /// ([Layout#dictCodesDType(DType)]). The dtype follows a struct's fields,
+    /// a chunked layout's chunks, a zoned layout's data and a dict layout's values.
+    private static void checkLayoutDTypes(Layout layout, DType dtype) {
+        if (layout.isChunked()) {
+            for (Layout chunk : layout.children()) {
+                checkLayoutDTypes(chunk, dtype);
+            }
+        } else if (layout.isZoned() && !layout.children().isEmpty()) {
+            checkLayoutDTypes(layout.children().getFirst(), dtype);
+        } else if (layout.isDict()) {
+            if (layout.children().size() != 2) {
+                throw new VortexException("vortex.dict layout has " + layout.children().size()
+                        + " children but needs 2");
+            }
+            layout.dictCodesDType(dtype);
+            checkLayoutDTypes(layout.children().getFirst(), dtype);
+        } else if (layout.isStruct() && dtype instanceof DType.Struct struct) {
+            int validity = struct.nullable() ? 1 : 0;
+            int expected = struct.fieldTypes().size() + validity;
+            if (layout.children().size() != expected) {
+                throw new VortexException("vortex.struct layout has " + layout.children().size()
+                        + " children but its struct dtype needs " + expected);
+            }
+            for (int i = 0; i < struct.fieldTypes().size(); i++) {
+                checkLayoutDTypes(layout.children().get(validity + i), struct.fieldTypes().get(i));
+            }
         }
     }
 

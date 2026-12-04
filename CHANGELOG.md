@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 ### Fixed
 - Files written by vortex 0.96 read again: an array with no metadata, such as a string column with 8-bit offsets, no longer fails with "missing metadata". ([#808](https://github.com/dfa1/vortex-java/pull/808))
+- A dictionary column whose codes are not integers, or are nullable under a non-nullable column, is refused when the file opens, as vortex 0.96 refuses it, instead of being read with guessed codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 
 ## [0.21.2] — 2026-12-04
 

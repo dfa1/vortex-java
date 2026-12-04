@@ -23,9 +23,11 @@ import io.github.dfa1.vortex.core.fbs.FbsUnion;
 import io.github.dfa1.vortex.core.fbs.FbsUtf8;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.MemorySegment;
+import java.util.HexFormat;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -170,6 +172,62 @@ class PostscriptParserDTypeGuardsTest {
         assertThatThrownBy(() -> PostscriptParser.parseBlobs(footer, layout, dtype))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("vortex.struct layout has " + children + " children but its struct dtype needs 1");
+    }
+
+    /// Rust 0.96 refuses these dict layouts while deserializing the tree, so Java refuses them at
+    /// open: float codes, nullable codes under a non-nullable dtype, a ptype tag past F64 (which
+    /// Java read as U8 before), and a third child.
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+            "float codes, '08 09', false, 2, DictLayout codes must be integers",
+            "nullable codes, '08 01 10 01', false, 2, cannot have nullable codes when dtype is non-nullable",
+            "unknown ptype, '08 0b', false, 2, codes_ptype must be a known PType, got 11",
+            "three children, '08 01', false, 3, vortex.dict layout has 3 children but needs 2",
+            "truncated tag, '80', false, 2, malformed DictLayoutMetadata",
+            "unknown wire type, '0f', false, 2, malformed DictLayoutMetadata",
+            "truncated nullable flag, '10 80', false, 2, malformed DictLayoutMetadata"})
+    void parseBlobs_malformedDictLayout_throwsVortexException(String name, String metadataHex, boolean nullable,
+                                                              int children, String message) {
+        // Given
+        MemorySegment dtype = primitiveDType(nullable);
+        MemorySegment layout = dictLayout(HexFormat.ofDelimiter(" ").parseHex(metadataHex), children);
+
+        // When / Then
+        assertThatThrownBy(() -> PostscriptParser.parseBlobs(flatAndDictFooter(), layout, dtype))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining(message);
+    }
+
+    /// Rust deserializes the whole tree with each node's dtype, so a dict layout under a chunked
+    /// layout, as a column of several dictionaries writes it, is checked like one at the root.
+    @Test
+    void parseBlobs_malformedDictLayoutUnderChunked_throwsVortexException() {
+        // Given
+        MemorySegment dtype = primitiveDType(false);
+        MemorySegment layout = chunkedOverDictLayout(new byte[]{0x08, 0x09});
+
+        // When / Then
+        assertThatThrownBy(() -> PostscriptParser.parseBlobs(flatAndDictFooter(), layout, dtype))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("DictLayout codes must be integers");
+    }
+
+    /// Nullable codes are fine under a nullable dtype, and absent `is_nullable_codes` takes the
+    /// dtype's nullability.
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+            "nullable codes, '08 01 10 01', true",
+            "defaults, '', false"})
+    void parseBlobs_wellFormedDictLayout_isAccepted(String name, String metadataHex, boolean nullable) {
+        // Given
+        MemorySegment dtype = primitiveDType(nullable);
+        MemorySegment layout = dictLayout(HexFormat.ofDelimiter(" ").parseHex(metadataHex), 2);
+
+        // When
+        PostscriptParser.ParsedFile result = PostscriptParser.parseBlobs(flatAndDictFooter(), layout, dtype);
+
+        // Then
+        assertThat(result.layout().children()).hasSize(2);
     }
 
     @Test
@@ -573,6 +631,62 @@ class PostscriptParserDTypeGuardsTest {
         int childV = FbsLayout.createChildrenVector(fbb, flats);
         int off = FbsLayout.createFbsLayout(fbb, 1, 1L, 0, childV, 0);
         FbsLayout.finishFbsLayoutBuffer(fbb, off);
+        return fbb.dataSegment();
+    }
+
+    /// A footer declaring layout ids 0 = `vortex.flat`, 1 = `vortex.dict`, 2 = `vortex.chunked`.
+    private static MemorySegment flatAndDictFooter() {
+        var fbb = new FbsBuilder(256);
+        int asv = FbsFooter.createArraySpecsVector(fbb, new int[]{
+                FbsArraySpec.createFbsArraySpec(fbb, fbb.createString("vortex.primitive"))});
+        int lsv = FbsFooter.createLayoutSpecsVector(fbb, new int[]{
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.flat")),
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.dict")),
+                FbsLayoutSpec.createFbsLayoutSpec(fbb, fbb.createString("vortex.chunked"))});
+        FbsFooter.startSegmentSpecsVector(fbb, 0);
+        int ssv = fbb.endVector();
+        int footOff = FbsFooter.createFbsFooter(fbb, asv, lsv, ssv, 0, 0);
+        fbb.finish(footOff);
+        return fbb.dataSegment();
+    }
+
+    /// A one-row dict layout (id 1 in [#flatAndDictFooter()]) with `metadata` over `children` flats.
+    private static MemorySegment dictLayout(byte[] metadata, int children) {
+        var fbb = new FbsBuilder(256);
+        int[] flats = new int[children];
+        for (int i = 0; i < children; i++) {
+            int segV = FbsLayout.createSegmentsVector(fbb, new long[]{0});
+            flats[i] = FbsLayout.createFbsLayout(fbb, 0, 1L, 0, 0, segV);
+        }
+        int childV = FbsLayout.createChildrenVector(fbb, flats);
+        int metaV = metadata.length == 0 ? 0 : FbsLayout.createMetadataVector(fbb, metadata);
+        int off = FbsLayout.createFbsLayout(fbb, 1, 1L, metaV, childV, 0);
+        FbsLayout.finishFbsLayoutBuffer(fbb, off);
+        return fbb.dataSegment();
+    }
+
+    /// A one-row chunked layout (id 2) over one dict layout with `metadata` and two flats.
+    private static MemorySegment chunkedOverDictLayout(byte[] metadata) {
+        var fbb = new FbsBuilder(256);
+        int[] flats = new int[2];
+        for (int i = 0; i < 2; i++) {
+            int segV = FbsLayout.createSegmentsVector(fbb, new long[]{0});
+            flats[i] = FbsLayout.createFbsLayout(fbb, 0, 1L, 0, 0, segV);
+        }
+        int dictChildV = FbsLayout.createChildrenVector(fbb, flats);
+        int metaV = FbsLayout.createMetadataVector(fbb, metadata);
+        int dict = FbsLayout.createFbsLayout(fbb, 1, 1L, metaV, dictChildV, 0);
+        int chunkedChildV = FbsLayout.createChildrenVector(fbb, new int[]{dict});
+        int off = FbsLayout.createFbsLayout(fbb, 2, 1L, 0, chunkedChildV, 0);
+        FbsLayout.finishFbsLayoutBuffer(fbb, off);
+        return fbb.dataSegment();
+    }
+
+    private static MemorySegment primitiveDType(boolean nullable) {
+        var fbb = new FbsBuilder(64);
+        int root = FbsDType.createFbsDType(fbb, FbsType.FbsPrimitive,
+                FbsPrimitive.createFbsPrimitive(fbb, FbsPType.I32, nullable));
+        fbb.finish(root);
         return fbb.dataSegment();
     }
 

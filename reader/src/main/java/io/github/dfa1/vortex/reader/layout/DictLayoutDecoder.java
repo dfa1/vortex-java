@@ -54,10 +54,7 @@ final class DictLayoutDecoder implements LayoutDecoder {
     @Override
     public Array decode(LayoutDecodeContext ctx, Layout dictLayout, DType dtype) {
         SegmentAllocator arena = ctx.arena();
-        MemorySegment rawMeta = dictLayout.metadata();
-        // DictLayoutMetadata proto (Rust format): field 1 = codes_ptype (PType varint).
-        // Read the varint directly to avoid field-number mismatch with the array-level DictMetadata proto.
-        PType codesPType = readDictLayoutCodesPType(rawMeta);
+        PType codesPType = dictLayout.dictCodesDType(dtype).ptype();
 
         // child[0] = values layout; child[1] = codes layout
         if (dictLayout.children().size() < 2) {
@@ -335,22 +332,5 @@ final class DictLayoutDecoder implements LayoutDecoder {
             }
         }
         return new MaterializedBoolArray(DTypes.BOOL, n, bits.asReadOnly());
-    }
-
-    private static PType readDictLayoutCodesPType(MemorySegment rawMeta) {
-        // DictLayoutMetadata (Rust): field 1 = codes_ptype, wire type 0 (varint).
-        // Tag byte = (field_number << 3) | wire_type = (1 << 3) | 0 = 0x08.
-        // Proto3 omits field 1 when it holds the default value (0 = U8), so empty metadata means U8.
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
-            return PType.U8;
-        }
-        byte tag = rawMeta.get(ValueLayout.JAVA_BYTE, 0);
-        if (tag == 0x08 && rawMeta.byteSize() > 1) {
-            int ordinal = rawMeta.get(ValueLayout.JAVA_BYTE, 1) & 0xFF;
-            if (ordinal <= PType.F64.ordinal()) {
-                return PType.fromOrdinal(ordinal);
-            }
-        }
-        return PType.U8;
     }
 }
