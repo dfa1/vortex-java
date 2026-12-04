@@ -61,11 +61,21 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
         }
         PType ptype = ((DType.Primitive) dtype).ptype();
         long[] longs = PrimitiveArrays.toLongs(data, ptype, EncodingId.FASTLANES_BITPACKED);
-        return encodeLongs(ptype, longs, ctx);
+        EncodeResult packed = encodeLongs(ptype, longs, ctx);
+        return packed != null ? packed : new PrimitiveEncodingEncoder().encode(dtype, data, ctx);
+    }
+
+    /// Bits a packed width must save over the native one: Rust's `MIN_BITS_SAVED` (0.96,
+    /// vortex-data/vortex#12179). Saving one bit does not pay for the FastLanes padding.
+    private static final int MIN_BITS_SAVED = 2;
+
+    /// Rust's `should_pack`: whether packing at `bitWidth` saves at least [#MIN_BITS_SAVED] bits.
+    private static boolean shouldPack(PType ptype, int bitWidth) {
+        return ptype.bits() - bitWidth >= MIN_BITS_SAVED;
     }
 
     /// Rust's `BitPackingScheme::compress` run directly, as FoR runs it on its residuals: packed
-    /// at one global width, or kept a `vortex.primitive` when the best width is the native one
+    /// at one global width, or kept a `vortex.primitive` when that width saves too few bits
     /// (`compress_global` returns `None`).
     ///
     /// @param dtype the non-negative integer dtype
@@ -87,7 +97,7 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
             int width = validity == null || validity[i] ? Long.SIZE - Long.numberOfLeadingZeros(longs[i] & typeMask) : 0;
             bitWidthFreq[width]++;
         }
-        if (bestBitWidth(bitWidthFreq, ptype.byteSize() + 4, longs.length) == ptype.bits()) {
+        if (!shouldPack(ptype, bestBitWidth(bitWidthFreq, ptype.byteSize() + 4, longs.length))) {
             return new PrimitiveEncodingEncoder().encode(dtype, data, ctx);
         }
         return new BitpackedEncodingEncoder().encode(dtype, data, ctx);
@@ -131,12 +141,16 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
                 longs[i] = 0;
             }
         }
-        MinMax stats = ZoneMapStats.of(dtype.withNullable(false), data);
         EncodeResult packed = encodeLongs(ptype, longs, ctx);
+        if (packed == null) {
+            return new PrimitiveEncodingEncoder().encode(dtype, data, ctx);
+        }
+        MinMax stats = ZoneMapStats.of(dtype.withNullable(false), data);
         return new EncodeResult(packed.rootNode(), packed.encodedBuffers(), PrimitiveEncodingEncoder.minOf(stats),
                 PrimitiveEncodingEncoder.maxOf(stats)).withValidity(validity, ctx);
     }
 
+    /// @return the bit-packed array, or `null` when packing would not save enough bits
     private static EncodeResult encodeLongs(PType ptype, long[] longs, EncodeContext ctx) {
         int n = longs.length;
         int typeBits = ptype.bits();
@@ -179,19 +193,14 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
         }
 
         int bitWidth = bestBitWidth(bitWidthFreq, ptype.byteSize() + 4, n);
+        if (!shouldPack(ptype, bitWidth)) {
+            return null;
+        }
 
         MemorySegment packed = packFastLanes(longs, n, bitWidth, typeBits, ctx.arena());
 
         ProtoScalarValue statsMin = n > 0 ? statsBytes(ptype, signedMin) : null;
         ProtoScalarValue statsMax = n > 0 ? statsBytes(ptype, signedMax) : null;
-
-        if (bitWidth >= typeBits) {
-            // Packed width covers full type range — no overflow possible, no patches needed.
-            byte[] metaBytes = new ProtoBitPackedMetadata(bitWidth, 0, null).encode();
-            EncodeNode root = new EncodeNode(EncodingId.FASTLANES_BITPACKED, MemorySegment.ofArray(metaBytes),
-                    new EncodeNode[0], new int[]{0});
-            return new EncodeResult(root, List.of(EncodedBuffer.of(packed, ptype)), statsMin, statsMax);
-        }
 
         // The histogram already counts the values wider than bitWidth: the patches.
         int numPatches = 0;

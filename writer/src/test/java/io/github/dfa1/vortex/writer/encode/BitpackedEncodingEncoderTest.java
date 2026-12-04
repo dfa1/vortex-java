@@ -2,6 +2,7 @@ package io.github.dfa1.vortex.writer.encode;
 
 
 import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.EncodingId;
 
 import io.github.dfa1.vortex.core.model.PType;
 
@@ -31,9 +32,9 @@ class BitpackedEncodingEncoderTest {
 
     private static final BitpackedEncodingEncoder ENCODER = new BitpackedEncodingEncoder();
     private static final BitpackedEncodingDecoder DECODER = new BitpackedEncodingDecoder();
-    private static final ReadRegistry REGISTRY = TestRegistry.ofDecoders(DECODER);
-    // Patches decode through their primitive children.
-    private static final ReadRegistry PATCHED_REGISTRY = TestRegistry.ofDecoders(DECODER, new PrimitiveEncodingDecoder());
+    // Patches decode through their primitive children, and a width saving under two bits stays a
+    // vortex.primitive (Rust 0.96's MIN_BITS_SAVED), so decode dispatches on the node's id.
+    private static final ReadRegistry REGISTRY = TestRegistry.ofDecoders(DECODER, new PrimitiveEncodingDecoder());
 
     static Stream<Arguments> u32Arrays() {
         return Stream.of(
@@ -60,7 +61,7 @@ class BitpackedEncodingEncoderTest {
     void encodeDecode_u32_isLossless(String name, int[] data) {
         EncodeResult encoded = ENCODER.encode(DTypes.U32, data, EncodeTestHelper.testCtx());
         DecodeContext ctx = DecodeTestHelper.toDecodeContext(encoded, data.length, DTypes.U32, REGISTRY);
-        Array result = DECODER.decode(ctx);
+        Array result = REGISTRY.decode(ctx);
 
         assertThat(result.length()).isEqualTo(data.length);
         for (int i = 0; i < data.length; i++) {
@@ -73,7 +74,7 @@ class BitpackedEncodingEncoderTest {
     void encodeDecode_u64_isLossless(String name, long[] data) {
         EncodeResult encoded = ENCODER.encode(DTypes.U64, data, EncodeTestHelper.testCtx());
         DecodeContext ctx = DecodeTestHelper.toDecodeContext(encoded, data.length, DTypes.U64, REGISTRY);
-        Array result = DECODER.decode(ctx);
+        Array result = REGISTRY.decode(ctx);
 
         assertThat(result.length()).isEqualTo(data.length);
         for (int i = 0; i < data.length; i++) {
@@ -102,7 +103,7 @@ class BitpackedEncodingEncoderTest {
     void encodeDecode_u32_everyBitWidth(int width, int[] data) {
         EncodeResult encoded = ENCODER.encode(DTypes.U32, data, EncodeTestHelper.testCtx());
         DecodeContext ctx = DecodeTestHelper.toDecodeContext(encoded, data.length, DTypes.U32, REGISTRY);
-        Array result = DECODER.decode(ctx);
+        Array result = REGISTRY.decode(ctx);
 
         var seg = result.materialize(Arena.ofAuto());
         for (int i = 0; i < data.length; i++) {
@@ -115,12 +116,38 @@ class BitpackedEncodingEncoderTest {
     void encodeDecode_u64_everyBitWidth(int width, long[] data) {
         EncodeResult encoded = ENCODER.encode(DTypes.U64, data, EncodeTestHelper.testCtx());
         DecodeContext ctx = DecodeTestHelper.toDecodeContext(encoded, data.length, DTypes.U64, REGISTRY);
-        Array result = DECODER.decode(ctx);
+        Array result = REGISTRY.decode(ctx);
 
         var seg = result.materialize(Arena.ofAuto());
         for (int i = 0; i < data.length; i++) {
             assertThat(seg.get(VortexFormat.LE_LONG, (long) i * 8)).as("width %d index %d", width, i).isEqualTo(data[i]);
         }
+    }
+
+    /// Rust 0.96 packs only when the width saves at least two bits (`MIN_BITS_SAVED`,
+    /// vortex-data/vortex#12179): one saved bit does not pay for the FastLanes padding, and
+    /// 0.95 still packed 7-bit bytes.
+    @ParameterizedTest(name = "max={0}")
+    @MethodSource("bitsSavedCases")
+    void encode_packsOnlyWhenSavingTwoBits(int max, EncodingId expected) {
+        // Given 2048 bytes up to `max`
+        byte[] data = new byte[2048];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) (i % (max + 1));
+        }
+
+        // When
+        EncodeResult result = ENCODER.encode(DTypes.U8, data, EncodeTestHelper.testCtx());
+
+        // Then
+        assertThat(result.rootNode().encodingId()).isEqualTo(expected);
+    }
+
+    static Stream<Arguments> bitsSavedCases() {
+        return Stream.of(
+                Arguments.of(63, EncodingId.FASTLANES_BITPACKED),
+                Arguments.of(127, EncodingId.VORTEX_PRIMITIVE),
+                Arguments.of(255, EncodingId.VORTEX_PRIMITIVE));
     }
 
     /// Every word width (the per-width store paths), across block boundaries — a full block, one
@@ -136,7 +163,7 @@ class BitpackedEncodingEncoderTest {
 
         // When
         EncodeResult encoded = ENCODER.encode(dtype, data, EncodeTestHelper.testCtx());
-        Array result = DECODER.decode(DecodeTestHelper.toDecodeContext(encoded, n, dtype, PATCHED_REGISTRY));
+        Array result = REGISTRY.decode(DecodeTestHelper.toDecodeContext(encoded, n, dtype, REGISTRY));
 
         // Then
         var seg = result.materialize(Arena.ofAuto());
