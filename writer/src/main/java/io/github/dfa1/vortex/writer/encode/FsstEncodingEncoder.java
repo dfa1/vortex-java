@@ -58,10 +58,10 @@ public final class FsstEncodingEncoder implements EncodingEncoder {
         return dtype instanceof DType.Utf8 || dtype instanceof DType.Binary;
     }
 
-    /// A nullable text array keeps its validity as a third child, a plain `vortex.bool`, as Rust's
-    /// `fsst_compress` rebuilds it on the codes from the rows' mask (`Validity::from_mask`): the
-    /// bitmap compression Rust's FSST scheme runs first does not survive, and an all-valid array
-    /// has no validity. The symbol table is trained on the valid rows only
+    /// A nullable text array keeps its validity as a third child, compressed as any array's
+    /// validity is: Rust 0.96's FSST scheme registers its codes' validity with the compressor
+    /// (`Encoded::with_validity`), where 0.95's `fsst_compress` rebuilt it as a plain bitmap. The
+    /// symbol table is trained on the valid rows only
     /// (`fsst_train_compressor`), and a null row is compressed as an empty one.
     @Override
     public boolean acceptsNullable(DType dtype) {
@@ -74,7 +74,7 @@ public final class FsstEncodingEncoder implements EncodingEncoder {
         if (data instanceof NullableData nullable) {
             VarBinBytes.Rows rows = VarBinBytes.toContiguous(nullable.values());
             return toEncodeResult(compress(nullable.values(), nullable.validity(), rows, arena), arena,
-                    ZoneMapStats.of(dtype.withNullable(false), nullable)).withMaskValidity(nullable.validity(), ctx);
+                    ZoneMapStats.of(dtype.withNullable(false), nullable)).withValidity(nullable.validity(), ctx);
         }
         VarBinBytes.Rows rows = VarBinBytes.toContiguous(data);
         return toEncodeResult(compress(data, null, rows, arena), arena, VarBinEncodingEncoder.textMinMax(dtype, data, rows));
@@ -142,7 +142,7 @@ public final class FsstEncodingEncoder implements EncodingEncoder {
             VarBinBytes.Rows rows = VarBinBytes.toContiguous(nullable.values());
             Fsst c = compress(nullable.values(), nullable.validity(), rows, ctx.arena());
             return cascadeStep(c, ZoneMapStats.of(dtype.withNullable(false), nullable))
-                    .withMaskValidity(nullable.validity(), ctx);
+                    .withValidity(nullable.validity(), ctx);
         }
         VarBinBytes.Rows rows = VarBinBytes.toContiguous(data);
         return cascadeStep(compress(data, null, rows, ctx.arena()), VarBinEncodingEncoder.textMinMax(dtype, data, rows));
