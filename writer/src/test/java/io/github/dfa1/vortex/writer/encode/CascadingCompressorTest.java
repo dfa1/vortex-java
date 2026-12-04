@@ -885,6 +885,38 @@ class CascadingCompressorTest {
             assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_DATETIMEPARTS);
         }
 
+        /// Rust's `choose_and_compress` keeps a winner picked on the sample only when its full
+        /// output comes out below the canonical size (`accepted`). Here the sampled rows are a day
+        /// apart at one time of day, so the parts win the sample, while every other row is a random
+        /// 63-bit value whose parts take 64 bits or more: the full output must fall back to storage.
+        @Test
+        void schemeWinsSampleButNotFullColumn_fallsBackToStorage() {
+            // Given
+            int n = 65_536;
+            EncodeContext ctx = extCtx();
+            long[] positions = new long[n];
+            for (int i = 0; i < n; i++) {
+                positions[i] = i;
+            }
+            long[] sampled = (long[]) CascadingCompressor.stratifiedSample(
+                    positions, CascadingCompressor.sampleSize(n, ctx), ctx.sampleSeed());
+            java.util.Random random = new java.util.Random(42);
+            long[] micros = new long[n];
+            for (int i = 0; i < n; i++) {
+                micros[i] = random.nextLong() >>> 1;
+            }
+            for (int k = 0; k < sampled.length; k++) {
+                micros[(int) sampled[k]] = 1_704_067_200_000_000L + k * 86_400_000_000L;
+            }
+            CascadingCompressor sut = new CascadingCompressor(CODECS);
+
+            // When
+            EncodeResult result = sut.encode(TS, micros, ctx);
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_EXT);
+        }
+
         @Test
         void zoneBounds_keepPlainStorage() {
             // Given
