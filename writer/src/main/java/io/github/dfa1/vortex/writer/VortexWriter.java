@@ -377,7 +377,15 @@ public final class VortexWriter implements Closeable {
         StructData fields;
         if (data instanceof NullableData nullable) {
             fields = (StructData) nullable.values();
-            structValidities.computeIfAbsent(key, _ -> new StructValidity(column)).batches().add(nullable.validity());
+            boolean[] visible = nullable.validity();
+            structValidities.computeIfAbsent(key, _ -> new StructValidity(column)).batches().add(visible);
+            if (nullable.nullCount() > 0) {
+                List<Object> normalized = new ArrayList<>(fields.fieldArrays().size());
+                for (int i = 0; i < struct.fieldNames().size(); i++) {
+                    normalized.add(StructColumns.normalize(struct.fieldTypes().get(i), fields.fieldArrays().get(i), visible));
+                }
+                fields = new StructData(normalized);
+            }
         } else {
             fields = (StructData) data;
             if (struct.nullable()) {
