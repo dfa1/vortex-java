@@ -213,15 +213,40 @@ class SchemeVerdictTest {
         private final FrameOfReferenceEncodingEncoder sut = new FrameOfReferenceEncodingEncoder();
 
         @Test
-        void estimatesTypeWidthOverOffsetWidth() {
-            // Given: 1000..1003 spans 3 (2 bits), while max 1003 needs 10 bits to bit-pack
+        void measuresTheBiasedValuesBitPacked() {
+            // Given: 1000..1003 spans 3 (2 bits), while max 1003 needs 10 bits to bit-pack; four
+            // FastLanes chunks, which Rust 0.96's trial takes whole
+            ArrayAndStats data = longs(cycle(4096, 1000, 1001, 1002, 1003));
+
+            // When
+            Estimate result = resolve(sut.expectedRatio(DTypes.I64, data, REAL), data);
+
+            // Then: 4096 * 8 raw bytes over 4 blocks of 1024 2-bit values
+            assertThat(result).isEqualTo(Estimate.ratio(32.0));
+        }
+
+        @Test
+        void skipsWhenThePaddedBlockOutweighsTheValues() {
+            // Given: the same range in four rows, which FastLanes pads to one 1024-value block
             ArrayAndStats data = longs(1000, 1001, 1002, 1003);
 
             // When
-            Estimate result = sut.expectedRatio(DTypes.I64, data, REAL);
+            Estimate result = resolve(sut.expectedRatio(DTypes.I64, data, REAL), data);
 
-            // Then: Rust's full_width / for_bitwidth = 64 / 2
-            assertThat(result).isEqualTo(Estimate.ratio(32.0));
+            // Then: 32 raw bytes against 256 packed
+            assertThat(result).isEqualTo(Estimate.SKIP);
+        }
+
+        @Test
+        void skipsASignedRangeReachingTheSignBit() {
+            // Given: -100..100 spans 200, 8 bits, so an I8 residual wraps negative
+            ArrayAndStats data = new ArrayAndStats(DTypes.I8, new byte[]{-100, 0, 100}, ALL_STATS);
+
+            // When
+            Estimate result = sut.expectedRatio(DTypes.I8, data, REAL);
+
+            // Then
+            assertThat(result).isEqualTo(Estimate.SKIP);
         }
 
         @Test
@@ -253,13 +278,28 @@ class SchemeVerdictTest {
         @Test
         void estimatesNegativesWhateverTheMaximum() {
             // Given: with a negative, bit-packing is no alternative, so no width comparison
-            ArrayAndStats data = longs(-2, 1);
+            ArrayAndStats data = longs(cycle(2048, -2, 1));
 
             // When
-            Estimate result = sut.expectedRatio(DTypes.I64, data, REAL);
+            Estimate result = resolve(sut.expectedRatio(DTypes.I64, data, REAL), data);
 
             // Then: span 3 -> 2 bits
             assertThat(result).isEqualTo(Estimate.ratio(32.0));
+        }
+
+        private static long[] cycle(int n, long... values) {
+            long[] out = new long[n];
+            for (int i = 0; i < n; i++) {
+                out[i] = values[i % values.length];
+            }
+            return out;
+        }
+
+        private static Estimate resolve(Estimate estimate, ArrayAndStats data) {
+            if (!(estimate instanceof TrialEstimate(TrialEstimate.Trial trial))) {
+                return estimate;
+            }
+            return trial.run(null, DTypes.I64, data, REAL, null, null);
         }
     }
 

@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.compute.FastLanes;
 import io.github.dfa1.vortex.core.compute.PrimitiveArrays;
 import io.github.dfa1.vortex.core.io.PTypeIO;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
@@ -24,14 +25,12 @@ public final class FrameOfReferenceEncodingEncoder implements EncodingEncoder {
         return EncodingId.FASTLANES_FOR;
     }
 
-    /// Rust's `FoRScheme` estimate (`vortex-btrblocks` `schemes/integer/for_.rs`), from min/max
-    /// alone: skip when there is nothing to subtract (min 0), nothing left (constant), or when
-    /// plain bit-packing would be as narrow; else the type width over the offset width.
+    /// Rust 0.96's v1 `FoRScheme` estimate (`vortex-btrblocks` `schemes/integer/for_.rs`): skip
+    /// when there is nothing to subtract (min 0), nothing left (constant), when plain bit-packing
+    /// would be as narrow, or when a signed range reaches the sign bit; else measure FoR on
+    /// [#SAMPLE_CHUNKS] aligned FastLanes chunks, a callback resolved after the sampled schemes.
     @Override
     public Estimate expectedRatio(DType dtype, ArrayAndStats data, EncodeContext ctx) {
-        if (ctx.finishedCascading()) {
-            return Estimate.SKIP;
-        }
         PType ptype = ((DType.Primitive) dtype).ptype();
         ArrayStats stats = data.stats();
         long span = stats.maxMinusMin();
@@ -44,7 +43,83 @@ public final class FrameOfReferenceEncodingEncoder implements EncodingEncoder {
         if (!stats.minIsNegative(ptype) && maxLog >= 0 && forBitWidth >= maxLog + 1) {
             return Estimate.SKIP;
         }
-        return Estimate.ratio((double) ptype.bits() / forBitWidth);
+        // Signed residuals wrap negative, which bit-packing rejects, when the range reaches the
+        // sign bit
+        if (ptype.isSigned() && forBitWidth >= ptype.bits()) {
+            return Estimate.SKIP;
+        }
+        long globalMin = stats.min();
+        return new TrialEstimate((compressor, dt, input, trialCtx, bestRatio, sampled) ->
+                sampledRatio(ptype, input.data(), globalMin, forBitWidth, trialCtx));
+    }
+
+    /// FastLanes chunks FoR's estimate samples: Rust's `SAMPLE_CHUNKS`.
+    private static final int SAMPLE_CHUNKS = 4;
+
+    /// Rust's v1 FoR callback: the sampled rows (all of them inside a parent's sample, or when the
+    /// array has no more than [#SAMPLE_CHUNKS] full chunks) biased by the whole array's minimum,
+    /// so a sample that misses a rare low outlier does not overestimate, then bit-packed as
+    /// `compress_global` packs them. The ratio is the sample's bytes over the packed array's:
+    /// its blocks, its patches as `gather_patches` builds them (indices of the narrowest type
+    /// for the sample's length, the values, one `u64` offset per chunk) and the validity bitmap.
+    /// Computed from the bit-width histogram, without building either array.
+    private static Estimate sampledRatio(PType ptype, Object data, long globalMin, int forBitWidth,
+                                         EncodeContext ctx) {
+        boolean[] validity = null;
+        Object values = data;
+        if (data instanceof NullableData(Object values1, boolean[] validity1)) {
+            values = values1;
+            validity = validity1;
+        }
+        long[] longs = PrimitiveArrays.toLongs(values, ptype, EncodingId.FASTLANES_FOR);
+        List<int[]> slices = null;
+        if (!ctx.sample()) {
+            slices = CascadingCompressor.alignedChunkSlices(longs.length, SAMPLE_CHUNKS, ctx.sampleSeed());
+        }
+        if (slices == null) {
+            slices = List.of(new int[]{0, longs.length});
+        }
+        long typeMask = FastLanes.lowMask(ptype.bits());
+        int[] bitWidthFreq = new int[ptype.bits() + 1];
+        int n = 0;
+        int valid = 0;
+        for (int[] slice : slices) {
+            for (int i = slice[0]; i < slice[1]; i++) {
+                boolean isValid = validity == null || validity[i];
+                long residual = (longs[i] - globalMin) & typeMask;
+                bitWidthFreq[isValid ? Long.SIZE - Long.numberOfLeadingZeros(residual) : 0]++;
+                n++;
+                valid += isValid ? 1 : 0;
+            }
+        }
+        if (valid == 0) {
+            return Estimate.SKIP;
+        }
+        int bitWidth = BitpackedEncodingEncoder.bestBitWidth(bitWidthFreq, ptype.byteSize() + 4, n);
+        if (!BitpackedEncodingEncoder.shouldPack(ptype, bitWidth)) {
+            return Estimate.SKIP;
+        }
+        long bitmap = validity == null ? 0 : (n + 7) / 8;
+        long before = (long) n * ptype.byteSize() + bitmap;
+        long chunks = (n + 1023) / 1024;
+        long after = chunks * 128 * bitWidth + bitmap;
+        int patches = 0;
+        for (int width = bitWidth + 1; width < bitWidthFreq.length; width++) {
+            patches += bitWidthFreq[width];
+        }
+        if (patches > 0) {
+            int indexBytes = 4;
+            if (n < 0xFF) {
+                indexBytes = 1;
+            } else if (n < 0xFFFF) {
+                indexBytes = 2;
+            }
+            after += (long) patches * (indexBytes + ptype.byteSize()) + chunks * Long.BYTES;
+        }
+        // Every sampled valid value equals the minimum of a column that is not constant: the
+        // global range decides instead
+        double ratio = after == 0 ? (double) ptype.bits() / forBitWidth : (double) before / after;
+        return ratio <= 1.0 ? Estimate.SKIP : Estimate.ratio(ratio);
     }
 
     @Override

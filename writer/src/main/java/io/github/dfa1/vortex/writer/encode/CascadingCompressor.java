@@ -188,9 +188,25 @@ public final class CascadingCompressor {
     /// @return `{start, end}` pairs, half-open, in order
     static List<int[]> compressionSlices(int n, int sampleSize, long seed) {
         int chunkCount = sampleSize / SAMPLE_CHUNK_LEN;
-        int fullChunks = n / SAMPLE_CHUNK_LEN;
-        if (chunkCount < MIN_SAMPLE_CHUNKS || fullChunks <= chunkCount) {
+        List<int[]> aligned = chunkCount < MIN_SAMPLE_CHUNKS ? null : alignedChunkSlices(n, chunkCount, seed);
+        if (aligned == null) {
             return slices(n, sampleSize, Math.max(1, sampleSize / SAMPLE_STRIDE), seed);
+        }
+        return aligned;
+    }
+
+    /// Rust's `sample_aligned_chunks` with FastLanes chunks: `chunkCount` whole 1024-row chunks,
+    /// one drawn from each equal partition of the array's full chunks.
+    ///
+    /// @param n          the array's length
+    /// @param chunkCount the chunks to take
+    /// @param seed       the sampling seed
+    /// @return `{start, end}` pairs, half-open, in order, or `null` when the array has no more
+    ///         full chunks than that (Rust's `None`, the caller then uses the whole array)
+    static List<int[]> alignedChunkSlices(int n, int chunkCount, long seed) {
+        int fullChunks = n / SAMPLE_CHUNK_LEN;
+        if (fullChunks <= chunkCount) {
+            return null;
         }
         SampleRng rng = new SampleRng(seed);
         int remainder = fullChunks % chunkCount;
