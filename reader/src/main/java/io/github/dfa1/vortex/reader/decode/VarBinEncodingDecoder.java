@@ -28,9 +28,6 @@ public final class VarBinEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null) {
-            throw new VortexException(EncodingId.VORTEX_VARBIN, "missing metadata");
-        }
         ProtoVarBinMetadata meta;
         try {
             meta = ProtoVarBinMetadata.decode(rawMeta, 0, rawMeta.byteSize());

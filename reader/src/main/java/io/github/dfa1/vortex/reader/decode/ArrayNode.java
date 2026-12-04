@@ -16,7 +16,8 @@ import java.lang.foreign.MemorySegment;
 /// [io.github.dfa1.vortex.reader.ReadRegistry#isAllowUnknown()] is set) or fails the decode.
 ///
 /// @param encodingId    the encoding identifier, [EncodingId.WellKnown] or [EncodingId.Custom]
-/// @param metadata      encoding-specific metadata bytes, or `null`
+/// @param metadata      encoding-specific metadata bytes, empty when the node has none (a `null`
+///                      is stored as empty)
 /// @param children      child nodes
 /// @param bufferIndices segment buffer indices for this node
 @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
@@ -25,4 +26,13 @@ public record ArrayNode(
         MemorySegment metadata,
         ArrayNode[] children,
         int[] bufferIndices) {
+
+    /// Stores absent metadata as empty: Rust 0.96 omits an empty metadata vector from the array
+    /// node flatbuffer (0.95 wrote it zero-length) and reads either as `&[]`, so an all-default
+    /// proto, such as a `vortex.varbin` with U8 offsets, arrives with no metadata at all.
+    public ArrayNode {
+        if (metadata == null) {
+            metadata = MemorySegment.NULL;
+        }
+    }
 }

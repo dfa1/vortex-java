@@ -72,13 +72,9 @@ public final class ZstdEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         requireBinding(ZSTD_BINDING_PRESENT, EncodingId.VORTEX_ZSTD);
-        MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null) {
-            throw new VortexException(EncodingId.VORTEX_ZSTD, "missing metadata");
-        }
+        MemorySegment metaSeg = ctx.metadata();
         ProtoZstdMetadata meta;
         try {
-            MemorySegment metaSeg = rawMeta;
             meta = ProtoZstdMetadata.decode(metaSeg, 0, metaSeg.byteSize());
         } catch (IOException e) {
             throw new VortexException(EncodingId.VORTEX_ZSTD, "invalid metadata", e);
@@ -136,8 +132,15 @@ public final class ZstdEncodingDecoder implements EncodingDecoder {
         int byteSize = dt.ptype().byteSize();
         MemorySegment out = ctx.arena().allocate(rowCount * byteSize);
         long readPos = 0;
+        long available = validValues.byteSize();
         for (long i = 0; i < rowCount; i++) {
             if (validity.getBoolean(i)) {
+                // The frames' declared sizes come from untrusted metadata (absent metadata means
+                // zero frames), so they may hold fewer values than the validity marks valid
+                if (readPos + byteSize > available) {
+                    throw new VortexException(EncodingId.VORTEX_ZSTD, "frames hold fewer values than the "
+                            + "validity marks valid: " + available + " bytes");
+                }
                 MemorySegment.copy(validValues, readPos, out, i * byteSize, byteSize);
                 readPos += byteSize;
             }

@@ -57,7 +57,7 @@ public final class SparseEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             throw new VortexException(EncodingId.VORTEX_SPARSE, "missing metadata");
         }
         ProtoSparseMetadata sparseMeta;

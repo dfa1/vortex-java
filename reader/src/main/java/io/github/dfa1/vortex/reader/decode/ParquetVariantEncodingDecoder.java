@@ -92,7 +92,7 @@ public final class ParquetVariantEncodingDecoder implements EncodingDecoder {
     }
 
     private static ProtoParquetVariantMetadata parseMetadata(MemorySegment rawMeta) {
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             // proto3: an all-default message encodes to zero bytes (has_value=false, no typed_value),
             // which the presence check above then rejects, as Rust does.
             return new ProtoParquetVariantMetadata(false, null, false);

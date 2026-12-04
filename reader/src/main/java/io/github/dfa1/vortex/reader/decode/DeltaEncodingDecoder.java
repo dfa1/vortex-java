@@ -39,7 +39,7 @@ public final class DeltaEncodingDecoder implements EncodingDecoder {
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
         ProtoDeltaMetadata meta;
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             meta = new ProtoDeltaMetadata(0L, 0);
         } else {
             try {

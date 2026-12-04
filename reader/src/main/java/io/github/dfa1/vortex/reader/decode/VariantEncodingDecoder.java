@@ -49,7 +49,7 @@ public final class VariantEncodingDecoder implements EncodingDecoder {
     }
 
     private static DType parseShreddedDtype(MemorySegment rawMeta, ReadRegistry registry) {
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             return null;
         }
         try {

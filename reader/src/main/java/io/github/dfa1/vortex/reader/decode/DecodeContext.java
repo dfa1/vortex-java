@@ -197,9 +197,10 @@ public record DecodeContext(
         return segmentIndex;
     }
 
-    /// Returns the encoding-specific metadata bytes for this node, or `null` if absent.
+    /// Returns the encoding-specific metadata bytes for this node; absent metadata is empty, as in
+    /// Rust.
     ///
-    /// @return the metadata [MemorySegment], or `null`
+    /// @return the metadata [MemorySegment], never `null`
     public MemorySegment metadata() {
         return node.metadata();
     }

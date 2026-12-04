@@ -41,7 +41,7 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         // as all-defaults rather than rejecting — happens when bit_width=0 (constant
         // residuals nested under FoR / RLE).
         ProtoBitPackedMetadata meta;
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             meta = new ProtoBitPackedMetadata(0, 0, null);
         } else {
             try {

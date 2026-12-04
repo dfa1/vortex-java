@@ -10,7 +10,6 @@ import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoFSSTMetadata;
-import io.github.dfa1.vortex.core.proto.ProtoPType;
 import io.github.dfa1.vortex.fsst.Decompressor;
 
 import java.io.IOException;
@@ -50,16 +49,11 @@ public final class FsstEncodingDecoder implements EncodingDecoder {
             throw new VortexException(EncodingId.VORTEX_FSST, "expected 2 or 3 children, got " + numChildren);
         }
 
-        // Proto3 omits fields at their default (zero) value on the wire, so an all-U8 metadata
-        // message (both ptypes ordinal 0) encodes to zero bytes and the writer skips the
-        // metadata segment entirely — absent metadata is a valid encoding of that default, not
-        // a malformed file.
+        // An all-U8 metadata (both ptypes ordinal 0) encodes to zero bytes and decodes as U8/U8
         MemorySegment rawMeta = ctx.metadata();
         ProtoFSSTMetadata meta;
         try {
-            meta = rawMeta == null
-                    ? new ProtoFSSTMetadata(ProtoPType.U8, ProtoPType.U8)
-                    : ProtoFSSTMetadata.decode(rawMeta, 0, rawMeta.byteSize());
+            meta = ProtoFSSTMetadata.decode(rawMeta, 0, rawMeta.byteSize());
         } catch (IOException e) {
             throw new VortexException(EncodingId.VORTEX_FSST, "invalid metadata", e);
         }

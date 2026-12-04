@@ -122,7 +122,7 @@ public final class ZstdBuffersEncodingDecoder implements EncodingDecoder {
     }
 
     private static ProtoZstdBuffersMetadata parseMetadata(MemorySegment rawMeta) {
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             throw new VortexException(EncodingId.VORTEX_ZSTD_BUFFERS, "missing metadata");
         }
         try {

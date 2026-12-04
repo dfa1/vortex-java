@@ -70,7 +70,7 @@ public final class BoolEncodingDecoder implements EncodingDecoder {
 
         /// Absent/empty metadata is proto3's all-defaults message: offset 0.
         private static int bitOffset(MemorySegment meta) {
-            if (meta == null || meta.byteSize() == 0) {
+            if (meta.byteSize() == 0) {
                 return 0;
             }
             int offset;
