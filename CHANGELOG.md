@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - The optional zstd dependency is now 0.18, which bundles zstd 1.6.0 (CVE-2026-124851). ([#806](https://github.com/dfa1/vortex-java/pull/806))
 
+### Build
+- CI goes green in about 5 minutes instead of 8–11, for contributors' pull requests too: test classes run concurrently, and checkstyle and javadoc run once. ([#792](https://github.com/dfa1/vortex-java/pull/792), [#793](https://github.com/dfa1/vortex-java/pull/793), [#794](https://github.com/dfa1/vortex-java/pull/794), [#805](https://github.com/dfa1/vortex-java/pull/805))
+
 ## [0.21.1] — 2026-11-29
 
 ### Added
