@@ -38,16 +38,19 @@ import org.apache.arrow.vector.ipc.ArrowReader;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Percentage.withPercentage;
 
-/// Cross-decoder correctness: downloads each S3 fixture once, then compares row counts,
+/// Cross-decoder correctness: downloads each S3 fixture of every release snapshot once, then compares row counts,
 /// numeric column sums, and string byte-length sums from the Rust reader and the
 /// Java [VortexReader].
 ///
@@ -61,6 +64,36 @@ class RustJavaReaderComparisonIntegrationTest {
 
     private static final Session SESSION = Session.create();
     private static final BufferAllocator ALLOCATOR = ArrowAllocation.rootAllocator();
+    private static final List<String> FIXTURES = List.of(
+            "alp.vortex",
+            "alprd.vortex",
+            "bitpacked.vortex",
+            "booleans.vortex",
+            "bytebool.vortex",
+            "chunked.vortex",
+            "constant.vortex",
+            "datetime.vortex",
+            "datetimeparts.vortex",
+            "decimal.vortex",
+            "decimal_byte_parts.vortex",
+            "dict.vortex",
+            "fixed_size_list.vortex",
+            "for.vortex",
+            "fsst.vortex",
+            "map.vortex",
+            "null.vortex",
+            // FloatMult for its F64 smooth_f64 and F32 nullable_f32 columns (#787)
+            "pco.vortex",
+            "primitives.vortex",
+            "rle.vortex",
+            "runend.vortex",
+            "sequence.vortex",
+            "sparse.vortex",
+            "struct_nested.vortex",
+            "varbin.vortex",
+            "varbinview.vortex",
+            "zigzag.vortex",
+            "zstd.vortex");
 
     static {
         NativeLoader.loadJni();
@@ -358,42 +391,27 @@ class RustJavaReaderComparisonIntegrationTest {
         return total[0];
     }
 
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {
-            "alp.vortex",
-            "alprd.vortex",
-            "bitpacked.vortex",
-            "booleans.vortex",
-            "bytebool.vortex",
-            "chunked.vortex",
-            "constant.vortex",
-            "datetime.vortex",
-            "datetimeparts.vortex",
-            "decimal.vortex",
-            "decimal_byte_parts.vortex",
-            "dict.vortex",
-            "fixed_size_list.vortex",
-            "for.vortex",
-            "fsst.vortex",
-            "map.vortex",
-            "null.vortex",
-            // FloatMult for its F64 smooth_f64 and F32 nullable_f32 columns (#787)
-            "pco.vortex",
-            "primitives.vortex",
-            "rle.vortex",
-            "runend.vortex",
-            "sequence.vortex",
-            "sparse.vortex",
-            "struct_nested.vortex",
-            "varbin.vortex",
-            "varbinview.vortex",
-            "zigzag.vortex",
-            "zstd.vortex",
-    })
-    void rust_vs_javaReader_statsMatch(String fixture, @TempDir Path tmp) throws Exception {
+    /// Every fixture of every release snapshot: files written by an older Vortex must keep reading,
+    /// and the same bytes must read the same through vortex-jni and through Java.
+    static Stream<Arguments> releaseFixtures() {
+        return RustFixtures.RELEASES.stream()
+                .flatMap(release -> FIXTURES.stream()
+                        .filter(fixture -> published(release, fixture))
+                        .map(fixture -> Arguments.of(release, fixture)));
+    }
+
+    /// Whether `release`'s snapshot holds `fixture`: `map.vortex` joined the bucket in v0.86.1.
+    private static boolean published(String release, String fixture) {
+        List<String> releases = RustFixtures.RELEASES;
+        return !fixture.equals("map.vortex") || releases.indexOf(release) >= releases.indexOf("v0.86.1");
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("releaseFixtures")
+    void rust_vs_javaReader_statsMatch(String release, String fixture, @TempDir Path tmp) throws Exception {
         // Given
         RustFixtures.assumeNetworkAvailable();
-        Path local = RustFixtures.downloadArray(tmp, fixture);
+        Path local = RustFixtures.downloadArray(tmp, release, fixture);
         // When
         Stats resultRust = rustStats(local);
         Stats resultJava = javaStats(local);
