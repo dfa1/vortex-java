@@ -493,15 +493,20 @@ class ZstdEncodingEncoderTest {
             assertThat(result.isValid(2)).isFalse();
         }
 
+        /// Absent metadata reads as empty, which declares zero frames, so a crafted nullable node
+        /// decompresses to no bytes while its validity marks rows valid. The scatter must refuse
+        /// that as a VortexException, not overrun the empty segment.
         @Test
-        void decode_missingMetadata_throwsVortexException() {
-            ArrayNode node = new ArrayNode(EncodingId.VORTEX_ZSTD, null, new ArrayNode[0], new int[0]);
-            DecodeContext ctx = new DecodeContext(node, DTypes.I32, 0, new MemorySegment[0],
-                    ReadRegistry.empty(), Arena.ofAuto());
+        void decode_nullableWithoutFrames_throwsVortexException() {
+            // Given
+            boolean[] validityBits = {true, false, true};
+            DType i32Nullable = new DType.Primitive(PType.I32, true);
+            DecodeContext ctx = makeNullableCtx(new byte[0], i32Nullable, 3, validityBits, new byte[0]);
 
+            // When / Then
             assertThatThrownBy(() -> DECODER.decode(ctx))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("missing metadata");
+                    .hasMessageContaining("fewer values");
         }
 
         @Test

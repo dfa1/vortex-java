@@ -1,8 +1,6 @@
 package io.github.dfa1.vortex.writer.encode;
 
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
-import io.github.dfa1.vortex.reader.decode.ArrayNode;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.decode.DecodeContext;
 
@@ -17,13 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VarBinEncodingEncoderTest {
 
@@ -189,23 +184,6 @@ class VarBinEncodingEncoderTest {
 
             // Then
             assertThat(result.length()).isZero();
-        }
-    }
-
-    @Nested
-    class Decode {
-
-        @Test
-        void decode_missingMetadata_throwsVortexException() {
-            // Given
-            ArrayNode node = new ArrayNode(EncodingId.VORTEX_VARBIN, null, new ArrayNode[0], new int[0]);
-            DecodeContext ctx = new DecodeContext(node, DTypes.UTF8, 3, new MemorySegment[0],
-                    ReadRegistry.empty(), Arena.ofAuto());
-
-            // When / Then
-            assertThatThrownBy(() -> DECODER.decode(ctx))
-                    .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("missing metadata");
         }
     }
 

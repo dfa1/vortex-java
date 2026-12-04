@@ -27,7 +27,7 @@ public final class DecimalBytePartsEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         MemorySegment meta = ctx.metadata();
-        if (meta == null || meta.byteSize() == 0) {
+        if (meta.byteSize() == 0) {
             throw new VortexException(EncodingId.VORTEX_DECIMAL_BYTE_PARTS, "missing metadata");
         }
         ProtoDecimalBytePartsMetadata decoded;

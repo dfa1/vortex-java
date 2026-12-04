@@ -833,9 +833,6 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
 
     private static ProtoPcoMetadata parseMeta(DecodeContext ctx) {
         MemorySegment raw = ctx.metadata();
-        if (raw == null) {
-            throw new VortexException(EncodingId.VORTEX_PCO, "missing ProtoPcoMetadata");
-        }
         try {
             return ProtoPcoMetadata.decode(raw, 0, raw.byteSize());
         } catch (IOException e) {

@@ -33,7 +33,7 @@ public final class FrameOfReferenceEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             throw new VortexException(EncodingId.FASTLANES_FOR, "missing metadata");
         }
         ProtoScalarValue scalar;

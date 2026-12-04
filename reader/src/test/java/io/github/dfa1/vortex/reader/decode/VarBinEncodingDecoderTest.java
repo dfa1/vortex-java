@@ -57,6 +57,24 @@ class VarBinEncodingDecoderTest {
         assertThat(arr.getBytes(2)).containsExactly('c');
     }
 
+    /// Rust 0.96 omits an empty metadata vector, and a varbin with U8 offsets has all-default
+    /// metadata, so vortex-jni 0.96 writes it with none. It reads as the all-default proto, U8
+    /// offsets, instead of failing with "missing metadata".
+    @Test
+    void decode_absentMetadata_readsU8Offsets() {
+        // Given
+        MemorySegment data = MemorySegment.ofArray("abc".getBytes(StandardCharsets.UTF_8));
+        MemorySegment offsets = MemorySegment.ofArray(new byte[]{0, 1, 3});
+
+        // When
+        Array result = SUT.decode(ctx(null, data, offsets, 2));
+
+        // Then
+        VarBinArray arr = (VarBinArray) result;
+        assertThat(arr.getString(0)).isEqualTo("a");
+        assertThat(arr.getString(1)).isEqualTo("bc");
+    }
+
     /// Children are `[offsets, validity?]` (Rust's VarBin deserialize). The decoder used to ignore
     /// the validity child, so every null row of a Rust-written nullable varbin read back as an
     /// empty value (#444 surfaced it through `vortex.zstd_buffers`).

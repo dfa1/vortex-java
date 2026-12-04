@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Files written by vortex 0.96 read again: an array with no metadata, such as a string column with 8-bit offsets, no longer fails with "missing metadata". ([#808](https://github.com/dfa1/vortex-java/pull/808))
+
 ## [0.21.2] — 2026-12-04
 
 ### Security

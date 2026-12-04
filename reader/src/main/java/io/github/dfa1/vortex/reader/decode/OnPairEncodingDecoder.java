@@ -144,12 +144,9 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
         }
 
         /// Proto3 omits zero-valued fields, so an all-default message may be written as no metadata
-        /// at all (same convention as `vortex.fsst`).
+        /// at all, which decodes as empty (U8 ptypes, zero counts).
         private static ProtoOnPairMetadata metadata(DecodeContext ctx) {
             MemorySegment raw = ctx.metadata();
-            if (raw == null) {
-                return new ProtoOnPairMetadata(ProtoPType.U8, 0, 0, ProtoPType.U8, ProtoPType.U8, ProtoPType.U8);
-            }
             try {
                 return ProtoOnPairMetadata.decode(raw, 0, raw.byteSize());
             } catch (IOException e) {

@@ -35,10 +35,9 @@ public final class DecimalEncodingDecoder implements EncodingDecoder {
         if (!(ctx.dtype() instanceof DType.Decimal decimal)) {
             throw new VortexException(EncodingId.VORTEX_DECIMAL, "requires a decimal dtype, got " + ctx.dtype());
         }
-        MemorySegment meta = ctx.metadata();
         // Absent or empty metadata is proto3's all-defaults message: values_type 0, i.e. i8. Rust
         // writes exactly that for a precision <= 2 column, since the default field is omitted.
-        MemorySegment metaSeg = meta == null ? MemorySegment.NULL : meta;
+        MemorySegment metaSeg = ctx.metadata();
         ProtoDecimalMetadata decoded;
         try {
             decoded = ProtoDecimalMetadata.decode(metaSeg, 0, metaSeg.byteSize());

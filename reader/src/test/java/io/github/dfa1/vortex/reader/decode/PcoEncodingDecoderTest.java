@@ -194,11 +194,15 @@ class PcoEncodingDecoderTest {
     class Decode {
 
         @Test
-        void decode_nullMetadata_throwsMissingMeta() {
+        void decode_absentMetadata_throwsHeaderTooShort() {
+            // Given — absent metadata reads as empty (Rust 0.96 omits empty metadata), so the
+            // all-default proto has an empty pco header, which pco rejects
             DecodeContext ctx = ctxWith(null, DTypes.I64, 0, new MemorySegment[0]);
+
+            // When / Then
             assertThatThrownBy(() -> SUT.decode(ctx))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("missing ProtoPcoMetadata");
+                    .hasMessageContaining("pco header too short");
         }
 
         @Test

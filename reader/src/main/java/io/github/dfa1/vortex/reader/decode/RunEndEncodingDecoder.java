@@ -40,10 +40,6 @@ public final class RunEndEncodingDecoder implements EncodingDecoder {
     @Override
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null) {
-            throw new VortexException(EncodingId.VORTEX_RUNEND, "missing metadata");
-        }
-
         ProtoRunEndMetadata meta;
         try {
             meta = ProtoRunEndMetadata.decode(rawMeta, 0, rawMeta.byteSize());

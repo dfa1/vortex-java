@@ -116,7 +116,7 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
 
     private static ProtoALPRDMetadata parseMeta(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             return new ProtoALPRDMetadata(0, 0, java.util.List.of(),
                     io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(PType.U16.ordinal()), null);
         }

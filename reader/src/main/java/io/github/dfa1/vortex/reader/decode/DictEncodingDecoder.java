@@ -69,18 +69,18 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         // e.g. the `value` child of `vortex.parquet.variant` this way.
         if (ctx.dtype() instanceof DType.Utf8 || ctx.dtype() instanceof DType.Binary) {
             if (ctx.node().children().length == 0) {
-                if (meta == null || meta.byteSize() == 0) {
+                if (meta.byteSize() == 0) {
                     throw new VortexException(EncodingId.VORTEX_DICT, "missing metadata for legacy utf8 dict");
                 }
                 return decodeUtf8DictLegacy(ctx, meta);
             }
-            if (meta == null || meta.byteSize() == 0) {
+            if (meta.byteSize() == 0) {
                 throw new VortexException(EncodingId.VORTEX_DICT, "missing metadata for utf8 dict");
             }
             return decodeUtf8DictProto(ctx, meta);
         }
 
-        if (meta == null || meta.byteSize() == 0) {
+        if (meta.byteSize() == 0) {
             throw new VortexException(EncodingId.VORTEX_DICT, "missing metadata");
         }
 

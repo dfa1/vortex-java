@@ -40,7 +40,7 @@ public final class AlpEncodingDecoder implements EncodingDecoder {
     public Array decode(DecodeContext ctx) {
         MemorySegment rawMeta = ctx.metadata();
         ProtoALPMetadata meta;
-        if (rawMeta == null || rawMeta.byteSize() == 0) {
+        if (rawMeta.byteSize() == 0) {
             meta = new ProtoALPMetadata(0, 0, null);
         } else {
             try {
