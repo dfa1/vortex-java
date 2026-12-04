@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.2] — 2026-12-04
+
+### Security
+- The optional zstd dependency is now 0.18, which bundles zstd 1.6.0 (CVE-2026-124851). ([#806](https://github.com/dfa1/vortex-java/pull/806))
+
 ## [0.21.1] — 2026-11-29
 
 ### Added
