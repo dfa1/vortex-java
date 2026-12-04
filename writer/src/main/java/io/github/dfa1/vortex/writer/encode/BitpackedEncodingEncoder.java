@@ -70,7 +70,7 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
     private static final int MIN_BITS_SAVED = 2;
 
     /// Rust's `should_pack`: whether packing at `bitWidth` saves at least [#MIN_BITS_SAVED] bits.
-    private static boolean shouldPack(PType ptype, int bitWidth) {
+    static boolean shouldPack(PType ptype, int bitWidth) {
         return ptype.bits() - bitWidth >= MIN_BITS_SAVED;
     }
 
@@ -240,7 +240,7 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
 
     /// Picks the bit-width that minimizes `packed_bytes + exceptions_bytes`.
     /// Mirrors `vortex-fastlanes::bitpack_compress::best_bit_width`.
-    private static int bestBitWidth(int[] bitWidthFreq, int bytesPerException, int n) {
+    static int bestBitWidth(int[] bitWidthFreq, int bytesPerException, int n) {
         if (n == 0) {
             return 0;
         }
