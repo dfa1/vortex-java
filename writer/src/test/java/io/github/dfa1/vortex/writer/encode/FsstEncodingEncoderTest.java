@@ -670,15 +670,15 @@ class FsstEncodingEncoderTest {
         }
     }
 
-    /// Rust's `fsst_compress` rebuilds the codes' validity from the rows' mask, so the sparse a
-    /// lone null would compress to does not survive: the child is a plain bitmap, and an all-valid
-    /// array has none.
+    /// Rust 0.96's FSST scheme hands its codes' validity to the compressor, which compresses it as
+    /// any bitmap: a lone null is a sparse (0.95's `fsst_compress` rebuilt it as a plain bitmap),
+    /// and an all-valid array has none.
     @Nested
     class Validity {
 
         @ParameterizedTest(name = "nulls at {0}")
         @ValueSource(ints = {0, -1})
-        void validityChild_isAPlainBitmapOrAbsent(int nullRow) {
+        void validityChild_isCompressedOrAbsent(int nullRow) {
             // Given — 400 rows, one null (which bitmap compression makes a sparse), or none
             String[] values = new String[400];
             boolean[] validity = new boolean[400];
@@ -699,7 +699,7 @@ class FsstEncodingEncoderTest {
                 assertThat(root.children()).hasSize(3);
                 ChildSlot bitmap = result.openChildren().getLast();
                 assertThat(((EncodeResult) bitmap.childData()).rootNode().encodingId())
-                        .isEqualTo(EncodingId.VORTEX_BOOL);
+                        .isEqualTo(EncodingId.VORTEX_SPARSE);
             }
         }
     }
