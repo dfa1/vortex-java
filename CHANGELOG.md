@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dictionary values are ordered by descending frequency, as vortex 0.96 orders them, so the most common values take the smallest codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A decimal dictionary marks its nulls in its codes, as vortex 0.96 writes it, instead of in a null dictionary entry. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - The validity of an FSST-compressed text column is compressed like any other, as vortex 0.96 does, instead of a plain bitmap. ([#808](https://github.com/dfa1/vortex-java/pull/808))
+- Below a dictionary's values only another dictionary of the same kind is barred, as vortex does, so an FSST-compressed string pool can dictionary-encode its lengths and more sparse text columns get a dictionary layout. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A field of a nullable struct holds its type's zero, not its value, at the rows the struct hides, as vortex 0.96 writes it. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 ### Fixed

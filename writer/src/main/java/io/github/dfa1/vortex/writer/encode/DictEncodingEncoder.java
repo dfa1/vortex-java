@@ -42,8 +42,53 @@ public final class DictEncodingEncoder implements EncodingEncoder {
     private static final Set<EncodingId> CODES_EXCLUDED =
             Set.of(EncodingId.VORTEX_DICT, EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
 
+    /// Rust's dictionary schemes, one per kind of values, all writing `vortex.dict`. A dictionary's
+    /// values bar only their own scheme below them, as Rust bars a scheme anywhere in its own chain
+    /// (`is_excluded`'s self-exclusion): an FSST pool below a string dictionary may still
+    /// dictionary-encode its integer lengths.
+    private static final EncodingId STRING_DICT = EncodingId.parse("vortex.string.dict");
+    private static final EncodingId BINARY_DICT = EncodingId.parse("vortex.binary.dict");
+    private static final EncodingId INT_DICT = EncodingId.parse("vortex.int.dict");
+    private static final EncodingId FLOAT_DICT = EncodingId.parse("vortex.float.dict");
+    private static final EncodingId DECIMAL_DICT = EncodingId.parse("vortex.decimal.dict");
+
     /// A dictionary encoder for every primitive and string dtype.
     public DictEncodingEncoder() {
+    }
+
+    /// The exclusion key of Rust's dictionary scheme for values of `dtype`.
+    private static EncodingId schemeId(DType dtype) {
+        return switch (dtype) {
+            case DType.Utf8 _ -> STRING_DICT;
+            case DType.Binary _ -> BINARY_DICT;
+            case DType.Decimal _ -> DECIMAL_DICT;
+            case DType.Primitive p when p.ptype().isFloating() -> FLOAT_DICT;
+            default -> INT_DICT;
+        };
+    }
+
+    /// The schemes a dictionary of `dtype` bars below its values: its own, and for floats also
+    /// Rust 0.96's `IntDictScheme` (`builtins/dict/float.rs`), since the values reach integers
+    /// through ALP already deduplicated.
+    ///
+    /// @param dtype the values' dtype
+    /// @return the exclusion keys of the values slot
+    static Set<EncodingId> valuesExcluded(DType dtype) {
+        EncodingId own = schemeId(dtype);
+        if (own == FLOAT_DICT) {
+            return Set.of(FLOAT_DICT, INT_DICT);
+        }
+        return Set.of(own);
+    }
+
+    /// Whether a dictionary of `dtype` is barred: `vortex.dict` itself, or the one Rust scheme for
+    /// that kind of values, which a dictionary above it bars.
+    ///
+    /// @param dtype    the values' dtype
+    /// @param excluded the excluded ids of the context
+    /// @return `true` when no dictionary may encode the values
+    static boolean dictExcluded(DType dtype, Set<EncodingId> excluded) {
+        return excluded.contains(EncodingId.VORTEX_DICT) || excluded.contains(schemeId(dtype));
     }
 
     @Override
@@ -170,7 +215,8 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         // Same [codes, values] wire shape as the terminal path above, with both children left open:
         // Rust's dict schemes compress the codes (child 1) and the values (child 0) through the
         // cascade, so a float pool goes through ALP and bit-packing instead of being written raw.
-        // The values child bars `vortex.dict` (a dictionary of a dictionary's values).
+        // The values child bars this dictionary's own scheme, and a float one also the integer
+        // dictionary (`valuesExcluded`).
         MemorySegment meta = MemorySegment.ofArray(dictMetadata(d));
         EncodeNode partialRoot = new EncodeNode(
                 EncodingId.VORTEX_DICT, meta,
@@ -184,14 +230,14 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         MinMax stats = ZoneMapStats.of(dtype.withNullable(false), data);
         return new CascadeStep(partialRoot, List.of(),
                 List.of(new ChildSlot(codesDtype, codes, 0, CODES_EXCLUDED),
-                        new ChildSlot(dtype, d.valuesArr(), 1, Set.of(EncodingId.VORTEX_DICT))),
+                        new ChildSlot(dtype, d.valuesArr(), 1, valuesExcluded(dtype))),
                 PrimitiveEncodingEncoder.minOf(stats), PrimitiveEncodingEncoder.maxOf(stats), true);
     }
 
     /// Cascading Utf8 dict: emit the codes leaf but expose the distinct-values pool as an open Utf8
     /// child slot so the cascade competes FSST/VarBin/Zstd on it (#299) instead of hardcoding raw
-    /// varbin. [CascadingCompressor] excludes the winning `vortex.dict` from that child's
-    /// competition, so the pool is never wrapped in a second dict the reader cannot unwrap.
+    /// varbin. The values slot bars a second string dictionary, Rust's self-exclusion of
+    /// `StringDictScheme`.
     ///
     /// @param data the column's values, a `String[]` or UTF-8 `byte[][]`
     /// @return a cascade step whose values child (index 1) is left open for compression
@@ -233,7 +279,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
 
         return new CascadeStep(partialRoot, List.of(),
                 List.of(new ChildSlot(new DType.Primitive(codePType, false), codesArr, 0, CODES_EXCLUDED),
-                        new ChildSlot(DTypes.UTF8, distinct, 1, Set.of(EncodingId.VORTEX_DICT))),
+                        new ChildSlot(DTypes.UTF8, distinct, 1, Set.of(STRING_DICT))),
                 statsMin, statsMax, true);
     }
 
@@ -272,7 +318,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
                 .encode(new DType.Primitive(codePType, false), buildCodesArray(keys, valueMap, codePType),
                         childCtx.withExcluded(CODES_EXCLUDED));
         EncodeResult values = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
-                .encode(dtype, new NullableData(pool, poolValidity), childCtx.withExcluded(EncodingId.VORTEX_DICT));
+                .encode(dtype, new NullableData(pool, poolValidity), childCtx.withExcluded(STRING_DICT));
 
         // is_nullable_codes must be explicit: when it is absent Rust takes the codes' nullability
         // from the (nullable) dtype and would read these non-nullable codes as nullable.

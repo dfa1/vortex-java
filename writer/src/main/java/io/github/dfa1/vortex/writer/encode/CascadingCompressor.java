@@ -290,10 +290,17 @@ public final class CascadingCompressor {
         return uncompressedBytes(dtype, sample);
     }
 
+    /// Whether `enc` is excluded for `dtype`: by its encoding id, or, for `vortex.dict`, by the Rust
+    /// dictionary scheme of that kind of values ([DictEncodingEncoder#dictExcluded]).
+    private static boolean barred(EncodingEncoder enc, DType dtype, Set<EncodingId> excluded) {
+        return excluded.contains(enc.encodingId())
+                || enc.encodingId().equals(EncodingId.VORTEX_DICT) && DictEncodingEncoder.dictExcluded(dtype, excluded);
+    }
+
     /// Whether `enc` may compete for `data`: it accepts the dtype, is not excluded, and, for a
     /// nullable primitive, keeps the validity itself, as every Rust scheme does on its array.
     private static boolean eligible(EncodingEncoder enc, DType dtype, Object data, EncodeContext ctx) {
-        if (!enc.accepts(dtype) || ctx.excluded().contains(enc.encodingId())) {
+        if (!enc.accepts(dtype) || barred(enc, dtype, ctx.excluded())) {
             return false;
         }
         // Rust's canonical text is `vortex.varbinview`, the baseline every scheme must beat, and
@@ -629,7 +636,7 @@ public final class CascadingCompressor {
 
     /// The dictionary a decimal chunk may compete with: none past the cascade or where barred.
     private EncodingEncoder dictionaryFor(DType.Decimal dtype, EncodeContext ctx) {
-        if (ctx.finishedCascading() || ctx.excluded().contains(EncodingId.VORTEX_DICT)) {
+        if (ctx.finishedCascading() || DictEncodingEncoder.dictExcluded(dtype, ctx.excluded())) {
             return null;
         }
         for (EncodingEncoder enc : encodings) {
@@ -1228,7 +1235,7 @@ public final class CascadingCompressor {
         // a nullable decimal reaches only the encodings that keep its validity themselves
         boolean nullableDecimal = dtype instanceof DType.Decimal && data instanceof NullableData;
         for (EncodingEncoder enc : encodings) {
-            if (excluded.contains(enc.encodingId()) || nullableDecimal && !enc.acceptsNullable(dtype)) {
+            if (barred(enc, dtype, excluded) || nullableDecimal && !enc.acceptsNullable(dtype)) {
                 continue;
             }
             if (enc.encodingId().equals(EncodingId.VORTEX_PRIMITIVE) && enc.accepts(dtype)) {
@@ -1242,7 +1249,7 @@ public final class CascadingCompressor {
         // Fall through to any accepting encoding (still honoring exclusions so that
         // spliceResult's notApplicable retry rotates to the next candidate).
         for (EncodingEncoder enc : encodings) {
-            if (excluded.contains(enc.encodingId()) || nullableDecimal && !enc.acceptsNullable(dtype)) {
+            if (barred(enc, dtype, excluded) || nullableDecimal && !enc.acceptsNullable(dtype)) {
                 continue;
             }
             if (enc.accepts(dtype)) {
