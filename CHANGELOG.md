@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Frame-of-reference competes on its measured size over four sampled blocks, as vortex 0.96 does, instead of an estimate from the value range. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Dictionary values are ordered by descending frequency, as vortex 0.96 orders them, so the most common values take the smallest codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A decimal dictionary marks its nulls in its codes, as vortex 0.96 writes it, instead of in a null dictionary entry. ([#808](https://github.com/dfa1/vortex-java/pull/808))
+- A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 ### Fixed
 - Files written by vortex 0.96 read again: an array with no metadata, such as a string column with 8-bit offsets, no longer fails with "missing metadata". ([#808](https://github.com/dfa1/vortex-java/pull/808))
 

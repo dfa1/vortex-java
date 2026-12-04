@@ -6,6 +6,7 @@ import io.github.dfa1.vortex.core.jfr.WinnerEvent;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.proto.ProtoListMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPType;
@@ -72,7 +73,7 @@ public final class CascadingCompressor {
     /// exactly 1% instead (2622 of 262144 rows) penalized FastLanes bit-packing, which pads to
     /// 1024-value blocks: on such a sample 7-bit codes measured larger than raw bytes and lost,
     /// though they win on the full chunk (#458).
-    private static int sampleSize(int n, EncodeContext ctx) {
+    static int sampleSize(int n, EncodeContext ctx) {
         long strides = (long) (n * ctx.sampleFraction()) / SAMPLE_STRIDE;
         strides = (strides + STRIDE_MULTIPLE - 1) / STRIDE_MULTIPLE * STRIDE_MULTIPLE;
         strides = Math.max(strides, Math.max(1, ctx.minSampleSize() / SAMPLE_STRIDE));
@@ -663,21 +664,50 @@ public final class CascadingCompressor {
         return plain;
     }
 
-    /// Rust's `compress_canonical` for an extension array (`compressor/cascade.rs`): an extension
-    /// scheme such as `vortex.datetimeparts` is kept only when it comes out strictly smaller than
-    /// the storage compressed as `vortex.ext`. On a few rows, as in a zone-stats table, the split
-    /// parts cost more than the plain storage (#634). A constant needs no comparison.
+    /// Rust 0.96's `compress_canonical` for an extension array (`compressor/cascade.rs`): an
+    /// extension scheme such as `vortex.datetimeparts` competes on the array's sample against
+    /// `ExtensionStorageScheme`, the storage compressed as `vortex.ext`, which must come out
+    /// strictly smaller to win; only the winner runs on the full column. On a few rows, as in a
+    /// zone-stats table, the split parts cost more than the plain storage (#634). A constant needs
+    /// no comparison.
     private EncodeResult encodeExtension(DType dtype, Object data, EncodeContext ctx) {
-        EncodeResult scheme = spliceResult(findPrimitiveEncoding(dtype, ctx.excluded()), dtype, data, ctx);
-        EncodingId root = scheme.rootNode().encodingId();
-        if (root.equals(EncodingId.VORTEX_EXT) || root.equals(EncodingId.VORTEX_CONSTANT)
-                || ctx.excluded().contains(EncodingId.VORTEX_EXT)) {
-            return scheme;
+        EncodingEncoder encoder = findPrimitiveEncoding(dtype, ctx.excluded());
+        // without a competing scheme the storage default wins unestimated
+        if (encoder.encodingId().equals(EncodingId.VORTEX_EXT) || ctx.excluded().contains(EncodingId.VORTEX_EXT)) {
+            return spliceResult(encoder, dtype, data, ctx);
         }
         // the Parquet importer's pre-split carrier holds the plain i64 storage
         Object storageData = data instanceof DateTimePartsData parts ? parts.timestamps() : data;
-        EncodeResult storage = encodeExtension(dtype, storageData, ctx.withExcluded(root));
-        return totalBytes(scheme) < totalBytes(storage) ? scheme : storage;
+        int n = RowCount.of(storageData);
+        int sampleSize = sampleSize(n, ctx);
+        // Rust's one extension scheme, the temporal one, matches timestamps and samples them
+        boolean timestamp = ((DType.Extension) dtype).extensionId().equals(ExtensionId.VORTEX_TIMESTAMP);
+        boolean sampled = timestamp && !ctx.sample() && sampleSize < n;
+        Object sample = sampled ? stratifiedSample(storageData, sampleSize, ctx.sampleSeed()) : data;
+        EncodeContext sampleCtx = sampled ? ctx.withSampling() : ctx;
+        EncodeResult scheme = spliceResult(encoder, dtype, sample, sampleCtx);
+        EncodingId root = scheme.rootNode().encodingId();
+        if (root.equals(EncodingId.VORTEX_EXT) || root.equals(EncodingId.VORTEX_CONSTANT)) {
+            return sampled ? spliceResult(encoder, dtype, data, ctx) : scheme;
+        }
+        Object storageSample = sampled ? sample : storageData;
+        EncodeResult storage = encodeExtension(dtype, storageSample, sampleCtx.withExcluded(root));
+        // a scheme scores only below the canonical size (ratio above 1), and the default must
+        // then strictly beat it
+        long schemeBytes = totalBytes(scheme);
+        if (schemeBytes >= uncompressedBytes(dtype, storageSample) || totalBytes(storage) < schemeBytes) {
+            return sampled ? encodeExtension(dtype, storageData, ctx.withExcluded(root)) : storage;
+        }
+        if (!sampled) {
+            return scheme;
+        }
+        // Rust's `accepted`: a winner picked on the sample keeps its full output only when that
+        // comes out below the canonical size, else the storage is compressed instead
+        EncodeResult full = spliceResult(encoder, dtype, data, ctx);
+        if (totalBytes(full) >= uncompressedBytes(dtype, storageData)) {
+            return encodeExtension(dtype, storageData, ctx.withExcluded(root));
+        }
+        return full;
     }
 
     /// Bundles `data` with stats under the [StatsOptions] merged from every eligible encoder,
