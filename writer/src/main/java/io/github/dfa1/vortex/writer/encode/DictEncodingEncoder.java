@@ -22,7 +22,6 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,7 +29,6 @@ import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /// Write-only encoder for `vortex.dict`.
 public final class DictEncodingEncoder implements EncodingEncoder {
@@ -632,56 +630,54 @@ public final class DictEncodingEncoder implements EncodingEncoder {
             return Estimate.ratio(integerDictRatio(dtype.byteWidth() * 8, valid, distinct.size(), valid / runs));
         }
 
-        /// `dict_encode`: the distinct values in the order first seen, a null as one more,
-        /// invalid, entry where the first null is, and codes that are never null, narrowed to the
-        /// dictionary.
+        /// Rust 0.96's `dictionary_encode` (vortex-data/vortex#12044): the distinct valid values
+        /// by descending count, a tie by ascending value, all valid; the codes narrowed to the
+        /// dictionary and carrying the validity. A null row's code is that of the zero its slot
+        /// holds when zero is in the dictionary, else 0 (`unwrap_or_default`).
         static CascadeStep cascade(DType.Decimal dtype, Object data) {
             Rows rows = Rows.of(data);
             BigDecimal[] values = rows.values();
-            Map<BigInteger, Integer> codeOf = new HashMap<>();
-            List<BigDecimal> entries = new ArrayList<>();
-            int nullCode = -1;
-            int[] codes = new int[values.length];
+            Map<BigInteger, int[]> counts = new HashMap<>();
+            Map<BigInteger, BigDecimal> byUnscaled = new HashMap<>();
             for (int i = 0; i < values.length; i++) {
-                if (!rows.valid(i)) {
-                    if (nullCode < 0) {
-                        nullCode = entries.size();
-                        entries.add(null);
-                    }
-                    codes[i] = nullCode;
-                    continue;
+                if (rows.valid(i)) {
+                    BigInteger unscaled = values[i].unscaledValue();
+                    counts.computeIfAbsent(unscaled, _ -> new int[1])[0]++;
+                    byUnscaled.putIfAbsent(unscaled, values[i]);
                 }
-                BigDecimal value = values[i];
-                codes[i] = codeOf.computeIfAbsent(value.unscaledValue(), _ -> {
-                    entries.add(value);
-                    return entries.size() - 1;
-                });
             }
-            if (entries.isEmpty()) {
+            if (counts.isEmpty()) {
                 return CascadeStep.notApplicable();
             }
-            BigDecimal[] dict = entries.toArray(BigDecimal[]::new);
-            Object dictData = dict;
-            DType valuesDtype = dtype.withNullable(false);
-            if (nullCode >= 0) {
-                boolean[] entryValidity = new boolean[dict.length];
-                Arrays.fill(entryValidity, true);
-                entryValidity[nullCode] = false;
-                dictData = new NullableData(dict, entryValidity);
-                valuesDtype = dtype.withNullable(true);
+            List<BigInteger> order = new ArrayList<>(counts.keySet());
+            order.sort((a, b) -> {
+                int byCount = Integer.compare(counts.get(b)[0], counts.get(a)[0]);
+                return byCount != 0 ? byCount : a.compareTo(b);
+            });
+            Map<BigInteger, Integer> codeOf = new HashMap<>();
+            BigDecimal[] dict = new BigDecimal[order.size()];
+            for (int c = 0; c < dict.length; c++) {
+                codeOf.put(order.get(c), c);
+                dict[c] = byUnscaled.get(order.get(c));
             }
+            int nullRowCode = codeOf.getOrDefault(BigInteger.ZERO, 0);
+            int[] codes = new int[values.length];
+            for (int i = 0; i < values.length; i++) {
+                codes[i] = rows.valid(i) ? codeOf.get(values[i].unscaledValue()) : nullRowCode;
+            }
+            boolean nullable = rows.validity() != null;
             PType codePType = PType.narrowestUnsigned(dict.length - 1L);
             byte[] meta = new ProtoDictMetadata(dict.length,
-                    io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(codePType.ordinal()), null, null).encode();
+                    io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(codePType.ordinal()),
+                    nullable ? Boolean.TRUE : null, null).encode();
             EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_DICT, MemorySegment.ofArray(meta),
                     new EncodeNode[]{null, null}, new int[0]);
-            MinMax stats = ZoneMapStats.ofDecimal(dtype, entries.stream().filter(Objects::nonNull)
-                    .toArray(BigDecimal[]::new));
+            MinMax stats = ZoneMapStats.ofDecimal(dtype, dict);
+            Object codesArr = PrimitiveArrays.fromIntsArray(codes, codePType, EncodingId.VORTEX_DICT);
+            Object codesData = nullable ? new NullableData(codesArr, rows.validity()) : codesArr;
             return new CascadeStep(partialRoot, List.of(),
-                    List.of(new ChildSlot(new DType.Primitive(codePType, false),
-                                    PrimitiveArrays.fromIntsArray(codes, codePType, EncodingId.VORTEX_DICT), 0,
-                                    CODES_EXCLUDED),
-                            new ChildSlot(valuesDtype, dictData, 1, VALUES_EXCLUDED)),
+                    List.of(new ChildSlot(new DType.Primitive(codePType, nullable), codesData, 0, CODES_EXCLUDED),
+                            new ChildSlot(dtype, dict, 1, VALUES_EXCLUDED)),
                     PrimitiveEncodingEncoder.minOf(stats), PrimitiveEncodingEncoder.maxOf(stats), true);
         }
 
