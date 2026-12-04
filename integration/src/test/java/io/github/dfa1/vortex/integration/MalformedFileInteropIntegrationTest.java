@@ -68,7 +68,12 @@ class MalformedFileInteropIntegrationTest {
             "flat-rows-past-chunked",
             // A primitive child whose buffer is empty for a non-empty array: the Materialized*
             // arrays broadcast with `i % elementCount` and divided by zero on the first read.
-            "materialized-empty-buffer"})
+            "materialized-empty-buffer",
+            // A dict layout whose codes_ptype is F32, and one whose codes are nullable under a
+            // non-nullable column: Rust 0.96 refuses both at open, vortex-java read the first
+            // as U8 codes (a Java-written file, its layout metadata patched)
+            "dict-layout-float-codes",
+            "dict-layout-nullable-codes-non-nullable-dtype"})
     void bothReadersReject(String name) throws URISyntaxException {
         // Given
         Path file = Path.of(Objects.requireNonNull(
