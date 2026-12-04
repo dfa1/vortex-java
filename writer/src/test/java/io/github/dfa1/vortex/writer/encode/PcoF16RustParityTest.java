@@ -35,8 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Encoding must match Rust byte for byte where Java makes the same choices (Classic). Decoding
 /// must read every shape Rust writes, including FloatQuant, which Java never writes: the `quant`
 /// shape is the half-precision case of that mode. The `ramp` shape needs second-order consecutive
-/// delta (#520): its deltas are powers of two, its deltas-of-deltas almost all zero. FloatMult is not covered: pco 1.0.1 never chose it for any half
-/// shape tried.
+/// delta (#520): its deltas are powers of two, its deltas-of-deltas almost all zero. pco 1.0.1 never
+/// picks FloatMult for halves by itself, so the `mult` shape (tenths) was written with the mode forced
+/// to `ModeSpec::TryFloatMult(0.1)`: the half-precision case of #787's re-centered adjustments.
 class PcoF16RustParityTest {
 
     private static final DType F16 = DTypes.F16;
@@ -66,7 +67,7 @@ class PcoF16RustParityTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"random", "ramp", "tenths", "lowcard", "quant"})
+    @ValueSource(strings = {"random", "ramp", "tenths", "lowcard", "quant", "mult"})
     void decodesTheBytesRustPcoWrites(String shape) throws IOException {
         // Given Rust's chunk meta and pages for the shape, under the node and metadata Java's own
         // encoder writes for the same 4500 + 4500 page split
