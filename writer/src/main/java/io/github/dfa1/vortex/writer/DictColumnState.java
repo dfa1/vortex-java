@@ -8,6 +8,7 @@ import io.github.dfa1.vortex.core.compute.LongIntMap;
 import io.github.dfa1.vortex.writer.encode.MinMax;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.PrimitiveEncodingEncoder;
+import io.github.dfa1.vortex.writer.encode.RowCount;
 import io.github.dfa1.vortex.writer.encode.VarBinEncodingEncoder;
 
 import java.math.BigDecimal;
@@ -203,6 +204,65 @@ final class DictColumnState {
             valid[i] = i != nullCode;
         }
         return reconstructPrimitiveValues(ptype, codes, valid, inverse);
+    }
+
+    /// Ingests the leading rows of a chunk that fit this dictionary, by the column's type: see
+    /// [#ingestDictChunk(Object)], [#ingestDecimalChunk(Object)] and [#ingestVarBinChunk(Object)].
+    ///
+    /// @param data the chunk data
+    /// @return how many leading rows were ingested
+    int ingest(Object data) {
+        return switch (dtype) {
+            case DType.Primitive _ -> ingestDictChunk(data);
+            case DType.Decimal _ -> ingestDecimalChunk(data);
+            default -> ingestVarBinChunk(data);
+        };
+    }
+
+    /// Rust 0.96's `seed_encoder_from_sample` (vortex-data/vortex#12165): before the first chunk,
+    /// enters the probe rows' distinct values, the null entry among them, by descending count, a
+    /// tie in first-seen order (`dict_encode_by_frequency_with_constraints`), so the hottest values
+    /// take the smallest codes. Values the probe never saw follow in first-seen order as before.
+    /// Nothing is seeded when the probe's entries exceed the dictionary's constraints.
+    ///
+    /// @param probe the column's first rows, at most the 8192 Rust's dict layout probes
+    void seedByFrequency(Object probe) {
+        int rows = RowCount.of(probe);
+        DictColumnState scratch = new DictColumnState(dtype, false);
+        if (rows == 0 || scratch.ingest(probe) < rows) {
+            return;
+        }
+        int n = scratch.cardinality();
+        int[] counts = new int[n];
+        for (short code : scratch.chunkCodes(0)) {
+            counts[code & 0xFFFF]++;
+        }
+        // a stable sort keeps first-seen order among equal counts, as Rust's sort_by_key does
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            order[i] = i;
+        }
+        Arrays.sort(order, (a, b) -> Integer.compare(counts[b], counts[a]));
+        short[] codes = new short[n];
+        boolean[] validity = scratch.nullCode < 0 ? null : new boolean[n];
+        for (int i = 0; i < n; i++) {
+            codes[i] = order[i].shortValue();
+            if (validity != null) {
+                validity[i] = order[i] != scratch.nullCode;
+            }
+        }
+        scratch.chunkCodes.set(0, codes);
+        scratch.chunkValidity.set(0, validity);
+        ingest(scratch.reconstructChunk(scratch.buildInverseMap(), 0));
+        // the seed's own codes are not rows of the column
+        chunkCodes.removeLast();
+        chunkValidity.removeLast();
+        chunkRowCounts.removeLast();
+        chunkNullCounts.removeLast();
+        chunkStatsMin.removeLast();
+        chunkStatsMax.removeLast();
+        chunkStatsSum.removeLast();
+        codeArrayBytes -= 2L * n;
     }
 
     /// Ingests the leading rows of a primitive chunk that fit this dictionary under Rust's constraints

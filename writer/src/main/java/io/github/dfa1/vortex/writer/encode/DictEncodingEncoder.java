@@ -200,11 +200,10 @@ public final class DictEncodingEncoder implements EncodingEncoder {
     private static CascadeStep encodeUtf8Cascade(Object data) {
         int n = Array.getLength(data);
         Object[] keys = new Object[n];
-        var valueMap = new LinkedHashMap<Object, Integer>();
         for (int i = 0; i < n; i++) {
             keys[i] = textKey(data, i);
-            valueMap.computeIfAbsent(keys[i], _ -> valueMap.size());
         }
+        Map<Object, Integer> valueMap = byFrequency(keys);
         int dictSize = valueMap.size();
         PType codePType = codePType(dictSize);
 
@@ -257,11 +256,10 @@ public final class DictEncodingEncoder implements EncodingEncoder {
     static EncodeResult encodeNullableUtf8(DType dtype, Object rows, boolean[] validity, EncodeContext ctx) {
         int n = validity.length;
         Object[] keys = new Object[n];
-        var valueMap = new LinkedHashMap<Object, Integer>();
         for (int i = 0; i < n; i++) {
             keys[i] = validity[i] ? textKey(rows, i) : null;
-            valueMap.computeIfAbsent(keys[i], _ -> valueMap.size());
         }
+        Map<Object, Integer> valueMap = byFrequency(keys);
         int dictSize = valueMap.size();
         PType codePType = codePType(dictSize);
         Object pool = textPool(valueMap.keySet(), rows instanceof byte[][]);
@@ -346,14 +344,34 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         return ((String) key).getBytes(StandardCharsets.UTF_8);
     }
 
+    /// Rust 0.96's `dict_encode_by_frequency` (vortex-data/vortex#12165): each distinct key's code,
+    /// by descending count, a tie in first-seen order. A `null` key is the null entry and counts
+    /// like any other.
+    ///
+    /// @param keys the rows' keys
+    /// @return key to code, in code order
+    private static Map<Object, Integer> byFrequency(Object[] keys) {
+        Map<Object, int[]> counts = new LinkedHashMap<>();
+        for (Object key : keys) {
+            counts.computeIfAbsent(key, _ -> new int[1])[0]++;
+        }
+        List<Map.Entry<Object, int[]>> entries = new ArrayList<>(counts.entrySet());
+        // a stable sort keeps first-seen order among equal counts
+        entries.sort((a, b) -> Integer.compare(b.getValue()[0], a.getValue()[0]));
+        Map<Object, Integer> codes = new LinkedHashMap<>();
+        for (Map.Entry<Object, int[]> entry : entries) {
+            codes.put(entry.getKey(), codes.size());
+        }
+        return codes;
+    }
+
     private static EncodeResult encodeUtf8(Object data, EncodeContext ctx) {
         int n = Array.getLength(data);
         Object[] keys = new Object[n];
-        var valueMap = new LinkedHashMap<Object, Integer>();
         for (int i = 0; i < n; i++) {
             keys[i] = textKey(data, i);
-            valueMap.computeIfAbsent(keys[i], _ -> valueMap.size());
         }
+        Map<Object, Integer> valueMap = byFrequency(keys);
 
         int dictSize = valueMap.size();
         PType codePType = codePType(dictSize);
