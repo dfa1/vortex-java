@@ -131,7 +131,9 @@ final class GlobalDictWriter {
             }
         }
         if (candidate) {
-            dictStates.put(colName, new DictColumnState(colDtype, legacyZoneMap()));
+            DictColumnState state = new DictColumnState(colDtype, legacyZoneMap());
+            state.seedByFrequency(Repartitioner.head(data, Math.min(Repartitioner.BLOCK_ROWS, RowCount.of(data))));
+            dictStates.put(colName, state);
         }
     }
 
@@ -188,11 +190,7 @@ final class GlobalDictWriter {
         Object rest = data;
         while (true) {
             DictColumnState state = dictStates.get(colName);
-            int consumed = switch (colDtype) {
-                case DType.Primitive _ -> state.ingestDictChunk(rest);
-                case DType.Decimal _ -> state.ingestDecimalChunk(rest);
-                default -> state.ingestVarBinChunk(rest);
-            };
+            int consumed = state.ingest(rest);
             long length = RowCount.of(rest);
             if (consumed == length) {
                 return;
