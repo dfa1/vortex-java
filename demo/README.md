@@ -235,18 +235,19 @@ Like the other queries, SQL sees sealed events only, not the buffer.
 
 Mixed load: two writers emit live log records at 10,000/s each through the real OpenTelemetry Java
 SDK (one SDK per service, batching processor, OTLP/HTTP exporter on the JDK `HttpClient`), while
-readers join one at a time, each firing random 1 to 15 minute searches and metrics queries back to
-back; one line a second shows events/s, export latency, queries/s and query latency:
+readers join one at a time, each firing random 10 second to 2 minute searches and metrics queries
+back to back, a few thousand rows each; one line a second shows events/s, export latency, queries/s
+and query latency:
 
 ```bash
 java -jar demo/telemetry/target/vortex-telemetry.jar load http://localhost:8080 PT60S 32
 ```
 
-On a 10-core laptop over the 2M generated events, queries level off near 700/s from about seven
-readers; past that, more readers only add latency (query p99 30 ms → 300–450 ms at 32), while the
-writers keep their 20,000 events/s with no failed export. Every query opens and maps each file it reads
-again: a `VortexReader` uses a confined arena, so it cannot be shared across threads the way
-RocksDB's table cache shares open SSTs ([#814](https://github.com/dfa1/vortex-java/issues/814)).
+On a 10-core laptop over 1M generated events, 16 readers run about 3,600 queries/s (query p50
+2 ms, p99 12 ms) while the writers keep their 20,000 events/s with no failed export. Each query
+opens the files it reads, and that is not where the time goes: a prototype keeping one reader
+per file open, shared across threads, measured no faster. A JFR profile puts it in row-at-a-time work,
+per-row memory access checks and predicate tests, with decompression itself near 4%.
 
 Two optional arguments raise the write side, writer count and events/s per writer; `0` readers
 measures ingest alone:
