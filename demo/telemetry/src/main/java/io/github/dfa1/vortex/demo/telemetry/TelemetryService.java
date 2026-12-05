@@ -149,6 +149,23 @@ public final class TelemetryService {
             }
             return body.toString();
         }));
+        // SQL over the sealed files: `curl localhost:8080/sql -d "select level, count(*) from logs group by level"`
+        server.createContext("/sql", exchange -> handle(exchange, () -> {
+            if (!exchange.getRequestMethod().equals("POST")) {
+                throw new IllegalArgumentException("POST the SQL as the request body");
+            }
+            String sql = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).strip();
+            long start = System.nanoTime();
+            try {
+                String csv = store.withFiles(files -> SqlQuery.csv(files, sql));
+                System.out.printf("POST /sql -> %d ms: %s%n", (System.nanoTime() - start) / 1_000_000, sql);
+                return csv;
+            } catch (IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        }));
         server.createContext("/flush", exchange -> handle(exchange, () -> {
             Path file = store.flush();
             return (file == null ? "nothing buffered" : file.getFileName().toString()) + "\n";

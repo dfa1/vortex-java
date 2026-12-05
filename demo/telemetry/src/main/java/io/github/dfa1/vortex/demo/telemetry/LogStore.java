@@ -260,6 +260,24 @@ final class LogStore implements Closeable {
     record Stats(int files, long rows, long bytes, long walBytes, int buffered) {
     }
 
+    /// Work over a snapshot of the sealed files, such as a SQL query.
+    @FunctionalInterface
+    interface FileQuery<T> {
+        T run(List<Path> files) throws Exception;
+    }
+
+    /// Runs `query` over the live sealed files, oldest first, holding the read lock: compaction and
+    /// TTL cannot delete one of them until it returns. Buffered events are not included, as with
+    /// every other query.
+    <T> T withFiles(FileQuery<T> query) throws Exception {
+        files.readLock().lock();
+        try {
+            return query.run(manifest.live().stream().map(manifest::path).toList());
+        } finally {
+            files.readLock().unlock();
+        }
+    }
+
     /// Counts rows from each file's layout, without decoding a segment.
     Stats stats() throws IOException {
         files.readLock().lock();
