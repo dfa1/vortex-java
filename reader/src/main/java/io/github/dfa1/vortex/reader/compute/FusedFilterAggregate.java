@@ -531,7 +531,7 @@ final class FusedFilterAggregate {
     private static Optional<long[]> matchBits(VarBinDictArray dict, long offset, long rows, DictMemo.Entry entry) {
         PType ptype = dict.dictCodesPType();
         MemorySegment codes = dict.dictCodesSegs();
-        if (entry.codeTable().length == 0 || rows > Integer.MAX_VALUE
+        if ((ptype != PType.U8 && ptype != PType.U16) || rows > Integer.MAX_VALUE
                 || codes.byteSize() / ptype.byteSize() < offset + rows) {
             return Optional.empty();
         }
@@ -617,8 +617,11 @@ final class FusedFilterAggregate {
         /// @param dict      the dictionary they were computed for
         /// @param matches   whether each entry satisfies the leaf's predicate
         /// @param onlyMatch the one matching entry, or [#NO_MATCH] or [#SEVERAL]
-        /// @param codeTable for `u8` or `u16` codes, one slot per possible code: `1` for a matching
-        ///                  entry, `0` for another, `2` for a code past the dictionary; else empty
+        /// @param codeTable when several entries match and codes are `u8` or `u16`, one slot per
+        ///                  possible code: `1` for a matching entry, `0` for another, `2` for a code
+        ///                  past the dictionary; else empty. Only the several-match path reads it, and
+        ///                  for `u16` codes it is 64 KB: built for every equality leaf, it was the
+        ///                  largest allocation of a query-per-scan server
         @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
         record Entry(VarBinDictArray dict, boolean[] matches, int onlyMatch, byte[] codeTable) {
         }
@@ -638,7 +641,8 @@ final class FusedFilterAggregate {
                     only = only == NO_MATCH ? c : SEVERAL;
                 }
             }
-            entry = new Entry(dict, matches, only, codeTable(dict.dictCodesPType(), matches));
+            byte[] table = only == SEVERAL ? codeTable(dict.dictCodesPType(), matches) : new byte[0];
+            entry = new Entry(dict, matches, only, table);
             byLeaf.put(predicate, entry);
             return entry;
         }
