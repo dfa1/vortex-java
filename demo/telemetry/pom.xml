@@ -29,6 +29,11 @@
             <groupId>io.github.dfa1.vortex</groupId>
             <artifactId>vortex-writer</artifactId>
         </dependency>
+        <!-- server: POST /sql runs SQL over the sealed files through the Calcite adapter -->
+        <dependency>
+            <groupId>io.github.dfa1.vortex</groupId>
+            <artifactId>vortex-calcite</artifactId>
+        </dependency>
         <!-- server: parses OTLP/HTTP requests with the protocol's own generated classes -->
         <dependency>
             <groupId>io.opentelemetry.proto</groupId>
