@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.writer.encode;
 
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.WriteRegistry;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -285,6 +287,37 @@ class SchemeVerdictTest {
 
             // Then: span 3 -> 2 bits
             assertThat(result).isEqualTo(Estimate.ratio(32.0));
+        }
+
+        /// Past four chunks the trial widens only its sampled chunks, each into a buffer from 0
+        /// (#810), so a row's value and validity must still come from the same row. Odd chunks
+        /// hold nulls over values far off the minimum: read in step, the sample sees only 2-bit
+        /// residuals; out of step, the large values count and the ratio drops.
+        @Test
+        void samplesChunksWithTheirOwnValidity() {
+            // Given
+            int n = 64 * 1024;
+            int[] values = new int[n];
+            boolean[] validity = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                boolean oddChunk = ((i >> 10) & 1) == 1;
+                validity[i] = !oddChunk;
+                values[i] = oddChunk ? 1_000_000_000 : 1000 + (i & 3);
+            }
+            List<int[]> sampled = CascadingCompressor.alignedChunkSlices(n, 4, REAL.sampleSeed());
+            assertThat(sampled).anyMatch(s -> ((s[0] >> 10) & 1) == 0).anyMatch(s -> ((s[0] >> 10) & 1) == 1);
+            DType.Primitive dtype = new DType.Primitive(PType.I32, true);
+            ArrayAndStats data = new ArrayAndStats(dtype, new NullableData(values, validity), ALL_STATS);
+
+            // When
+            Estimate result = sut.expectedRatio(dtype, data, REAL);
+            if (result instanceof TrialEstimate(TrialEstimate.Trial trial)) {
+                result = trial.run(null, dtype, data, REAL, null, null);
+            }
+
+            // Then: 4096 * 4 bytes plus a 512-byte bitmap, over 4 blocks of 1024 2-bit values
+            // plus the bitmap
+            assertThat(result).isEqualTo(Estimate.ratio(16_896.0 / 1_536.0));
         }
 
         private static long[] cycle(int n, long... values) {
