@@ -384,10 +384,19 @@ and the chunk-0 stats child — the tree collapses to `Struct → Chunked → [F
 
 ## Memory model
 
-`VortexReader` memory-maps the entire file into one `MemorySegment` (confined `Arena`).
-Decoded `Array` buffers returned during a scan are zero-copy slices of that segment —
+`VortexReader` memory-maps the entire file into one `MemorySegment`: a confined `Arena` for
+`open`, so only the opening thread may scan it, or a shared one for `openShared`, so any thread
+may (#814). Decoded `Array` buffers returned during a scan are zero-copy slices of that segment —
 or of a per-chunk arena allocated for decode output. Close the reader to release
 the mapped region.
+
+A shared reader pays off when it stays open and queries are small: on a 10-core laptop, queries
+reading one chunk of an 11 MB file ran 42% faster on one thread and 60% faster on eight than
+reopening the file per query; on a 105 MB file, where decoding the chunk dominates, they ran
+even. Reopening a shared reader per query is the worst case, since closing a shared arena
+synchronizes with every thread, and a full scan over a shared mapping ran 0–6% slower than over
+a confined one. Open shared readers once (a cache of open files, as RocksDB's table cache), and
+use `open` for one-off reads.
 
 ### Per-chunk lifetime: `Chunk implements AutoCloseable`
 
@@ -461,7 +470,7 @@ supporting/tooling modules `fsst` (standalone dependency of `reader`/`writer`), 
 
 ```
 VortexReader.open(path)
-  ├─ mmap entire file → MemorySegment (confined Arena)
+  ├─ mmap entire file → MemorySegment (confined Arena; shared for openShared)
   ├─ parse 8-byte trailer at EOF  →  version · postscriptLen · magic (VTXF)
   ├─ parse Postscript (FlatBuffer) → offsets to Footer / DType / Layout blobs
   ├─ parse Footer    (FlatBuffer) → SegmentSpec[] (offset+length per buffer)

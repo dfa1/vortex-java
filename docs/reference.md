@@ -99,11 +99,19 @@ small range request, with `prefetchTails(Collection<SegmentSpec>)` as its read-a
 Memory-mapped handle to a Vortex file. Implements `AutoCloseable`. Closing releases the mmap region;
 all `Array` buffers obtained during scans become invalid.
 
+A reader from `open` belongs to its opening thread (a scan from another thread throws
+`WrongThreadException`) and is the cheapest to open and close. A reader from `openShared` may be
+scanned by many threads at once, for a server that keeps files open; its close costs more, so
+keep it open rather than reopening per query. Either way, a `ScanIterator` and its chunks stay on
+the thread that started the scan.
+
 | Method                                | Returns                   | Notes                                         |
 |---------------------------------------|---------------------------|-----------------------------------------------|
 | `static open(Path)`                   | `VortexReader`            | Uses `ReadRegistry.loadAll()`                 |
 | `static open(Path, ReadRegistry)`     | `VortexReader`            | Custom registry (e.g. `allowUnknown()`)       |
 | `static open(Path, ReadRegistry, LayoutRegistry)` | `VortexReader` | Custom layout decoders too                    |
+| `static openShared(Path)`             | `VortexReader`            | Scannable from any thread, concurrently       |
+| `static openShared(Path, ReadRegistry, LayoutRegistry)` | `VortexReader` | Same, with custom registries      |
 | `dtype()`                             | `DType`                   | Schema (typically `DType.Struct`)             |
 | `layout()`                            | `Layout`                  | Layout tree (Struct → Zoned → Chunked → Flat) |
 | `footer()`                            | `Footer`                  | Segment specs, encoding specs                 |

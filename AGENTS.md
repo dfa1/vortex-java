@@ -262,9 +262,10 @@ Add an `ExtensionId.WellKnown` constant `VORTEX_FOO("vortex.foo")` (re-exported 
 
 ## Memory model
 
-`VortexReader` memory-maps the whole file into one confined-`Arena` `MemorySegment`. All `Array`
-buffers returned during scan are zero-copy slices of it — lifetime tied to the reader; close to
-release.
+`VortexReader` memory-maps the whole file into one `MemorySegment`, in a confined `Arena` for
+`open` and a shared one for `openShared` (any thread may scan it; per-scan and per-chunk arenas
+stay confined to the scanning thread). All `Array` buffers returned during scan are zero-copy
+slices of it — lifetime tied to the reader; close to release.
 
 **Allocation rule — never `new byte[]` + `MemorySegment.ofArray()` for decode output.** Always
 `ctx.arena().allocate(...)` (off-heap, zero GC, scan-chunk lifetime). If a private helper lacks

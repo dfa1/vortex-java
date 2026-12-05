@@ -26,6 +26,12 @@ import java.util.Map;
 /// all Array buffers returned during scan are slices of this `MemorySegment`.
 ///
 /// Close this to release the memory-mapped region.
+///
+/// **Threads.** A reader from [#open(Path)] belongs to the thread that opened it: scanning it
+/// from any other thread fails with `WrongThreadException`, and it is the cheapest to open and
+/// close. A reader from [#openShared(Path)] may be scanned by any number of threads at once,
+/// for a server that keeps its files open. Either way, a [ScanIterator] and its [Chunk]s stay
+/// on the thread that started the scan.
 public final class VortexReader implements VortexHandle {
 
 
@@ -55,7 +61,8 @@ public final class VortexReader implements VortexHandle {
     }
 
     /// Open a Vortex file. Memory-maps the entire file; all subsequent reads
-    /// are zero-copy slices. Call [#close()] when done.
+    /// are zero-copy slices. Call [#close()] when done. The reader belongs to the calling
+    /// thread; [#openShared(Path)] opens one any thread may scan.
     ///
     /// @param path the file to open
     /// @return a reader over the memory-mapped file
@@ -86,9 +93,43 @@ public final class VortexReader implements VortexHandle {
     /// @throws IOException if the file cannot be opened or parsed
     public static VortexReader open(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry)
             throws IOException {
+        return open(path, registry, layoutRegistry, Arena.ofConfined());
+    }
+
+    /// Opens a Vortex file that any thread may scan, concurrently, as a server's cache of open
+    /// files needs. Rust's `VortexFile` is shared across threads the same way.
+    ///
+    /// The reader is thread-safe; each [ScanIterator], and every [Chunk] it returns, still
+    /// belongs to the thread that called [#scan(ScanOptions)]. Closing costs more than closing a
+    /// reader from [#open(Path)], since every thread must agree the mapping is gone: open shared
+    /// readers once and keep them, rather than per query. Close only after every scan of it
+    /// ended; a scan still running on another thread then fails with `IllegalStateException`.
+    ///
+    /// @param path the file to open
+    /// @return a reader over the memory-mapped file, shareable across threads
+    /// @throws IOException if the file cannot be read or is not a valid Vortex file
+    public static VortexReader openShared(Path path) throws IOException {
+        return openShared(path, ReadRegistry.loadAll(), LayoutRegistry.defaults());
+    }
+
+    /// Opens a Vortex file that any thread may scan, with explicit encoding and layout
+    /// registries; see [#openShared(Path)].
+    ///
+    /// @param path           the file to open
+    /// @param registry       the encoding decode registry
+    /// @param layoutRegistry the layout decode registry (custom layouts register here)
+    /// @return a reader over the memory-mapped file, shareable across threads
+    /// @throws IOException if the file cannot be read or is not a valid Vortex file
+    public static VortexReader openShared(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry)
+            throws IOException {
+        return open(path, registry, layoutRegistry, Arena.ofShared());
+    }
+
+    // `arena` owns the mapping: confined for open(), shared for openShared()
+    private static VortexReader open(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry, Arena arena)
+            throws IOException {
         var opened = new FileOpenedEvent();
         opened.begin();
-        Arena arena = Arena.ofConfined();
         try (var channel = FileChannel.open(path, StandardOpenOption.READ)) {
             long size = channel.size();
             if (size < VortexFormat.TRAILER_SIZE) {
