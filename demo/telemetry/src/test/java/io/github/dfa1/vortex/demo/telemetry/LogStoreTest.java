@@ -64,6 +64,28 @@ class LogStoreTest {
     }
 
     @Test
+    void bucketSplitAcrossFilesMergesIntoOne() throws Exception {
+        // Given: one 10-second bucket whose rows sit in two files; buckets now accumulate per run
+        // of rows and must merge back together when the next file continues the same bucket
+        LogStore sut = open();
+        sut.append(List.of(new LogEvent(1_000, "auth", "INFO", "a", 200, 10, "ok"),
+                new LogEvent(2_000, "auth", "ERROR", "b", 503, 70, "boom")));
+        sut.flush();
+        sut.append(List.of(new LogEvent(3_000, "auth", "INFO", "c", 200, 20, "ok"),
+                new LogEvent(12_000, "auth", "INFO", "d", 200, 5, "ok")));
+        sut.flush();
+        Map<Long, LogStore.Bucket> result = new TreeMap<>();
+
+        // When
+        sut.metrics(0, 19_999, 10_000, null, result);
+
+        // Then
+        assertThat(result).containsExactly(
+                Map.entry(0L, new LogStore.Bucket(0, 3, 1, 100, 70)),
+                Map.entry(10_000L, new LogStore.Bucket(10_000, 1, 0, 5, 5)));
+    }
+
+    @Test
     void metricsBucketsRequestsAndErrors() throws Exception {
         // Given
         LogStore sut = open();
