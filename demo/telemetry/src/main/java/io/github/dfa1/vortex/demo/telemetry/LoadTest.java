@@ -44,8 +44,8 @@ import java.util.concurrent.atomic.LongAdder;
 /// back to back. Prints one line a second, so the table shows how query latency and ingest
 /// latency move as readers pile up. Ends with the server's `/stats`: the database's size.
 ///
-/// A query is a random 1 to 15 minute window in the last [#QUERY_SPAN], half of them log
-/// searches with a random `level`/`service`, half per-minute metrics.
+/// A query is a random 10 second to 2 minute window in the last [#QUERY_SPAN], half of them log
+/// searches with a random `level`/`service`, half metrics in 10-second buckets.
 final class LoadTest {
 
     static final int DEFAULT_WRITERS = 2;
@@ -225,7 +225,9 @@ final class LoadTest {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         while (running) {
             long now = System.currentTimeMillis();
-            long window = Duration.ofMinutes(1 + random.nextInt(15)).toMillis();
+            // a dashboard refresh or a "what just happened" lookup: 10 seconds to 2 minutes, a few
+            // thousand rows; 1-15 minute windows scanned ~130k rows a query on average
+            long window = Duration.ofSeconds(10 + random.nextInt(111)).toMillis();
             long from = now - random.nextLong(QUERY_SPAN.toMillis() - window) - window;
             String query;
             if (random.nextBoolean()) {
@@ -233,7 +235,7 @@ final class LoadTest {
                         + "&level=" + LEVELS[random.nextInt(LEVELS.length)]
                         + "&service=" + SERVICES[random.nextInt(SERVICES.length)];
             } else {
-                query = "/metrics?from=" + from + "&to=" + (from + window) + "&step=60000";
+                query = "/metrics?from=" + from + "&to=" + (from + window) + "&step=10000";
             }
             long took = timed(HttpRequest.newBuilder(base.resolve(query)).GET().build());
             if (took >= 0) {

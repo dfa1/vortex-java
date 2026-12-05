@@ -79,16 +79,18 @@ The storage engine (`LogStore`, `Manifest`) reuses RocksDB's design:
 - Every acknowledged event survives `kill -9` and power loss exactly once.
 - Measured on a 10-core laptop, client and server on the same machine, 8 writers × 100,000
   events/s: about 800,000 durable events/s with no event dropped, and 400,000/s with 16 concurrent
-  readers. Queries level off near 700/s.
+  readers. With 16 readers querying 10 s to 2 min windows, about 3,600 queries/s (p50 2 ms).
 - Storage is 15–22 bytes per sealed event, against 115–245 bytes in the WAL as logfmt.
 - Each mechanism maps to a RocksDB concept readers can look up, which is the demo's point.
 
 ### Negative
 
 - The buffer is not queryable: an event is invisible for up to 10 seconds, until its seal.
-- Every query opens and maps the files it reads again. A `VortexReader` uses a confined arena,
-  so it cannot be shared across threads the way RocksDB's table cache shares open SSTs
-  ([#814](https://github.com/dfa1/vortex-java/issues/814)).
+- Every query opens and maps the files it reads again, where RocksDB's table cache keeps SSTs
+  open. A cache of shared readers (`VortexReader.openShared`,
+  [#814](https://github.com/dfa1/vortex-java/issues/814)) was tried and measured no faster: a
+  query's time goes to per-row decoding and filtering, not to opening files, so the demo keeps
+  the simpler path.
 - Seals run one at a time. Past what they can drain (about a 1,200,000/s target here),
   throughput swings between bursts and the client's retry backoff.
 - The manifest rolls over to a fresh snapshot only at recovery, not past a size limit as
