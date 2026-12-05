@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- A filtered scan skips the row test of a condition that a chunk's zone statistics prove true for every row, so time-range queries over time-sorted data run about 20% faster. ([#817](https://github.com/dfa1/vortex-java/pull/817))
 - Integers are left unpacked when bit-packing saves a single bit, as vortex 0.96 does. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Frame-of-reference competes on its measured size over four sampled blocks, as vortex 0.96 does, instead of an estimate from the value range. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Dictionary values are ordered by descending frequency, as vortex 0.96 orders them, so the most common values take the smallest codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))
