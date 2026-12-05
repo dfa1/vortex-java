@@ -82,6 +82,8 @@
         <vortex-jni.version>0.96.0</vortex-jni.version>
         <arrow.version>20.0.0</arrow.version>
         <slf4j.version>2.0.20</slf4j.version>
+        <opentelemetry.version>1.68.0</opentelemetry.version>
+        <opentelemetry-proto.version>1.11.1-alpha</opentelemetry-proto.version>
         <!-- coverage -->
         <jacoco-maven-plugin.version>0.8.16</jacoco-maven-plugin.version>
         <!-- byte-buddy-agent version must match what mockito-core pulls in transitively.
@@ -272,6 +274,20 @@
                 <groupId>org.openjdk.jmh</groupId>
                 <artifactId>jmh-generator-annprocess</artifactId>
                 <version>${jmh.version}</version>
+            </dependency>
+            <!-- OpenTelemetry SDK and OTLP exporter (the telemetry demo's client) at one version -->
+            <dependency>
+                <groupId>io.opentelemetry</groupId>
+                <artifactId>opentelemetry-bom</artifactId>
+                <version>${opentelemetry.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- OTLP's generated protobuf classes (the telemetry demo's server-side parsing) -->
+            <dependency>
+                <groupId>io.opentelemetry.proto</groupId>
+                <artifactId>opentelemetry-proto</artifactId>
+                <version>${opentelemetry-proto.version}</version>
             </dependency>
             <!-- testing -->
             <dependency>
