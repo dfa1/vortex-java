@@ -71,22 +71,30 @@ public final class FrameOfReferenceEncodingEncoder implements EncodingEncoder {
             values = values1;
             validity = validity1;
         }
-        long[] longs = PrimitiveArrays.toLongs(values, ptype, EncodingId.FASTLANES_FOR);
+        int length = RowCount.of(values);
         List<int[]> slices = null;
         if (!ctx.sample()) {
-            slices = CascadingCompressor.alignedChunkSlices(longs.length, SAMPLE_CHUNKS, ctx.sampleSeed());
+            slices = CascadingCompressor.alignedChunkSlices(length, SAMPLE_CHUNKS, ctx.sampleSeed());
         }
         if (slices == null) {
-            slices = List.of(new int[]{0, longs.length});
+            slices = List.of(new int[]{0, length});
         }
         long typeMask = FastLanes.lowMask(ptype.bits());
         int[] bitWidthFreq = new int[ptype.bits() + 1];
         int n = 0;
         int valid = 0;
+        // widen only the sampled rows (#810): converting the whole column cost 8 bytes a row
+        long[] longs = new long[0];
         for (int[] slice : slices) {
-            for (int i = slice[0]; i < slice[1]; i++) {
+            int count = slice[1] - slice[0];
+            if (longs.length < count) {
+                longs = new long[count];
+            }
+            SimdOperationsSupport.preferred().widenArrayInto(values, slice[0], count, ptype, longs);
+            for (int k = 0; k < count; k++) {
+                int i = slice[0] + k;
                 boolean isValid = validity == null || validity[i];
-                long residual = (longs[i] - globalMin) & typeMask;
+                long residual = (longs[k] - globalMin) & typeMask;
                 bitWidthFreq[isValid ? Long.SIZE - Long.numberOfLeadingZeros(residual) : 0]++;
                 n++;
                 valid += isValid ? 1 : 0;
