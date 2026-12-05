@@ -107,6 +107,42 @@ class TelemetryServiceTest {
         assertThat(result.statusCode()).isEqualTo(400);
     }
 
+    @Test
+    void sqlQueriesEveryFileAsOneLogsTable() throws Exception {
+        // Given: two flushes, so two files; the Calcite adapter maps a file to a table, and the
+        // logs view must union them, or the count would see one file only
+        postBody("/logs", "ts=1 service=auth level=ERROR status=500 msg=a\nts=2 service=auth level=INFO msg=b\n");
+        post("/flush");
+        postBody("/logs", "ts=3 service=payments level=ERROR status=503 msg=\"c, d\"\n");
+        post("/flush");
+
+        // When
+        HttpResponse<String> result = postBody("/sql",
+                "select service, count(*) as errors from logs where level = 'ERROR' group by service order by service");
+
+        // Then
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.body()).isEqualTo("service,errors\nauth,1\npayments,1\n");
+        assertThat(postBody("/sql", "select msg from logs where ts = 3").body()).isEqualTo("msg\n\"c, d\"\n");
+    }
+
+    @Test
+    void sqlBeforeAnyFileIsSealedIsABadRequest() throws Exception {
+        // Given: nothing ingested, so the logs view would union no table at all
+
+        // When
+        HttpResponse<String> result = postBody("/sql", "select count(*) from logs");
+
+        // Then
+        assertThat(result.statusCode()).isEqualTo(400);
+        assertThat(result.body()).contains("POST /flush");
+    }
+
+    private HttpResponse<String> postBody(String path, String body) throws Exception {
+        return client.send(HttpRequest.newBuilder(base.resolve(path)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     private void post(String path) throws Exception {
         client.send(HttpRequest.newBuilder(base.resolve(path)).POST(HttpRequest.BodyPublishers.noBody()).build(),
                 HttpResponse.BodyHandlers.discarding());

@@ -214,6 +214,25 @@ curl "localhost:8080/metrics?from=$FROM&to=$TO&step=60000&service=payments"     
 curl "localhost:8080/logs?from=$FROM&to=$TO&level=ERROR&service=payments&limit=20"   # the error lines
 ```
 
+Or ask in SQL: `POST /sql` runs a query through vortex-java's Calcite adapter over the sealed
+files, exposed together as one table `logs`, and answers in CSV (at most 10,000 rows):
+
+```bash
+curl localhost:8080/sql -d "select service, count(*) as errors, max(latency_ms) as worst_ms
+                            from logs where status >= 500 group by service order by errors desc"
+```
+
+```
+service,errors,worst_ms
+payments,5932,3360
+api-gateway,416,120
+...
+```
+
+The adapter maps one file to one table, so each query registers the live files and a `logs` view
+over their `UNION ALL`; filters, projections and aggregates still push down into each file's scan.
+Like the other queries, SQL sees sealed events only, not the buffer.
+
 Mixed load: two writers emit live log records at 10,000/s each through the real OpenTelemetry Java
 SDK (one SDK per service, batching processor, OTLP/HTTP exporter on the JDK `HttpClient`), while
 readers join one at a time, each firing random 1 to 15 minute searches and metrics queries back to
