@@ -33,14 +33,14 @@ import java.util.Map;
 /// Write-only encoder for `vortex.dict`.
 public final class DictEncodingEncoder implements EncodingEncoder {
 
-    /// Barred from a dict's codes child: `vortex.dict` because a dictionary of codes is just
-    /// another indirection the reader would have to unwrap, and `vortex.sequence` because codes are
-    /// dictionary positions — describing them as an arithmetic sequence adds a level without
-    /// compressing anything (issue #410). `fastlanes.for` too, as Rust's `FoRScheme` bars itself
-    /// anywhere below dict codes: codes start at 0, and the rule also reaches their descendants,
-    /// such as a run-end's ends.
-    private static final Set<EncodingId> CODES_EXCLUDED =
-            Set.of(EncodingId.VORTEX_DICT, EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
+    /// Barred anywhere below a dict's codes, as Rust's pull rules (`ancestor_exclusions` in
+    /// `vortex-btrblocks/src/schemes/integer/`) bar them under every dictionary scheme's codes:
+    /// `vortex.dict` because a dictionary of codes is just another indirection, `vortex.sequence`
+    /// and `fastlanes.delta` because codes have no monotone structure (issue #410), `fastlanes.for`
+    /// because codes start at 0, and `vortex.zigzag` because codes are never negative (#809).
+    private static final Set<EncodingId> CODES_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
+            EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
+            EncodingId.FASTLANES_DELTA);
 
     /// Rust's dictionary schemes, one per kind of values, all writing `vortex.dict`. A dictionary's
     /// values bar only their own scheme below them, as Rust bars a scheme anywhere in its own chain
@@ -67,18 +67,19 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         };
     }
 
-    /// The schemes a dictionary of `dtype` bars below its values: its own, and for floats also
-    /// Rust 0.96's `IntDictScheme` (`builtins/dict/float.rs`), since the values reach integers
-    /// through ALP already deduplicated.
+    /// The schemes a dictionary of `dtype` bars below its values: its own; run-end and RLE, as
+    /// Rust's pull rules bar them under every dictionary's values, which are distinct and so have
+    /// no runs (#809); and for floats also Rust 0.96's `IntDictScheme` (`builtins/dict/float.rs`),
+    /// since the values reach integers through ALP already deduplicated.
     ///
     /// @param dtype the values' dtype
     /// @return the exclusion keys of the values slot
     static Set<EncodingId> valuesExcluded(DType dtype) {
         EncodingId own = schemeId(dtype);
         if (own == FLOAT_DICT) {
-            return Set.of(FLOAT_DICT, INT_DICT);
+            return Set.of(FLOAT_DICT, INT_DICT, EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
         }
-        return Set.of(own);
+        return Set.of(own, EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
     }
 
     /// Whether a dictionary of `dtype` is barred: `vortex.dict` itself, or the one Rust scheme for
@@ -279,7 +280,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
 
         return new CascadeStep(partialRoot, List.of(),
                 List.of(new ChildSlot(new DType.Primitive(codePType, false), codesArr, 0, CODES_EXCLUDED),
-                        new ChildSlot(DTypes.UTF8, distinct, 1, Set.of(STRING_DICT))),
+                        new ChildSlot(DTypes.UTF8, distinct, 1, valuesExcluded(DTypes.UTF8))),
                 statsMin, statsMax, true);
     }
 
@@ -318,7 +319,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
                 .encode(new DType.Primitive(codePType, false), buildCodesArray(keys, valueMap, codePType),
                         childCtx.withExcluded(CODES_EXCLUDED));
         EncodeResult values = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
-                .encode(dtype, new NullableData(pool, poolValidity), childCtx.withExcluded(STRING_DICT));
+                .encode(dtype, new NullableData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype)));
 
         // is_nullable_codes must be explicit: when it is absent Rust takes the codes' nullability
         // from the (nullable) dtype and would read these non-nullable codes as nullable.
@@ -638,15 +639,6 @@ public final class DictEncodingEncoder implements EncodingEncoder {
     /// builder).
     private static final class DecimalDict {
 
-        /// The codes bar what Rust's pull rules keep off a decimal dict's codes, and the values
-        /// what they keep off its values; the values keep integer dictionaries, as a most
-        /// significant part can repeat.
-        private static final Set<EncodingId> CODES_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
-                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
-                EncodingId.FASTLANES_DELTA);
-        private static final Set<EncodingId> VALUES_EXCLUDED = Set.of(EncodingId.VORTEX_RUNEND,
-                EncodingId.FASTLANES_RLE);
-
         private DecimalDict() {
         }
 
@@ -723,7 +715,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
             Object codesData = nullable ? new NullableData(codesArr, rows.validity()) : codesArr;
             return new CascadeStep(partialRoot, List.of(),
                     List.of(new ChildSlot(new DType.Primitive(codePType, nullable), codesData, 0, CODES_EXCLUDED),
-                            new ChildSlot(dtype, dict, 1, VALUES_EXCLUDED)),
+                            new ChildSlot(dtype, dict, 1, valuesExcluded(dtype))),
                     PrimitiveEncodingEncoder.minOf(stats), PrimitiveEncodingEncoder.maxOf(stats), true);
         }
 

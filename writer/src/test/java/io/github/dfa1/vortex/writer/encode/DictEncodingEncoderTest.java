@@ -273,15 +273,17 @@ class DictEncodingEncoderTest {
         // Then — both children are open, as in Rust (`compress_child` for the values and the codes),
         // so a float pool goes through ALP instead of being written raw. The codes bar a dictionary
         // of codes and a sequence over them (codes are dictionary positions, so an arithmetic
-        // description adds a level without compressing anything — issue #410) and FoR anywhere
-        // below them (Rust's `FoRScheme` pull rule); the values only bar a second integer
-        // dictionary, Rust's self-exclusion of `IntDictScheme`
+        // description adds a level without compressing anything — issue #410), and FoR, zigzag
+        // and delta anywhere below them (Rust's pull rules, #809); the values bar a second integer
+        // dictionary, Rust's self-exclusion of `IntDictScheme`, and run-end and RLE, since
+        // distinct values have no runs (#809)
         assertThat(result.ownedBytes()).isZero();
         assertThat(result.openChildren()).hasSize(2);
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
-                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
-        assertThat(result.openChildren().get(1).excluded())
-            .containsExactly(EncodingId.parse("vortex.int.dict"));
+                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
+                EncodingId.FASTLANES_DELTA);
+        assertThat(result.openChildren().get(1).excluded()).containsExactlyInAnyOrder(
+                EncodingId.parse("vortex.int.dict"), EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
         assertThat((int[]) result.openChildren().get(1).childData()).containsExactly(10, 20, 30);
     }
 
@@ -298,7 +300,8 @@ class DictEncodingEncoderTest {
 
         // Then
         assertThat(result.openChildren().get(1).excluded())
-            .containsExactlyInAnyOrder(EncodingId.parse("vortex.float.dict"), EncodingId.parse("vortex.int.dict"));
+            .containsExactlyInAnyOrder(EncodingId.parse("vortex.float.dict"), EncodingId.parse("vortex.int.dict"),
+                    EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
     }
 
     @Test
@@ -309,12 +312,14 @@ class DictEncodingEncoderTest {
         // When
         CascadeStep result = ENCODER.encodeCascade(DTypes.UTF8, data, EncodeTestHelper.testCtx());
 
-        // Then — codes bar sequence as above, while the values pool only bars a second string
-        // dict: the per-slot exclusion exists precisely because two children of one encoding differ
+        // Then — the codes bar what every dictionary's codes bar, while the values pool bars a
+        // second string dict plus run-end and RLE: the per-slot exclusion exists precisely because
+        // two children of one encoding differ
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
-                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR);
-        assertThat(result.openChildren().get(1).excluded())
-            .containsExactly(EncodingId.parse("vortex.string.dict"));
+                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
+                EncodingId.FASTLANES_DELTA);
+        assertThat(result.openChildren().get(1).excluded()).containsExactlyInAnyOrder(
+                EncodingId.parse("vortex.string.dict"), EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
     }
 
     /// Rust bars a scheme anywhere in its own chain, not every dictionary: below a string
@@ -396,7 +401,8 @@ class DictEncodingEncoderTest {
             assertThat(entries).hasSize(2);
             assertThat(entries[0]).isEqualByComparingTo("0.07");
             assertThat(entries[1]).isEqualByComparingTo("0.03");
-            assertThat(values.excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
+            assertThat(values.excluded()).containsExactlyInAnyOrder(EncodingId.parse("vortex.decimal.dict"),
+                    EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
         }
 
         @Test
