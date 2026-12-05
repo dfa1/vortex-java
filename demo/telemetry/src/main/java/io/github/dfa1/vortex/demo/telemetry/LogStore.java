@@ -487,22 +487,71 @@ final class LogStore implements Closeable {
             filter = filter.and(ScanFilter.eq(SERVICE, service));
         }
         ScanOptions options = ScanOptions.columns(TS, STATUS, LATENCY_MS).withFilter(filter);
-        TreeMap<Long, Bucket> buckets = new TreeMap<>();
+        BucketAccumulator buckets = new BucketAccumulator(step);
         Pruning pruning = scan(from, to, options, chunk -> {
             LongArray ts = chunk.column(TS);
             IntArray status = chunk.column(STATUS);
             LongArray latency = chunk.column(LATENCY_MS);
             for (long r = 0; r < chunk.rowCount(); r++) {
-                long start = ts.getLong(r) - Math.floorMod(ts.getLong(r), step);
-                long lat = latency.getLong(r);
-                long error = status.getInt(r) >= 500 ? 1 : 0;
-                buckets.merge(start, new Bucket(start, 1, error, lat, lat), (a, b) -> new Bucket(start,
-                        a.requests() + 1, a.errors() + error, a.latencySum() + lat, Math.max(a.latencyMax(), lat)));
+                buckets.add(ts.getLong(r), status.getInt(r), latency.getLong(r));
             }
             return true;
         });
-        out.putAll(buckets);
+        buckets.flush();
+        out.putAll(buckets.done);
         return pruning;
+    }
+
+    /// Sums rows into buckets without allocating per row. Files hold rows sorted by `ts`, so
+    /// consecutive rows share a bucket: totals accumulate in plain fields and reach the map only
+    /// when the bucket changes. A `TreeMap.merge` with a new `Bucket` and a boxed key per row was
+    /// 18% of the server's CPU under the read load.
+    private static final class BucketAccumulator {
+        private final long step;
+        private final TreeMap<Long, Bucket> done;
+        private long start;
+        private long requests;
+        private long errors;
+        private long latencySum;
+        private long latencyMax;
+
+        BucketAccumulator(long step) {
+            this.step = step;
+            this.done = new TreeMap<>();
+            this.start = Long.MIN_VALUE;
+            this.requests = 0;
+            this.errors = 0;
+            this.latencySum = 0;
+            this.latencyMax = 0;
+        }
+
+        void add(long ts, int status, long latency) {
+            long bucket = ts - Math.floorMod(ts, step);
+            if (bucket != start) {
+                flush();
+                start = bucket;
+            }
+            requests++;
+            if (status >= 500) {
+                errors++;
+            }
+            latencySum += latency;
+            latencyMax = Math.max(latencyMax, latency);
+        }
+
+        /// Merges the open bucket into `done`; a bucket split across files merges back together.
+        void flush() {
+            if (requests == 0) {
+                return;
+            }
+            done.merge(start, new Bucket(start, requests, errors, latencySum, latencyMax), (a, b) -> new Bucket(start,
+                    a.requests() + b.requests(), a.errors() + b.errors(), a.latencySum() + b.latencySum(),
+                    Math.max(a.latencyMax(), b.latencyMax())));
+            requests = 0;
+            errors = 0;
+            latencySum = 0;
+            latencyMax = 0;
+        }
     }
 
     private static ScanFilter timeRange(long from, long to) {
