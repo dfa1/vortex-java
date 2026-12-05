@@ -439,6 +439,26 @@ class ComputeTest {
             assertThat(first.matches()).containsExactly(false, true);
         }
 
+        /// The code table is read only when several entries match; an equality leaf matching one
+        /// entry over u16 codes used to build its 64 KB anyway, on every scan.
+        @Test
+        void dictMemo_buildsTheCodeTableOnlyWhenSeveralEntriesMatch() {
+            // Given
+            VarBinDictArray dict = (VarBinDictArray) ComputeArrays.utf8DictArray(ARENA, new String[]{"a", "b", "c"},
+                    new int[]{1, 0, 2}, PType.U16);
+            FusedFilterAggregate.DictMemo sut = new FusedFilterAggregate.DictMemo();
+
+            // When
+            FusedFilterAggregate.DictMemo.Entry result = sut.entry(dict, new Predicate.Eq("b"));
+            FusedFilterAggregate.DictMemo.Entry several = sut.entry(dict, new Predicate.Gte("b"));
+
+            // Then
+            assertThat(result.onlyMatch()).isEqualTo(1);
+            assertThat(result.codeTable()).isEmpty();
+            assertThat(several.onlyMatch()).isEqualTo(FusedFilterAggregate.DictMemo.SEVERAL);
+            assertThat(several.codeTable()).hasSize(1 << 16);
+        }
+
         /// A u8 code addresses 256 entries, so a longer dictionary has entries no code can reach; the
         /// code table must cover exactly the reachable ones and still select by code.
         @Test
