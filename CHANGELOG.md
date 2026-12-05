@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `VortexReader.openShared` opens a file that many threads can scan at once, as Rust's `VortexFile` is shared; small queries on one open file run up to 60% faster than reopening it per query. ([#814](https://github.com/dfa1/vortex-java/issues/814))
 
 ### Changed
-- An equality filter on a dictionary-encoded column no longer allocates a lookup table of up to 64 KB on every scan. ([#816](https://github.com/dfa1/vortex-java/pull/816))
+- A filtered scan skips the row test of a condition that a chunk's zone statistics prove true for every row, so time-range queries over time-sorted data run about 20% faster. ([#815](https://github.com/dfa1/vortex-java/pull/815))
+- An equality filter on a dictionary-encoded column no longer allocates a lookup table of up to 64 KB on every scan. ([#815](https://github.com/dfa1/vortex-java/pull/815))
 - Integers are left unpacked when bit-packing saves a single bit, as vortex 0.96 does. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Frame-of-reference competes on its measured size over four sampled blocks, as vortex 0.96 does, instead of an estimate from the value range. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Dictionary values are ordered by descending frequency, as vortex 0.96 orders them, so the most common values take the smallest codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))

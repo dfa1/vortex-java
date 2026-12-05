@@ -13,7 +13,6 @@ import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.compute.Compare;
 import io.github.dfa1.vortex.reader.compute.Compute;
 import io.github.dfa1.vortex.reader.compute.Predicate;
-import io.github.dfa1.vortex.reader.compute.RowSelection;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
 import io.github.dfa1.vortex.reader.array.CanonicalArrays;
@@ -381,13 +380,19 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
         Chunk full = chunkFor(spec, spec.rowCount());
         try {
-            RowSelection selection = Compute.matcher(full, filter);
             if (spec.rowCount() > Integer.MAX_VALUE) {
                 throw new VortexException("scan: a filtered chunk of " + spec.rowCount()
                         + " rows exceeds the " + Integer.MAX_VALUE + " rows a row selection holds");
             }
+            int rows = (int) spec.rowCount();
             int allowed = (int) Math.min(spec.rowCount(), limit - rowsReturned);
-            Mask mask = selection.toMask((int) spec.rowCount()).limit(allowed);
+            ScanFilter unproven = unproven(spec, filter);
+            Mask mask;
+            if (unproven == null) {
+                mask = new Mask.AllTrue(rows).limit(allowed);
+            } else {
+                mask = Compute.matcher(full, unproven).toMask(rows).limit(allowed);
+            }
             if (mask.trueCount() == 0) {
                 full.close();
                 return false;
@@ -1193,6 +1198,52 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
 
     // ── Limit truncation ─────────────────────────────────────────────────────
 
+    /// `filter` without the conjuncts whose zone maps prove them true for every row of `chunk`, or
+    /// `null` when they prove all of it, so every row matches and none is tested. The converse of
+    /// [#canPruneChunk(ChunkSpec, ScanFilter)]: Rust's zoned layout uses its stats only to skip
+    /// zones, then tests every row of the rest, so a time-range scan spent most of its filter time
+    /// on rows whose zone already proved the range. The result is the same rows; only work is cut.
+    private ScanFilter unproven(ChunkSpec chunk, ScanFilter filter) {
+        return switch (filter) {
+            case ScanFilter.And(var parts) -> {
+                List<ScanFilter> kept = new ArrayList<>(parts.size());
+                for (ScanFilter part : parts) {
+                    ScanFilter rest = unproven(chunk, part);
+                    if (rest != null) {
+                        kept.add(rest);
+                    }
+                }
+                if (kept.isEmpty()) {
+                    yield null;
+                }
+                if (kept.size() == 1) {
+                    yield kept.getFirst();
+                }
+                yield kept.size() == parts.size() ? filter : new ScanFilter.And(kept);
+            }
+            case ScanFilter.Column(var col, var predicate) -> provenForChunk(chunk, col, predicate) ? null : filter;
+        };
+    }
+
+    // Only the zone map: a chunk's embedded stats cost a read of its data segment, as much as the
+    // test they would save.
+    private boolean provenForChunk(ChunkSpec chunk, ColumnName col, Predicate predicate) {
+        if (chunk.layoutFor(col) == null) {
+            return false;
+        }
+        List<Zone> zones = zonesOverlapping(chunk, col);
+        if (zones == null) {
+            return false;
+        }
+        // a zone wider than the window covers its rows too: true for all of it is true for them
+        for (Zone zone : zones) {
+            if (!provesAll(predicate, zone.stats(), zone.rowCount(), columnDType(col))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean canPruneChunk(ChunkSpec chunk, ScanFilter filter) {
         return switch (filter) {
             case ScanFilter.And(var filters) -> {
@@ -1480,26 +1531,10 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// @param ct        the column's dtype, deciding the comparison mode
     /// @return `true` if no row can match and the chunk may be pruned
     static boolean canPrune(Predicate predicate, ArrayStats stats, long rowCount, DType ct) {
-        Object min = stats.min();
-        Object max = stats.max();
-        if (ct instanceof DType.Decimal) {
-            // Only a BigDecimal orders against a decimal column: a bound of any other type (a stats
-            // scalar decoded without its dtype) is no bound at all.
-            if (!(min instanceof java.math.BigDecimal)) {
-                min = null;
-            }
-            if (!(max instanceof java.math.BigDecimal)) {
-                max = null;
-            }
-        }
+        Bounds bounds = bounds(stats, ct);
+        Object min = bounds.min();
+        Object max = bounds.max();
         Long nullCount = stats.nullCount();
-        if (ct instanceof DType.Primitive p && p.ptype().isFloating()
-                && (stats.nanCount() == null || stats.nanCount() != 0)) {
-            // Float min/max skip NaN, but filters order floats totally (Rust), where NaN is the
-            // maximum: a chunk that may hold one (nan_count absent or nonzero) has a NaN upper bound.
-            // nan_count is u64: a count past 2^63 reads as a negative Long, still not zero.
-            max = Double.NaN;
-        }
         return switch (predicate) {
             // val < min || val > max → no row equals val.
             case Predicate.Eq(var v) -> min != null && max != null
@@ -1531,6 +1566,78 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             case Predicate.Or(var left, var right) ->
                     canPrune(left, stats, rowCount, ct) && canPrune(right, stats, rowCount, ct);
         };
+    }
+
+    /// Tests whether `predicate` is provably true for every row of a zone: the converse of
+    /// [#canPrune(Predicate, ArrayStats, long, DType)], over the same bounds. Conservative the same
+    /// way: a missing or uncertain statistic proves nothing. A null row fails every value test, and
+    /// min/max skip nulls, so a value test is proven only on a zone with no null; inexact bounds
+    /// still bracket the values (a lower `min`, a higher `max`), which is all a range proof needs.
+    ///
+    /// @param predicate the value-test bound to the column
+    /// @param stats     the zone's min/max/nullCount statistics
+    /// @param rowCount  the zone's row count
+    /// @param ct        the column's dtype, deciding the comparison mode
+    /// @return `true` if every row matches, so the zone's rows need no test
+    static boolean provesAll(Predicate predicate, ArrayStats stats, long rowCount, DType ct) {
+        Bounds bounds = bounds(stats, ct);
+        Object min = bounds.min();
+        Object max = bounds.max();
+        Long nullCount = stats.nullCount();
+        // a non-nullable column's zones may carry no null count at all (Rust's per-dtype aggregates)
+        boolean noNull = !ct.nullable() || nullCount != null && nullCount == 0;
+        return switch (predicate) {
+            // min == max == val, both exact → every row equals val.
+            case Predicate.Eq(var v) -> noNull && min != null && max != null && stats.minExact() && stats.maxExact()
+                    && Compare.values(v, min, ct) == 0 && Compare.values(v, max, ct) == 0;
+            // val < min || val > max → no row equals val.
+            case Predicate.Neq(var v) -> noNull && min != null && max != null
+                    && (Compare.values(v, min, ct) < 0 || Compare.values(v, max, ct) > 0);
+            // min > val → every row is > val.
+            case Predicate.Gt(var v) -> noNull && min != null && Compare.values(min, v, ct) > 0;
+            // min >= val → every row is >= val.
+            case Predicate.Gte(var v) -> noNull && min != null && Compare.values(min, v, ct) >= 0;
+            // max < val → every row is < val.
+            case Predicate.Lt(var v) -> noNull && max != null && Compare.values(max, v, ct) < 0;
+            // max <= val → every row is <= val.
+            case Predicate.Lte(var v) -> noNull && max != null && Compare.values(max, v, ct) <= 0;
+            // lo <= min && max <= hi → the zone's span lies inside the range.
+            case Predicate.Between(var lo, var hi) -> noNull && min != null && max != null
+                    && Compare.values(lo, min, ct) <= 0 && Compare.values(max, hi, ct) <= 0;
+            case Predicate.IsNull _ -> nullCount != null && nullCount == rowCount;
+            case Predicate.IsNotNull _ -> noNull;
+            case Predicate.And(var left, var right) ->
+                    provesAll(left, stats, rowCount, ct) && provesAll(right, stats, rowCount, ct);
+            case Predicate.Or(var left, var right) ->
+                    provesAll(left, stats, rowCount, ct) || provesAll(right, stats, rowCount, ct);
+        };
+    }
+
+    /// A zone's min and max as filters order them.
+    private record Bounds(Object min, Object max) {
+    }
+
+    private static Bounds bounds(ArrayStats stats, DType ct) {
+        Object min = stats.min();
+        Object max = stats.max();
+        if (ct instanceof DType.Decimal) {
+            // Only a BigDecimal orders against a decimal column: a bound of any other type (a stats
+            // scalar decoded without its dtype) is no bound at all.
+            if (!(min instanceof java.math.BigDecimal)) {
+                min = null;
+            }
+            if (!(max instanceof java.math.BigDecimal)) {
+                max = null;
+            }
+        }
+        if (ct instanceof DType.Primitive p && p.ptype().isFloating()
+                && (stats.nanCount() == null || stats.nanCount() != 0)) {
+            // Float min/max skip NaN, but filters order floats totally (Rust), where NaN is the
+            // maximum: a chunk that may hold one (nan_count absent or nonzero) has a NaN upper bound.
+            // nan_count is u64: a count past 2^63 reads as a negative Long, still not zero.
+            max = Double.NaN;
+        }
+        return new Bounds(min, max);
     }
 
     private ArrayStats readFlatStats(Layout flat, DType dtype) {

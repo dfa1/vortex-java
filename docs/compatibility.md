@@ -69,6 +69,10 @@ Separate from the Vector API, found while comparing against the Rust source:
   compare refuses operands of different dtypes. Integer operands of any width are still accepted, a
   deliberate leniency: Rust would refuse an `i32` literal against an `i64` column too. Pinned by
   `FractionalOperandInteropIntegrationTest` ([#701](https://github.com/dfa1/vortex-java/issues/701)).
+- Zone statistics also prove a predicate *true*: when every zone covering a chunk shows, by its
+  min/max (and no null), that every row passes a conjunct, that conjunct's row test is skipped for
+  the chunk. Rust uses zone statistics only to skip zones and tests every remaining row. The rows
+  returned are the same; only the work differs. Pinned by `ZoneProvenFilterInteropIntegrationTest`.
 - `U64` min/max and the dense-counter span in `ArrayStats` are computed in unsigned order, as Rust's
   `typed_int_stats` does.
 - The zoned float `Sum` skips `NaN`, as Rust's `skip_nans()` binding does; an all-`NaN` zone sums to `0.0`
