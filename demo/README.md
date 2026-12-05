@@ -142,3 +142,128 @@ modules — all four are now fixed:
 This demo's numbers reflect the fixed behavior for #378-#380 and #382. If you're running against
 an older vortex-java build, pruning may not work at all and the byte percentage will be much higher
 than shown above.
+
+# Telemetry service demo
+
+`telemetry` (`vortex-telemetry.jar`, [#462](https://github.com/dfa1/vortex-java/issues/462)) is a
+log/metrics service whose only storage is a directory of `.vortex` files. It ingests logs over
+**OTLP/HTTP** (`POST /v1/logs`, protobuf, parsed with the protocol's own generated classes from
+`opentelemetry-proto`), so any OpenTelemetry SDK or Collector can ship to it, and plain
+[logfmt](https://brandur.org/logfmt) lines (`POST /logs`). It buffers them, and every 250,000 rows
+or 10 seconds seals them (sorted by `ts`) into a numbered `000008.vortex`. A query skips whole
+files by the time range the manifest records, then 8192-row zones by Vortex's zone maps, then
+filters rows.
+
+## Vortex APIs used here
+
+Most of the module is the storage engine around Vortex (WAL, manifest, compaction) and the OTLP
+plumbing. The vortex-java calls are in a handful of methods of
+[`LogStore`](telemetry/src/main/java/io/github/dfa1/vortex/demo/telemetry/LogStore.java):
+
+- **Schema** (`SCHEMA`): `DType.structBuilder().field(name, DTypes.I64)…build()`, one field per
+  column, `ColumnName` constants shared by writer and reader.
+- **Write a file** (`seal`): `VortexWriter.create(channel, SCHEMA, WriteOptions.defaults().withExecutor(pool))`,
+  then one `writeChunk(c -> c.put(TS, longs).put(MSG, strings)…)` with plain Java arrays. The
+  executor compresses columns in parallel; the writer splits the chunk and writes zone maps itself.
+- **Filtered scan** (`search`): `ScanOptions.all().withFilter(ScanFilter.gte(TS, from).and(ScanFilter.lte(TS, to)).and(ScanFilter.eq(LEVEL, level)))`.
+  Zones whose min/max cannot match are never decoded; matching chunks arrive already row-filtered.
+- **Projection** (`metrics`): `ScanOptions.columns(TS, STATUS, LATENCY_MS)` reads three columns and
+  never touches the text columns, most of each file's bytes.
+- **Reading values** (`read`, `toEvents`): `VortexReader.open(path)`, `reader.scan(options)` as an
+  iterator of `Chunk`s, each closed after use, and typed columns via `chunk.column(TS)` as
+  `LongArray`, `IntArray` or `VarBinArray` (`getLong(r)`, `getString(r)`).
+- **Metadata without decoding** (`stats`): `scan(...).chunkRowCounts()` counts rows from the layout.
+
+Two library limits shape the design: a `.vortex` file is written once, so a stream needs a buffer
+and a log in front of it, and a `VortexReader` maps its file into a confined arena, so it cannot be
+shared across threads and each query opens its files again
+([#814](https://github.com/dfa1/vortex-java/issues/814)).
+
+An OTLP record maps onto columns following the log data model: `service.name` → `service`,
+severity → `level`, `trace_id` as hex, `http.response.status_code` → `status`, `latency_ms` →
+`latency_ms`, body → `msg`. Every other record and resource attribute is kept in an `attributes`
+column as logfmt (`http.route=/api/cart telemetry.sdk.language=java`); unknown logfmt keys land
+there too.
+
+Its storage engine borrows from RocksDB, with `.vortex` files as the SSTs:
+
+- **Write-ahead log** — `POST /logs` answers only once its events are fsynced to `000007.log`;
+  a seal deletes the segments it covered, and a restart replays the rest (try `kill -9`).
+- **MANIFEST** — one counter numbers every file. `MANIFEST-<n>` logs each change to the live
+  files as one fsynced line (`log=7 next=10 add=8:<minTs>:<maxTs> delete=3`), so a flush's file
+  and its WAL floor, or a compaction's output and its deleted inputs, commit together; `CURRENT`
+  names the live manifest. A restart replays it, rolls over to a new one, and deletes whatever it
+  does not list: sealed WAL segments, an orphaned file, a crashed compaction's leftover inputs.
+- **Compaction** — the 10-second roll seals tiny files under light traffic; the same background
+  thread merges runs of 4+ time-adjacent files under 1 MiB into one (`POST /compact` forces it).
+- **TTL** — files whose newest event is older than the retention (third `serve` argument, an
+  ISO-8601 duration, default `P7D`) are deleted whole.
+
+```bash
+./mvnw package -pl demo/telemetry -am -DskipTests
+java -jar demo/telemetry/target/vortex-telemetry.jar serve 8080 /tmp/telemetry PT24H    # terminal 1
+java -jar demo/telemetry/target/vortex-telemetry.jar generate http://localhost:8080 2000000   # terminal 2
+```
+
+`generate` posts an hour of traffic from five services, with a `payments` incident (5xx errors and
+20× latency) in minutes 40 to 45, and prints that incident's `from`/`to`. Then:
+
+```bash
+curl "localhost:8080/metrics?step=600000"                                         # 10-minute buckets: the spike
+curl "localhost:8080/metrics?from=$FROM&to=$TO&step=60000&service=payments"       # per minute, one service
+curl "localhost:8080/logs?from=$FROM&to=$TO&level=ERROR&service=payments&limit=20"   # the error lines
+```
+
+Mixed load: two writers emit live log records at 10,000/s each through the real OpenTelemetry Java
+SDK (one SDK per service, batching processor, OTLP/HTTP exporter on the JDK `HttpClient`), while
+readers join one at a time, each firing random 1 to 15 minute searches and metrics queries back to
+back; one line a second shows events/s, export latency, queries/s and query latency:
+
+```bash
+java -jar demo/telemetry/target/vortex-telemetry.jar load http://localhost:8080 PT60S 32
+```
+
+On a 10-core laptop over the 2M generated events, queries level off near 700/s from about seven
+readers; past that, more readers only add latency (query p99 30 ms → 300–450 ms at 32), while the
+writers keep their 20,000 events/s with no failed export. Every query opens and maps each file it reads
+again: a `VortexReader` uses a confined arena, so it cannot be shared across threads the way
+RocksDB's table cache shares open SSTs ([#814](https://github.com/dfa1/vortex-java/issues/814)).
+
+Two optional arguments raise the write side, writer count and events/s per writer; `0` readers
+measures ingest alone:
+
+```bash
+java -jar demo/telemetry/target/vortex-telemetry.jar load http://localhost:8080 PT20S 0 8 100000
+```
+
+Durable ingest (every acknowledged event fsynced) reaches about 800,000 events/s on that laptop,
+client and server sharing it, with no record dropped; with 16 readers on top it holds 400,000/s.
+Three more RocksDB ideas got it there from 500,000/s and multi-second stalls:
+
+- **Group commit** — one fsync covers every WAL write before it, so concurrent exports share it
+  instead of queueing for their own under the append lock (the cap at 500,000/s, CPUs 60% idle).
+- **Background flush** — a full buffer is sealed on a flusher thread, never on the request that
+  filled it, and columns compress in parallel (`WriteOptions.withExecutor`).
+- **Write stall** — at 1,000,000 buffered events `/v1/logs` answers `503` with `Retry-After`,
+  which OTLP clients retry, rather than letting the heap fill. Past what seals can drain (here a
+  1,200,000/s target) throughput swings between bursts and the exporter's retry backoff.
+
+The run ends with the server's `GET /stats`, the database's size (here after a 60 s, 32-reader run
+on top of the 2M generated events):
+
+```
+1,200,000 events written by this run; database at the end:
+files 14
+rows 3,111,405
+bytes 53,928,119
+bytes/event 17.3
+wal bytes 21,673,533
+buffered events 88,595
+```
+
+Sealed, a `generate` event takes about 15 bytes and an OTLP one about 22: its trace id is 128 bits,
+not 64, and it carries attributes. Still in the WAL as logfmt, an event takes 115 to 245 bytes.
+
+`/metrics` reads only `ts`, `status` and `latency_ms`, never the text columns. The server prints
+how many files each query opened and skipped. 2,000,000 events, roughly 250 MB as logfmt, take
+29 MB in eight files; each query above answers in about 130 ms.

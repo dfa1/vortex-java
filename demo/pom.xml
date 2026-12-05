@@ -27,5 +27,6 @@
         <module>server</module>
         <module>fakedata-generator</module>
         <module>client</module>
+        <module>telemetry</module>
     </modules>
 </project>
