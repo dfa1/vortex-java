@@ -103,6 +103,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     private final long limit;
     // the options' filter, or null for none
     private final ScanFilter filter;
+    // the options' arena, lent so this scan never closes it; null for a confined arena per chunk
+    private final Arena callerArena;
 
     private List<ChunkSpec> chunks;
     // The columns each returned chunk exposes: the projection, without the columns decoded only to
@@ -166,6 +168,17 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         this.options = options;
         this.limit = options.limit().map(ScanLimit::rows).orElse(Long.MAX_VALUE);
         this.filter = options.filter().orElse(null);
+        this.callerArena = options.arena().<Arena>map(BorrowedArena::new).orElse(null);
+    }
+
+    /// An arena for memory a returned array may reference: the caller's, lent so closing it here
+    /// does nothing, when [ScanOptions#withArena(Arena)] set one; else a new confined arena that the
+    /// chunk or the cached flat owning it closes.
+    private Arena outputArena() {
+        if (callerArena != null) {
+            return callerArena;
+        }
+        return Arena.ofConfined();
     }
 
     /// Index of a chunked layout's first data child: `metadata[0] == 1` means `children[0]` is the
@@ -477,7 +490,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
 
     /// The first `chunkRows` rows of `spec`, in a chunk owning a new arena.
     private Chunk chunkFor(ChunkSpec spec, long chunkRows) {
-        Arena arena = Arena.ofConfined();
+        Arena arena = outputArena();
         if (singleColumnIsSyntheticWrapper) {
             try {
                 SequencedMap<ColumnName, Chunk.Column> columns = buildColumnMap(spec, arena);
@@ -572,7 +585,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                     + " out of bounds [0, " + chunks.size() + ")");
         }
         ChunkSpec spec = chunks.get(chunkIndex);
-        Arena arena = Arena.ofConfined();
+        Arena arena = outputArena();
         try {
             SequencedMap<ColumnName, Chunk.Column> columns = buildSelfContainedColumnMap(spec, arena);
             return new Chunk(spec.rowCount(), columns, arena, file.registry(), _ -> { });
@@ -1066,7 +1079,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         // Canonicalized once, as Rust executes a chunk before slicing it per split: each window's
         // slice then reads a flat buffer instead of re-resolving lazy composite children per row.
         return sharedFlats.computeIfAbsent(flat, f -> {
-            Arena flatArena = Arena.ofConfined();
+            // a window's slice of it is returned without a copy, so it outlives the chunk with it
+            Arena flatArena = outputArena();
             return new CachedFlat(flatArena, canonicalShared(decodeLayout(f, dtype, flatArena), flatArena));
         }).array();
     }

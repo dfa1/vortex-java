@@ -389,6 +389,44 @@ Decoded `Array` buffers returned during a scan are zero-copy slices of that segm
 or of a per-chunk arena allocated for decode output. Close the reader to release
 the mapped region.
 
+Which of the two a column lands in depends on its **encoding**, not its layout: a plain primitive
+column is a view of the mapping, a bit-packed, frame-of-reference or ALP one is decoded into the
+chunk's arena, and the same column can switch between them from one chunk to the next. Both arenas
+are confined to the scanning thread.
+
+### Caller-owned arenas (zero-copy integration)
+
+An engine that builds its own vectors over vortex-java's memory (a Trino `Block`, an Arrow buffer)
+needs one lifetime for all of it, readable from its own threads. Both arenas can be the caller's
+(#769):
+
+```java
+try (Arena split = Arena.ofShared();
+     VortexReader reader = VortexReader.open(path, split);
+     ScanIterator chunks = reader.scan(ScanOptions.columns(TS, VALUE).withArena(split))) {
+    while (chunks.hasNext()) {
+        try (Chunk chunk = chunks.next()) {
+            MemorySegment ts = chunk.column(TS).materialize(split); // a view or decoded: either way
+            engine.add(ts);                                         // valid, from any thread
+        }
+    }
+}                                                                   // until the split arena closes
+```
+
+With both set, **every segment `Array#materialize` returns stays valid, from any thread, until the
+caller closes the arena**, whichever encoding produced it. In exchange:
+
+- **Nothing is freed per chunk**: decoded buffers pile up until the arena closes, so scope one to a
+  unit of work (a split, a page), not to a long-lived reader.
+- **Closing a shared arena synchronizes with every thread**: close one per split, never per chunk or
+  per query.
+- **Both settings are needed**: with only the mapping arena, decoded buffers still die at
+  `chunk.close()`; with only the decode arena, views of the file stay confined to the reader.
+- The `ScanIterator` and its chunks still belong to the scanning thread; only the memory is shared.
+
+A shared mapping costs a little on reads (0 to 6% on a full scan); the default, confined path is
+unchanged.
+
 ### Per-chunk lifetime: `Chunk implements AutoCloseable`
 
 `ScanIterator` implements `Iterator<Chunk>`. Each `Chunk` owns a confined `Arena`

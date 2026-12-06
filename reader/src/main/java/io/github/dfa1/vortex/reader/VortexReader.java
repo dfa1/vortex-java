@@ -21,11 +21,18 @@ import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /// Handle to an open Vortex file. Memory-maps the file via the FFM API;
 /// all Array buffers returned during scan are slices of this `MemorySegment`.
 ///
 /// Close this to release the memory-mapped region.
+///
+/// **Threads and lifetime.** A reader from [#open(Path)] maps the file into its own confined arena:
+/// only the opening thread may scan it, and closing it unmaps the file. A reader from
+/// [#open(Path, Arena)] maps it into the caller's arena instead: closing the reader leaves the
+/// mapping until the caller closes that arena, and a shared arena lets any thread scan the reader.
+/// Either way, a [ScanIterator] and its [Chunk]s stay on the thread that started the scan.
 public final class VortexReader implements VortexHandle {
 
 
@@ -86,9 +93,47 @@ public final class VortexReader implements VortexHandle {
     /// @throws IOException if the file cannot be opened or parsed
     public static VortexReader open(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry)
             throws IOException {
+        return map(path, registry, layoutRegistry, Arena.ofConfined());
+    }
+
+    /// Opens a Vortex file mapped into `arena`, which the caller owns: [#close()] leaves it open,
+    /// and every view of the file a scan returns stays valid until the caller closes `arena`.
+    /// With a shared arena, any thread may scan the reader and read those views. Together with
+    /// [ScanOptions#withArena(Arena)] on the same arena, decoded buffers live as long too, so an
+    /// engine can build its own vectors over the segments `Array#materialize` returns (#769).
+    ///
+    /// Closing a shared arena synchronizes with every thread: scope one to a unit of work and
+    /// keep the reader open for it, rather than opening and closing per query.
+    ///
+    /// @param path  the file to open
+    /// @param arena the arena the file is mapped into
+    /// @return a reader over the file mapped into `arena`
+    /// @throws IOException if the file cannot be read or is not a valid Vortex file
+    public static VortexReader open(Path path, Arena arena) throws IOException {
+        return open(path, ReadRegistry.loadAll(), LayoutRegistry.defaults(), arena);
+    }
+
+    /// Opens a Vortex file mapped into `arena`, which the caller owns, with explicit encoding and
+    /// layout registries; see [#open(Path, Arena)].
+    ///
+    /// @param path           the file to open
+    /// @param registry       the encoding decode registry
+    /// @param layoutRegistry the layout decode registry (custom layouts register here)
+    /// @param arena          the arena the file is mapped into
+    /// @return a reader over the file mapped into `arena`
+    /// @throws IOException if the file cannot be read or is not a valid Vortex file
+    public static VortexReader open(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry, Arena arena)
+            throws IOException {
+        Objects.requireNonNull(arena, "arena");
+        return map(path, registry, layoutRegistry, new BorrowedArena(arena));
+    }
+
+    // `arena` owns the mapping and is closed with the reader: a new confined one for open(path),
+    // a BorrowedArena (whose close does nothing) for a caller's
+    private static VortexReader map(Path path, ReadRegistry registry, LayoutRegistry layoutRegistry, Arena arena)
+            throws IOException {
         var opened = new FileOpenedEvent();
         opened.begin();
-        Arena arena = Arena.ofConfined();
         try (var channel = FileChannel.open(path, StandardOpenOption.READ)) {
             long size = channel.size();
             if (size < VortexFormat.TRAILER_SIZE) {
