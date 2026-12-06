@@ -1,0 +1,378 @@
+package io.github.dfa1.vortex.integration;
+
+import dev.vortex.api.DataSource;
+import dev.vortex.api.Expression;
+import dev.vortex.api.Partition;
+import dev.vortex.api.Scan;
+import dev.vortex.api.Session;
+import dev.vortex.api.VortexWriter;
+import dev.vortex.arrow.ArrowAllocation;
+import dev.vortex.jni.NativeLoader;
+import io.github.dfa1.vortex.arrow.ArrowExport;
+import io.github.dfa1.vortex.core.model.ColumnName;
+import io.github.dfa1.vortex.reader.ScanFilter;
+import io.github.dfa1.vortex.reader.ScanLimit;
+import io.github.dfa1.vortex.reader.ScanOptions;
+import io.github.dfa1.vortex.reader.VortexReader;
+import org.apache.arrow.c.ArrowArray;
+import org.apache.arrow.c.ArrowSchema;
+import org.apache.arrow.c.Data;
+import org.apache.arrow.memory.BufferAllocator;
+import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.BitVector;
+import org.apache.arrow.vector.DateDayVector;
+import org.apache.arrow.vector.Float4Vector;
+import org.apache.arrow.vector.complex.FixedSizeListVector;
+import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.types.pojo.FieldType;
+import org.apache.arrow.vector.TimeMicroVector;
+import org.apache.arrow.vector.TimeStampMicroTZVector;
+import org.apache.arrow.vector.types.DateUnit;
+import org.apache.arrow.vector.types.TimeUnit;
+import org.apache.arrow.vector.Decimal256Vector;
+import org.apache.arrow.vector.DecimalVector;
+import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.Float8Vector;
+import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.VarBinaryVector;
+import org.apache.arrow.vector.VarCharVector;
+import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.types.FloatingPointPrecision;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.arrow.vector.util.Text;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Random;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// vortex-jni (Rust) writes a file, then vortex-java's Arrow export and vortex-jni's own Arrow output
+/// read it: same Arrow schema (Rust's default mapping: strings as views) and same rows, for a full
+/// scan, a filtered scan and a limited one. The columns cover each export path: fixed-width with and
+/// without nulls, a bool bitmap, dictionary string columns with and without nulls (gathered views),
+/// unique strings around the 12-byte inline limit with nulls, and binary.
+class ArrowExportInteropIntegrationTest {
+
+    private static final Session SESSION = Session.create();
+    private static final BufferAllocator JNI_ALLOCATOR = ArrowAllocation.rootAllocator();
+    // two batches, so the file has several chunks and the stream several Arrow batches
+    private static final int BATCH = 3 * 8192 + 123;
+    private static final String[] COLUMNS = {"id", "price", "qty", "flag", "sym", "tag", "note", "blob", "amount",
+        "big", "day", "clock", "at", "nums", "vec", "pt"};
+    private static final String[] SYMBOLS = {"AAPL", "MSFT", "a symbol longer than twelve bytes"};
+
+    @TempDir
+    static Path dir;
+    private static Path file;
+
+    private BufferAllocator allocator;
+
+    static {
+        NativeLoader.loadJni();
+    }
+
+    @BeforeAll
+    static void writeWithJni() throws Exception {
+        file = dir.resolve("rust.vortex");
+        Schema schema = new Schema(List.of(
+                Field.notNullable("id", new ArrowType.Int(64, true)),
+                Field.notNullable("price", new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)),
+                Field.nullable("qty", new ArrowType.Int(32, true)),
+                Field.nullable("flag", ArrowType.Bool.INSTANCE),
+                Field.notNullable("sym", ArrowType.Utf8.INSTANCE),
+                // low cardinality with nulls: a dictionary whose validity rides along with it
+                Field.nullable("tag", ArrowType.Utf8.INSTANCE),
+                Field.nullable("note", ArrowType.Utf8.INSTANCE),
+                Field.notNullable("blob", ArrowType.Binary.INSTANCE),
+                // Decimal128 and, past precision 38, Decimal256; Rust stores both in narrower integers
+                Field.nullable("amount", new ArrowType.Decimal(10, 2, 128)),
+                Field.nullable("big", new ArrowType.Decimal(40, 3, 256)),
+                // Rust imports these as vortex.date/time/timestamp; the export must give them back
+                Field.nullable("day", new ArrowType.Date(DateUnit.DAY)),
+                Field.notNullable("clock", new ArrowType.Time(TimeUnit.MICROSECOND, 64)),
+                Field.nullable("at", new ArrowType.Timestamp(TimeUnit.MICROSECOND, "UTC")),
+                // nested: a nullable list of nullable ints, a fixed-size list, a nullable struct
+                new Field("nums", FieldType.nullable(ArrowType.List.INSTANCE),
+                        List.of(Field.nullable("item", new ArrowType.Int(32, true)))),
+                new Field("vec", FieldType.notNullable(new ArrowType.FixedSizeList(3)),
+                        List.of(Field.notNullable("item",
+                                new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)))),
+                new Field("pt", FieldType.nullable(ArrowType.Struct.INSTANCE), List.of(
+                        Field.nullable("x", new ArrowType.Int(64, true)),
+                        Field.nullable("label", ArrowType.Utf8.INSTANCE)))));
+        Random rng = new Random(729);
+        try (VortexWriter writer = VortexWriter.builder(SESSION, file.toAbsolutePath().toUri().toString(), schema,
+                JNI_ALLOCATOR).build()) {
+            for (int batch = 0; batch < 2; batch++) {
+                try (VectorSchemaRoot root = VectorSchemaRoot.create(schema, JNI_ALLOCATOR)) {
+                    root.allocateNew();
+                    for (int i = 0; i < BATCH; i++) {
+                        long row = (long) batch * BATCH + i;
+                        ((BigIntVector) root.getVector("id")).setSafe(i, row);
+                        ((Float8Vector) root.getVector("price")).setSafe(i, rng.nextInt(100_000) / 100.0);
+                        if (i % 9 == 0) {
+                            ((IntVector) root.getVector("qty")).setNull(i);
+                            ((BitVector) root.getVector("flag")).setNull(i);
+                            ((VarCharVector) root.getVector("note")).setNull(i);
+                        } else {
+                            ((IntVector) root.getVector("qty")).setSafe(i, rng.nextInt(1_000));
+                            ((BitVector) root.getVector("flag")).setSafe(i, rng.nextBoolean() ? 1 : 0);
+                            ((VarCharVector) root.getVector("note")).setSafe(i,
+                                    ("n".repeat(i % 20) + row).getBytes(StandardCharsets.UTF_8));
+                        }
+                        ((VarCharVector) root.getVector("sym")).setSafe(i,
+                                SYMBOLS[rng.nextInt(SYMBOLS.length)].getBytes(StandardCharsets.UTF_8));
+                        if (i % 7 == 0) {
+                            ((VarCharVector) root.getVector("tag")).setNull(i);
+                        } else {
+                            ((VarCharVector) root.getVector("tag")).setSafe(i,
+                                    SYMBOLS[rng.nextInt(SYMBOLS.length)].getBytes(StandardCharsets.UTF_8));
+                        }
+                        if (i % 11 == 0) {
+                            ((DecimalVector) root.getVector("amount")).setNull(i);
+                            ((Decimal256Vector) root.getVector("big")).setNull(i);
+                        } else {
+                            ((DecimalVector) root.getVector("amount")).setSafe(i,
+                                    BigDecimal.valueOf(rng.nextLong(-99_999_999L, 99_999_999L), 2));
+                            // a few values past 128 bits, the rest small, both signs
+                            BigInteger unscaled = BigInteger.valueOf(rng.nextInt(-1_000_000, 1_000_000));
+                            if (i % 13 == 0) {
+                                unscaled = BigInteger.TEN.pow(39).subtract(BigInteger.valueOf(row));
+                                if (i % 2 == 1) {
+                                    unscaled = unscaled.negate();
+                                }
+                            }
+                            ((Decimal256Vector) root.getVector("big")).setSafe(i, new BigDecimal(unscaled, 3));
+                        }
+                        ((TimeMicroVector) root.getVector("clock")).setSafe(i, row * 997 % 86_400_000_000L);
+                        if (i % 6 == 0) {
+                            ((DateDayVector) root.getVector("day")).setNull(i);
+                            ((TimeStampMicroTZVector) root.getVector("at")).setNull(i);
+                        } else {
+                            ((DateDayVector) root.getVector("day")).setSafe(i, (int) (row % 40_000) - 10_000);
+                            ((TimeStampMicroTZVector) root.getVector("at")).setSafe(i,
+                                    1_700_000_000_000_000L + row * 1_000_003L);
+                        }
+                        writeNested(root, i, row, rng);
+                        byte[] blob = new byte[i % 30];
+                        rng.nextBytes(blob);
+                        ((VarBinaryVector) root.getVector("blob")).setSafe(i, blob);
+                    }
+                    root.setRowCount(BATCH);
+                    try (ArrowArray array = ArrowArray.allocateNew(JNI_ALLOCATOR);
+                         ArrowSchema arrowSchema = ArrowSchema.allocateNew(JNI_ALLOCATOR)) {
+                        Data.exportVectorSchemaRoot(JNI_ALLOCATOR, root, null, array, arrowSchema);
+                        writer.writeBatch(array.memoryAddress(), arrowSchema.memoryAddress());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `i` of the nested columns: lists of 0 to 4 ints with some null elements and some null
+    /// lists, a 3-float vector, and a struct that is null every 8th row and present with both fields
+    /// null every 9th: the row a struct without its own validity exported as null (#825).
+    private static void writeNested(VectorSchemaRoot root, int i, long row, Random rng) {
+        ListVector nums = (ListVector) root.getVector("nums");
+        if (i % 10 == 0) {
+            nums.setNull(i);
+        } else {
+            IntVector items = (IntVector) nums.getDataVector();
+            int start = nums.startNewValue(i);
+            int size = i % 5;
+            for (int k = 0; k < size; k++) {
+                if ((i + k) % 7 == 0) {
+                    items.setNull(start + k);
+                } else {
+                    items.setSafe(start + k, rng.nextInt(-500, 500));
+                }
+            }
+            nums.endValue(i, size);
+        }
+        FixedSizeListVector vec = (FixedSizeListVector) root.getVector("vec");
+        Float4Vector coords = (Float4Vector) vec.getDataVector();
+        vec.setNotNull(i);
+        for (int k = 0; k < 3; k++) {
+            coords.setSafe(i * 3 + k, rng.nextInt(10_000) / 8f);
+        }
+        StructVector pt = (StructVector) root.getVector("pt");
+        BigIntVector x = pt.getChild("x", BigIntVector.class);
+        VarCharVector label = pt.getChild("label", VarCharVector.class);
+        if (i % 8 == 0) {
+            pt.setNull(i);
+            return;
+        }
+        pt.setIndexDefined(i);
+        if (i % 9 == 0) {
+            x.setNull(i);
+            label.setNull(i);
+            return;
+        }
+        x.setSafe(i, row * 3);
+        if (i % 3 == 0) {
+            label.setNull(i);
+        } else {
+            label.setSafe(i, SYMBOLS[i % SYMBOLS.length].getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        allocator = new RootAllocator();
+    }
+
+    @AfterEach
+    void tearDown() {
+        // throws if the export leaked a buffer
+        allocator.close();
+    }
+
+    @Test
+    void exportsTheArrowSchemaJniDoes() throws IOException {
+        // Given
+        Schema expected;
+        try (ArrowReader jni = jniPartitionReader()) {
+            expected = jni.getVectorSchemaRoot().getSchema();
+        }
+
+        // When
+        Schema result;
+        try (VortexReader reader = VortexReader.open(file);
+             ArrowReader java = ArrowExport.reader(reader, ScanOptions.all(), allocator)) {
+            result = java.getVectorSchemaRoot().getSchema();
+        }
+
+        // Then: whole fields, so nested children (the list's item field, struct fields) match too
+        assertThat(result.getFields()).isEqualTo(expected.getFields());
+    }
+
+    @Test
+    void fullScanMatchesJni() throws IOException {
+        // Given
+        List<List<Object>> expected = readJni(null);
+
+        // When
+        List<List<Object>> result = readJava(ScanOptions.all());
+
+        // Then
+        assertThat(result).hasSize(2 * BATCH);
+        assertSameRows(result, expected);
+    }
+
+    @Test
+    void filteredScanMatchesJni() throws IOException {
+        // Given: a range cutting into the second chunk, so zones are pruned and a chunk is cut by rows
+        long from = BATCH + 5_000L;
+        List<List<Object>> expected = readJni(Expression.binary(Expression.BinaryOp.GTE,
+                Expression.column("id"), Expression.literal(from)));
+
+        // When
+        List<List<Object>> result = readJava(ScanOptions.all().withFilter(ScanFilter.gte(ColumnName.of("id"), from)));
+
+        // Then
+        assertThat(result).hasSize((int) (2L * BATCH - from));
+        assertSameRows(result, expected);
+    }
+
+    @Test
+    void limitedScanMatchesJni() throws IOException {
+        // Given: a limit inside the first chunk, so the export sees a row-range slice of it; vortex-jni
+        // has no limit-only scan, so its full scan is cut, as ScanFilterLimitInteropIntegrationTest does
+        int limit = 10_001;
+        List<List<Object>> expected = readJni(null).subList(0, limit);
+
+        // When
+        List<List<Object>> result = readJava(ScanOptions.all().withLimit(ScanLimit.of(limit)));
+
+        // Then
+        assertSameRows(result, expected);
+    }
+
+    /// Row by row, failing on the first row that differs with each column named, rather than
+    /// AssertJ's dump of every row.
+    private static void assertSameRows(List<List<Object>> result, List<List<Object>> expected) {
+        assertThat(result).hasSameSizeAs(expected);
+        for (int i = 0; i < expected.size(); i++) {
+            if (!result.get(i).equals(expected.get(i))) {
+                for (int c = 0; c < COLUMNS.length; c++) {
+                    assertThat(result.get(i).get(c)).as("row %d, column %s", i, COLUMNS[c])
+                            .isEqualTo(expected.get(i).get(c));
+                }
+            }
+        }
+    }
+
+    private List<List<Object>> readJava(ScanOptions options) throws IOException {
+        List<List<Object>> rows = new ArrayList<>();
+        try (VortexReader reader = VortexReader.open(file);
+             ArrowReader arrow = ArrowExport.reader(reader, options, allocator)) {
+            while (arrow.loadNextBatch()) {
+                addRows(arrow.getVectorSchemaRoot(), rows);
+            }
+        }
+        return rows;
+    }
+
+    private static List<List<Object>> readJni(Expression filter) throws IOException {
+        List<List<Object>> rows = new ArrayList<>();
+        Scan scan = jniScan(filter);
+        while (scan.hasNext()) {
+            Partition partition = scan.next();
+            try (ArrowReader reader = partition.scanArrow(JNI_ALLOCATOR)) {
+                while (reader.loadNextBatch()) {
+                    addRows(reader.getVectorSchemaRoot(), rows);
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static ArrowReader jniPartitionReader() {
+        return jniScan(null).next().scanArrow(JNI_ALLOCATOR);
+    }
+
+    private static Scan jniScan(Expression filter) {
+        var options = dev.vortex.api.ScanOptions.builder()
+                .projection(Expression.select(COLUMNS, Expression.root()));
+        if (filter != null) {
+            options.filter(filter);
+        }
+        return DataSource.open(SESSION, file.toAbsolutePath().toUri().toString())
+                .scan(JniScans.ordered(options.build()));
+    }
+
+    /// Each row as plain values: strings as `String`, binary as hex, so both sides compare by value.
+    private static void addRows(VectorSchemaRoot root, List<List<Object>> rows) {
+        for (int i = 0; i < root.getRowCount(); i++) {
+            List<Object> row = new ArrayList<>(COLUMNS.length);
+            for (String column : COLUMNS) {
+                FieldVector vector = root.getVector(column);
+                Object value = vector.isNull(i) ? null : vector.getObject(i);
+                if (value instanceof Text text) {
+                    value = text.toString();
+                } else if (value instanceof byte[] bytes) {
+                    value = HexFormat.of().formatHex(bytes);
+                }
+                row.add(value);
+            }
+            rows.add(row);
+        }
+    }
+}

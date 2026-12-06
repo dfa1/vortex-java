@@ -12,6 +12,7 @@ For task-oriented usage see [how-to.md](how-to.md); for design rationale see [ex
 - [FSST (`io.github.dfa1.vortex.fsst`)](#fsst-iogithubdfa1vortexfsst)
 - [Parquet / CSV import and Parquet export](#parquet--csv-import-and-parquet-export)
 - [JDBC import](#jdbc-import)
+- [Arrow export](#arrow-export)
 - [Calcite SQL adapter](#calcite-sql-adapter)
 - [CLI](#cli)
 - [Encoding compatibility](compatibility.md)
@@ -695,6 +696,33 @@ Record: `(int fetchSize, int chunkSize, WriteOptions writeOptions, ProgressListe
 
 `@FunctionalInterface`: `void onProgress(long rowsDone, long rowsTotal)`. `rowsTotal` is `-1` —
 JDBC has no cheap way to know the row count ahead of a `SELECT COUNT(*)`.
+
+---
+
+## Arrow export
+
+### `ArrowExport` (`io.github.dfa1.vortex.arrow.ArrowExport`)
+
+Module `vortex-arrow` (depends on `vortex-reader` and Apache Arrow's `arrow-vector`). Copies decoded
+Vortex data into Arrow vectors allocated from the caller's `BufferAllocator`; the vectors outlive the
+chunk and the reader, and the caller closes them. Arrow itself needs
+`--add-opens java.base/java.nio=ALL-UNNAMED` and an allocation manager on the class path
+(`arrow-memory-unsafe` or `arrow-memory-netty`).
+
+| Method                                                        | Notes                                                          |
+|----------------------------------------------------------------|-----------------------------------------------------------------|
+| `static schema(DType.Struct)`                                  | Arrow schema, one field per Vortex field                        |
+| `static field(String name, DType)`                             | Arrow field, nullable when the dtype is                         |
+| `static export(Chunk, BufferAllocator)`                        | One chunk as a `VectorSchemaRoot`; the chunk stays open         |
+| `static reader(VortexReader, ScanOptions, BufferAllocator)`    | A scan as an `ArrowReader`, one batch per chunk; projection, filter and limit run on the encoded data first |
+
+Types follow Rust `vortex-arrow`'s default export: `Null`, `Bool`, the integers as `Int(bits,
+signed)`, `F16`/`F32`/`F64` as `FloatingPoint`, `Decimal` as `Decimal128` up to precision 38 and
+`Decimal256` past it, `vortex.date`/`vortex.time`/`vortex.timestamp` as Arrow `Date`/`Time`/`Timestamp`
+of the same unit (timezone kept), `Utf8` as `Utf8View`, `Binary` as `BinaryView`, `List` and
+`FixedSizeList` with an `item` element field, and `Struct`.
+A dictionary string column becomes views, never an Arrow dictionary, as in Rust. Every other dtype
+throws `IllegalArgumentException` for now.
 
 ---
 

@@ -78,6 +78,20 @@ Separate from the Vector API, found while comparing against the Rust source:
 - The zoned float `Sum` skips `NaN`, as Rust's `skip_nans()` binding does; an all-`NaN` zone sums to `0.0`
   ([#523](https://github.com/dfa1/vortex-java/issues/523)).
 
+## Arrow export
+
+`vortex-arrow`'s `ArrowExport` follows Rust `vortex-arrow`'s default export (`ArrowSession::to_arrow_field`,
+pinned tag): `Utf8`/`Binary` become `Utf8View`/`BinaryView`, and a dictionary column becomes views,
+since Rust exports an Arrow dictionary only when the caller's target field asks for one. Schema and
+rows match vortex-jni's Arrow output for full, filtered and limited scans
+(`ArrowExportInteropIntegrationTest`). Exported so far: `Null`, `Bool`, every primitive, `Decimal`
+(`Decimal128` up to precision 38, else `Decimal256`; as Rust's `narrow_values`, a valid value too wide
+for it throws), `vortex.date`/`vortex.time`/`vortex.timestamp` (Arrow `Date`/`Time`/`Timestamp` of the
+same unit, no Arrow extension metadata), `Utf8`, `Binary`, `List` (a list view only when its rows
+are contiguous, Rust's zero-copy-to-list case), `FixedSizeList` and `Struct` (its own validity, so a
+present struct of null fields stays present). Other extensions throw `IllegalArgumentException`. Rust's `vortex.duration` has no Java counterpart yet, so a file using it
+does not open without `allowUnknown()`.
+
 ## Real-world conformance: the Raincloud corpus
 
 Cross-implementation conformance against [Raincloud](https://github.com/spiraldb/raincloud)

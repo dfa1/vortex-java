@@ -1,0 +1,160 @@
+package io.github.dfa1.vortex.arrow;
+
+import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.reader.array.Array;
+import io.github.dfa1.vortex.reader.array.BoolArray;
+import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.reader.array.MaskedArray;
+import io.github.dfa1.vortex.reader.array.MaterializedBoolArray;
+import io.github.dfa1.vortex.reader.decode.SegmentBroadcast;
+import org.apache.arrow.memory.ArrowBuf;
+import org.apache.arrow.memory.BufferAllocator;
+import org.apache.arrow.vector.BaseFixedWidthVector;
+import org.apache.arrow.vector.BaseVariableWidthViewVector;
+import org.apache.arrow.vector.BitVector;
+import org.apache.arrow.vector.BitVectorHelper;
+import org.apache.arrow.vector.Decimal256Vector;
+import org.apache.arrow.vector.DecimalVector;
+import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.NullVector;
+import org.apache.arrow.vector.complex.FixedSizeListVector;
+import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.types.pojo.Field;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.ValueLayout;
+
+/// Copies one decoded Vortex column into a new Arrow vector.
+///
+/// A nullable column arrives as a [MaskedArray]: its payload is copied as the vector's values and
+/// its validity bitmap, already Arrow's LSB-first layout, as the vector's validity.
+final class ColumnExporter {
+
+    private ColumnExporter() {
+    }
+
+    /// Exports `array` as a vector of `field`'s type.
+    ///
+    /// @param field     the Arrow field, from [ArrowExport#field]
+    /// @param array     the decoded column
+    /// @param allocator the allocator for the vector's buffers
+    /// @param scratch   allocator for decoded intermediates, freed after the export
+    /// @return the vector; the caller closes it
+    static FieldVector export(Field field, Array array, BufferAllocator allocator, SegmentAllocator scratch) {
+        int n = Math.toIntExact(array.length());
+        MaskedArray.Unwrapped parts = unwrapAll(array, n, scratch);
+        FieldVector vector = field.createVector(allocator);
+        try {
+            switch (vector) {
+                case NullVector v -> v.setValueCount(n);
+                // before the fixed-width case: BitVector is one, but packs a value per bit
+                case BitVector v -> bits(v, parts, n, scratch);
+                // before the fixed-width case: both are one, but a Vortex decimal's width varies
+                case DecimalVector v -> DecimalExporter.export(v, parts, n, scratch);
+                case Decimal256Vector v -> DecimalExporter.export(v, parts, n, scratch);
+                case BaseFixedWidthVector v -> fixedWidth(v, parts, n, scratch);
+                case BaseVariableWidthViewVector v -> ViewExporter.export(v, parts, n, allocator, scratch);
+                case ListVector v -> NestedExporter.list(v, parts, n, allocator, scratch);
+                case FixedSizeListVector v -> NestedExporter.fixedSizeList(v, parts, n, allocator, scratch);
+                case StructVector v -> NestedExporter.struct(v, parts, n, allocator, scratch);
+                default -> throw new IllegalArgumentException("no Arrow export for " + field + " yet");
+            }
+            return vector;
+        } catch (RuntimeException e) {
+            vector.close();
+            throw e;
+        }
+    }
+
+    /// Splits `array` into its payload and one validity. A nullable field of a nullable struct comes
+    /// masked twice, its own nulls inside the struct's; a row is valid only if every layer says so.
+    private static MaskedArray.Unwrapped unwrapAll(Array array, int n, SegmentAllocator scratch) {
+        MaskedArray.Unwrapped parts = MaskedArray.unwrap(array);
+        while (parts.inner() instanceof MaskedArray inner) {
+            MaskedArray.Unwrapped next = MaskedArray.unwrap(inner);
+            parts = new MaskedArray.Unwrapped(next.inner(), and(parts.validity(), next.validity(), n, scratch));
+        }
+        return parts;
+    }
+
+    /// The rows valid in both `a` and `b`, either of which may be `null` (all valid).
+    static BoolArray and(BoolArray a, BoolArray b, int n, SegmentAllocator scratch) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        long bytes = validityBytes(n);
+        MemorySegment left = a.materialize(scratch);
+        MemorySegment right = b.materialize(scratch);
+        if (left.byteSize() < bytes || right.byteSize() < bytes) {
+            throw new VortexException("validity bitmap shorter than its " + n + " rows");
+        }
+        MemorySegment out = scratch.allocate(bytes);
+        for (long i = 0; i < bytes; i++) {
+            out.set(ValueLayout.JAVA_BYTE, i,
+                    (byte) (left.get(ValueLayout.JAVA_BYTE, i) & right.get(ValueLayout.JAVA_BYTE, i)));
+        }
+        return new MaterializedBoolArray(DTypes.BOOL, n, out);
+    }
+
+    /// Writes the validity bitmap of `n` rows into `dst`: all valid when `validity` is `null`.
+    static void validity(BoolArray validity, ArrowBuf dst, int n, SegmentAllocator scratch) {
+        long bytes = validityBytes(n);
+        if (validity == null) {
+            dst.setOne(0L, bytes);
+        } else {
+            copy(validity.materialize(scratch), dst, bytes);
+        }
+    }
+
+    /// Copies the first `bytes` of `src` to the start of `dst`.
+    ///
+    /// @throws VortexException if `src` is shorter than `bytes`: a decoded buffer smaller than its
+    ///                         declared rows is malformed input, not an out-of-bounds read
+    static void copy(MemorySegment src, ArrowBuf dst, long bytes) {
+        if (src.byteSize() < bytes) {
+            throw new VortexException("decoded buffer of " + src.byteSize() + " bytes holds fewer than the "
+                    + bytes + " bytes its rows need");
+        }
+        if (bytes > 0) {
+            MemorySegment.copy(src, 0, segment(dst, bytes), 0, bytes);
+        }
+    }
+
+    /// The first `bytes` of `buf` as a writable segment, through the buffer's NIO view rather than
+    /// the restricted `MemorySegment.reinterpret`, so callers need no native access.
+    static MemorySegment segment(ArrowBuf buf, long bytes) {
+        return MemorySegment.ofBuffer(buf.nioBuffer(0, Math.toIntExact(bytes)));
+    }
+
+    static long validityBytes(int n) {
+        return BitVectorHelper.getValidityBufferSizeFromCount(n);
+    }
+
+    /// A bool column: Vortex's bitmap is Arrow's layout, copied as is.
+    private static void bits(BitVector vector, MaskedArray.Unwrapped parts, int n, SegmentAllocator scratch) {
+        vector.allocateNew(n);
+        copy(parts.inner().materialize(scratch), vector.getDataBuffer(), validityBytes(n));
+        validity(parts.validity(), vector.getValidityBuffer(), n, scratch);
+        vector.setValueCount(n);
+    }
+
+    /// A fixed-width column. A decoded buffer may hold one value for every row (a constant child
+    /// the decoder broadcasts lazily), which [SegmentBroadcast#broadcastCopy] expands; any other
+    /// short buffer fails there with a [VortexException].
+    private static void fixedWidth(BaseFixedWidthVector vector, MaskedArray.Unwrapped parts, int n,
+                                   SegmentAllocator scratch) {
+        vector.allocateNew(n);
+        int width = vector.getTypeWidth();
+        if (n > 0) {
+            MemorySegment dst = segment(vector.getDataBuffer(), (long) n * width);
+            SegmentBroadcast.broadcastCopy(parts.inner().materialize(scratch), dst, n, width);
+        }
+        validity(parts.validity(), vector.getValidityBuffer(), n, scratch);
+        vector.setValueCount(n);
+    }
+}

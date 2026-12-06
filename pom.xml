@@ -47,6 +47,7 @@
         <module>csv</module>
         <module>jdbc</module>
         <module>parquet</module>
+        <module>arrow</module>
         <module>bom</module>
         <module>cli</module>
         <module>inspector</module>
@@ -189,6 +190,11 @@
             <dependency>
                 <groupId>io.github.dfa1.vortex</groupId>
                 <artifactId>vortex-csv</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.dfa1.vortex</groupId>
+                <artifactId>vortex-arrow</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

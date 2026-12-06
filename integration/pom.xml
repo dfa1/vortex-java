@@ -69,6 +69,11 @@
         </dependency>
         <dependency>
             <groupId>io.github.dfa1.vortex</groupId>
+            <artifactId>vortex-arrow</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.dfa1.vortex</groupId>
             <artifactId>vortex-jdbc</artifactId>
             <scope>test</scope>
         </dependency>
@@ -197,6 +202,11 @@
                 <dependency>
                     <groupId>io.github.dfa1.vortex</groupId>
                     <artifactId>vortex-csv</artifactId>
+                    <scope>compile</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.dfa1.vortex</groupId>
+                    <artifactId>vortex-arrow</artifactId>
                     <scope>compile</scope>
                 </dependency>
             </dependencies>
