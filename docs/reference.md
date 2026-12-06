@@ -97,13 +97,17 @@ small range request, with `prefetchTails(Collection<SegmentSpec>)` as its read-a
 ### `VortexReader` (`io.github.dfa1.vortex.reader.VortexReader`)
 
 Memory-mapped handle to a Vortex file. Implements `AutoCloseable`. Closing releases the mmap region;
-all `Array` buffers obtained during scans become invalid.
+all `Array` buffers obtained during scans become invalid. A reader from `open(Path, Arena)` maps the
+file into the caller's arena instead: closing the reader leaves it mapped until the caller closes the
+arena, and a shared arena lets any thread scan the reader (see the memory model in `explanation.md`).
 
 | Method                                | Returns                   | Notes                                         |
 |---------------------------------------|---------------------------|-----------------------------------------------|
 | `static open(Path)`                   | `VortexReader`            | Uses `ReadRegistry.loadAll()`                 |
 | `static open(Path, ReadRegistry)`     | `VortexReader`            | Custom registry (e.g. `allowUnknown()`)       |
 | `static open(Path, ReadRegistry, LayoutRegistry)` | `VortexReader` | Custom layout decoders too                    |
+| `static open(Path, Arena)`            | `VortexReader`            | Mapped into the caller's arena; `close()` leaves it open |
+| `static open(Path, ReadRegistry, LayoutRegistry, Arena)` | `VortexReader` | Same, with custom registries |
 | `dtype()`                             | `DType`                   | Schema (typically `DType.Struct`)             |
 | `layout()`                            | `Layout`                  | Layout tree (Struct → Zoned → Chunked → Flat) |
 | `footer()`                            | `Footer`                  | Segment specs, encoding specs                 |
@@ -242,7 +246,8 @@ copy. Empty `columns` = read all. The filter and the limit are optional, as in R
 | `.withColumns(ColumnName... names)`         | Project columns (builder)                   |
 | `.withFilter(ScanFilter)`                   | Return only matching rows                   |
 | `.withLimit(ScanLimit)`                     | Cap rows: `ScanLimit.of(n)`, `n >= 0`       |
-| `.filter()` / `.limit()`                    | `Optional<ScanFilter>` / `Optional<ScanLimit>` |
+| `.withArena(Arena)`                         | Decode into the caller's arena; `chunk.close()` no longer frees buffers |
+| `.filter()` / `.limit()` / `.arena()`       | `Optional<ScanFilter>` / `Optional<ScanLimit>` / `Optional<Arena>` |
 | `.hasProjection()`                          | Whether a column projection is set          |
 
 ### `ScanFilter` (`io.github.dfa1.vortex.reader.ScanFilter`)
