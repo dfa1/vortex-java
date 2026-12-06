@@ -118,7 +118,8 @@ Split work into PRs that each stand alone on `main`.
 ./bench JavaVsJniReadBenchmark.javaReadVolume   # benchmark — always ClassName.methodName filter
 scripts/simd-benchmark.sh                  # auto-vectorized vs Vector API kernels, table of speedups (also a CI job)
 scripts/hydrate-raincloud-corpus.sh --max-mb 200   # hydrate real-world conformance corpus (#205), then:
-./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudConformanceIntegrationTest"
+./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudConformanceIntegrationTest"   # every value against the dataset's parquet sibling
+./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudArrowOracleIntegrationTest"   # every read against vortex-jni through Arrow (#824)
 java --add-opens java.base/java.nio=ALL-UNNAMED -cp "$(cat integration/target/test-classpath.txt)" scripts/RaincloudCompare.java [slug ...]  # size/speed vs Rust and vortex-jni per slug (classpath: docs/compatibility.md)
 JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw test -pl fuzz -am -Dtest='VortexReaderFuzzTest#scanMalformedFile' -Dsurefire.failIfNoSpecifiedTests=false  # fuzz one target (ADR 0020)
 JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test='WriteReadFuzzIntegrationTest#jniReadsJavaWrite' -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false
@@ -507,6 +508,14 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
   Write it first, so it fails without the change. Java-only tests share Java's assumptions;
   cross-checks are what caught unknown extension ids that Rust refuses, absent extension metadata
   that made files unreadable, and `vortex.date` milliseconds read as days (#547).
+- **Comparing two reads of the same file goes through `ArrowOracle`** (`integration`, #824): it
+  scans the file through the Arrow export (#729) and through vortex-jni and asserts the two Arrow
+  streams agree, schema and rows alike, so a test states the scan once as a `ScanOptions` instead of
+  keeping its own `readJava`/`readJni` pair with its own normalization of `Text`, nulls and ordering.
+  vortex-jni stays the oracle; Arrow is only the format both sides meet in. It covers the dtypes the
+  export maps — a column outside them (`DType.Map`, `DType.Variant`, `DType.Union`, an extension type
+  it does not map) keeps reading through the per-row array API. Write-parity checks compare files, not
+  reads (`EncodingTrees`, file sizes, zone and file statistics) and stay as they are.
 - JUnit 5 + Mockito (BDDMockito) + AssertJ. Class under test named `sut`. Every test has
   `// Given` / `// When` / `// Then`. BDDMockito only: `given(mock.m()).willReturn(v)` /
   `then(...)` (static-import only `given`/`then`, never `willReturn`/`willThrow`).
