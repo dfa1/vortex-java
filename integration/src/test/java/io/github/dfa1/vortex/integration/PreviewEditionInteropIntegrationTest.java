@@ -1,11 +1,9 @@
 package io.github.dfa1.vortex.integration;
 
 import dev.vortex.api.DataSource;
-import dev.vortex.api.Expression;
 import dev.vortex.api.ImmutableScanOptions;
 import dev.vortex.api.Partition;
 import dev.vortex.api.Scan;
-import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
@@ -13,6 +11,7 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.inspect.InspectorTree;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanFilter;
+import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
@@ -42,6 +41,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The columns: an integer widen over an `i16` child with nulls, byte parts with one lower part
 /// (decimal(38, 2), values past `i64`) and with three (decimal(76, 0), values past `i128`), and a
 /// decimal widen over a decimal(18, 2) byte-parts child.
+///
+/// [ArrowOracle] compares the two readers' Arrow streams over the fixture; the generator's values stay
+/// as the ground truth they must agree on. The row-range read stays on vortex-jni alone: vortex-java's
+/// `ScanOptions` has no row range (#830).
 class PreviewEditionInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();
@@ -57,33 +60,33 @@ class PreviewEditionInteropIntegrationTest {
     void rustWritesPreviewEncodings_javaReadsWhatJniReads() throws Exception {
         // Given
         Path file = fixture();
-        List<String> jni = readWithJni(file, ScanOptions.builder());
 
         // When
-        List<String> result = readWithJava(file, null);
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all());
+        List<String> java = readWithJava(file, null);
 
-        // Then — the fixture's generator documents these values
+        // Then — the fixture's generator documents these values, and the preview encodings are in it
         try (var vf = VortexReader.open(file)) {
             assertThat(InspectorTree.build(vf).usedEncodings())
                     .contains("vortex.widen", "vortex.decimal_byte_parts.v2");
         }
-        assertThat(jni).isEqualTo(expected(0, ROWS));
-        assertThat(result).isEqualTo(jni);
+        assertThat(rows).isEqualTo(ROWS);
+        assertThat(java).isEqualTo(expected(0, ROWS));
     }
 
     @Test
     void filteredRead_javaKeepsTheRowsJniKeeps() throws Exception {
         // Given — every 7th `narrow` row is null, so the filter selects rows out of each array
         Path file = fixture();
-        List<String> jni = readWithJni(file, ScanOptions.builder()
-                .filter(Expression.isNotNull(Expression.column("narrow"))));
+        ScanFilter filter = ScanFilter.isNotNull(ColumnName.of("narrow"));
 
         // When
-        List<String> result = readWithJava(file, ScanFilter.isNotNull(ColumnName.of("narrow")));
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all().withFilter(filter));
+        List<String> java = readWithJava(file, filter);
 
         // Then
-        assertThat(jni).isEqualTo(expected(0, ROWS).stream().filter(row -> !row.startsWith("null|")).toList());
-        assertThat(result).isEqualTo(jni);
+        assertThat(rows).as("the filter keeps rows out of every chunk").isPositive();
+        assertThat(java).isEqualTo(expected(0, ROWS).stream().filter(row -> !row.startsWith("null|")).toList());
     }
 
     @Test
@@ -91,8 +94,9 @@ class PreviewEditionInteropIntegrationTest {
         // Given
         Path file = fixture();
 
-        // When
-        List<String> result = readWithJni(file, ScanOptions.builder().rowRangeBegin(123).rowRangeEnd(877));
+        // When: vortex-jni's own row range, which vortex-java's ScanOptions has no counterpart for (#830)
+        List<String> result = readWithJni(file,
+                dev.vortex.api.ScanOptions.builder().rowRangeBegin(123).rowRangeEnd(877));
 
         // Then
         assertThat(result).isEqualTo(expected(123, 877));
@@ -117,9 +121,12 @@ class PreviewEditionInteropIntegrationTest {
         return rows;
     }
 
+    /// The rows through vortex-java's per-row API, as the generator writes them. [ArrowOracle] makes
+    /// the two readers agree; this is the ground truth they must agree *on*, which a comparison between
+    /// them cannot give — a file both read the same wrong way compares equal too.
     private static List<String> readWithJava(Path file, ScanFilter filter) throws Exception {
         List<String> rows = new ArrayList<>();
-        io.github.dfa1.vortex.reader.ScanOptions options = io.github.dfa1.vortex.reader.ScanOptions.all();
+        ScanOptions options = ScanOptions.all();
         if (filter != null) {
             options = options.withFilter(filter);
         }

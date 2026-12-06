@@ -14,6 +14,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.proto.ProtoDecimalMetadata;
+import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
@@ -53,6 +54,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// Rust 0.95's read rules for a `vortex.decimal` node (`StoredDecimal::deserialize` and
 /// `WidenArray::from_stored_decimal`, #662). A test-only encoder writes each node shape by hand,
 /// and vortex-jni is the oracle: both readers must reject what it rejects and read what it reads.
+///
+/// [ArrowOracle] compares the two readers' Arrow streams over a node both accept; [#bothReadersReject]
+/// stays on the per-row readers, since "both must throw" is not a comparison of two streams.
 class DecimalReadRulesInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();
@@ -115,13 +119,14 @@ class DecimalReadRulesInteropIntegrationTest {
         // Given
         Path file = tmp.resolve("d.vortex");
         write(file, nullable, node);
-        List<BigDecimal> expected = readWithJni(file);
 
         // When
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all());
         List<BigDecimal> result = readWithJava(file);
 
-        // Then
-        assertThat(result).isEqualTo(expected);
+        // Then: the same values out of both readers, and at row 5 the one the node says is there —
+        // a file both read the same wrong way compares equal too
+        assertThat(rows).isEqualTo(ROWS);
         assertThat(result.get(5)).isEqualTo(BigDecimal.valueOf(node.row5()));
     }
 
@@ -155,10 +160,13 @@ class DecimalReadRulesInteropIntegrationTest {
         }
     }
 
+    /// The decimals through vortex-java's per-row API. [ArrowOracle] makes the two readers agree; this
+    /// is the ground truth they must agree *on*, and what [#bothReadersReject] needs to show Java
+    /// rejects a node vortex-jni rejects too.
     private static List<BigDecimal> readWithJava(Path file) throws IOException {
         List<BigDecimal> out = new ArrayList<>();
         try (var reader = VortexReader.open(file);
-             var scan = reader.scan(io.github.dfa1.vortex.reader.ScanOptions.all())) {
+             var scan = reader.scan(ScanOptions.all())) {
             while (scan.hasNext()) {
                 try (var chunk = scan.next()) {
                     Array column = chunk.column(D);
