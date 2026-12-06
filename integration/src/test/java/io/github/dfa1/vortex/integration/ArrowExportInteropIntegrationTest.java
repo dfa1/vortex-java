@@ -1,53 +1,41 @@
 package io.github.dfa1.vortex.integration;
 
-import dev.vortex.api.DataSource;
-import dev.vortex.api.Expression;
-import dev.vortex.api.Partition;
-import dev.vortex.api.Scan;
 import dev.vortex.api.Session;
 import dev.vortex.api.VortexWriter;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.arrow.ArrowExport;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanLimit;
 import io.github.dfa1.vortex.reader.ScanOptions;
-import io.github.dfa1.vortex.reader.VortexReader;
 import org.apache.arrow.c.ArrowArray;
 import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
-import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.BitVector;
 import org.apache.arrow.vector.DateDayVector;
-import org.apache.arrow.vector.Float4Vector;
-import org.apache.arrow.vector.complex.FixedSizeListVector;
-import org.apache.arrow.vector.complex.ListVector;
-import org.apache.arrow.vector.complex.StructVector;
-import org.apache.arrow.vector.types.pojo.FieldType;
-import org.apache.arrow.vector.TimeMicroVector;
-import org.apache.arrow.vector.TimeStampMicroTZVector;
-import org.apache.arrow.vector.types.DateUnit;
-import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.Decimal256Vector;
 import org.apache.arrow.vector.DecimalVector;
-import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.TimeMicroVector;
+import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.VarBinaryVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
-import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.complex.FixedSizeListVector;
+import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
+import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
-import org.apache.arrow.vector.util.Text;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -56,33 +44,29 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// vortex-jni (Rust) writes a file, then vortex-java's Arrow export and vortex-jni's own Arrow output
-/// read it: same Arrow schema (Rust's default mapping: strings as views) and same rows, for a full
-/// scan, a filtered scan and a limited one. The columns cover each export path: fixed-width with and
-/// without nulls, a bool bitmap, dictionary string columns with and without nulls (gathered views),
-/// unique strings around the 12-byte inline limit with nulls, and binary.
+/// vortex-jni (Rust) writes a file whose columns cover every path of the Arrow export, then
+/// [ArrowOracle] compares vortex-java's export with vortex-jni's own Arrow output over it: same
+/// schema (Rust's default mapping: strings as views) and same rows, for a full scan, a filtered scan
+/// and a limited one. The columns are fixed-width with and without nulls, a bool bitmap, dictionary
+/// string columns with and without nulls (gathered views), unique strings around the 12-byte inline
+/// limit with nulls, binary, Decimal128 and Decimal256, the temporal extensions, a list, a
+/// fixed-size list and a struct.
 class ArrowExportInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();
     private static final BufferAllocator JNI_ALLOCATOR = ArrowAllocation.rootAllocator();
     // two batches, so the file has several chunks and the stream several Arrow batches
     private static final int BATCH = 3 * 8192 + 123;
-    private static final String[] COLUMNS = {"id", "price", "qty", "flag", "sym", "tag", "note", "blob", "amount",
-        "big", "day", "clock", "at", "nums", "vec", "pt"};
     private static final String[] SYMBOLS = {"AAPL", "MSFT", "a symbol longer than twelve bytes"};
 
     @TempDir
     static Path dir;
     private static Path file;
-
-    private BufferAllocator allocator;
 
     static {
         NativeLoader.loadJni();
@@ -233,146 +217,38 @@ class ArrowExportInteropIntegrationTest {
         }
     }
 
-    @BeforeEach
-    void setUp() {
-        allocator = new RootAllocator();
-    }
-
-    @AfterEach
-    void tearDown() {
-        // throws if the export leaked a buffer
-        allocator.close();
-    }
-
-    @Test
-    void exportsTheArrowSchemaJniDoes() throws IOException {
-        // Given
-        Schema expected;
-        try (ArrowReader jni = jniPartitionReader()) {
-            expected = jni.getVectorSchemaRoot().getSchema();
-        }
-
-        // When
-        Schema result;
-        try (VortexReader reader = VortexReader.open(file);
-             ArrowReader java = ArrowExport.reader(reader, ScanOptions.all(), allocator)) {
-            result = java.getVectorSchemaRoot().getSchema();
-        }
-
-        // Then: whole fields, so nested children (the list's item field, struct fields) match too
-        assertThat(result.getFields()).isEqualTo(expected.getFields());
-    }
-
     @Test
     void fullScanMatchesJni() throws IOException {
-        // Given
-        List<List<Object>> expected = readJni(null);
-
-        // When
-        List<List<Object>> result = readJava(ScanOptions.all());
+        // Given: the file vortex-jni wrote in @BeforeAll
+        // When: [ArrowOracle] reads it through both readers and compares their Arrow schemas and rows
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all());
 
         // Then
-        assertThat(result).hasSize(2 * BATCH);
-        assertSameRows(result, expected);
+        assertThat(rows).isEqualTo(2L * BATCH);
     }
 
     @Test
     void filteredScanMatchesJni() throws IOException {
         // Given: a range cutting into the second chunk, so zones are pruned and a chunk is cut by rows
         long from = BATCH + 5_000L;
-        List<List<Object>> expected = readJni(Expression.binary(Expression.BinaryOp.GTE,
-                Expression.column("id"), Expression.literal(from)));
 
         // When
-        List<List<Object>> result = readJava(ScanOptions.all().withFilter(ScanFilter.gte(ColumnName.of("id"), from)));
+        long rows = ArrowOracle.assertSameRead(file,
+                ScanOptions.all().withFilter(ScanFilter.gte(ColumnName.of("id"), from)));
 
         // Then
-        assertThat(result).hasSize((int) (2L * BATCH - from));
-        assertSameRows(result, expected);
+        assertThat(rows).isEqualTo(2L * BATCH - from);
     }
 
     @Test
     void limitedScanMatchesJni() throws IOException {
-        // Given: a limit inside the first chunk, so the export sees a row-range slice of it; vortex-jni
-        // has no limit-only scan, so its full scan is cut, as ScanFilterLimitInteropIntegrationTest does
+        // Given: a limit inside the first chunk, so the export sees a row-range slice of it
         int limit = 10_001;
-        List<List<Object>> expected = readJni(null).subList(0, limit);
 
         // When
-        List<List<Object>> result = readJava(ScanOptions.all().withLimit(ScanLimit.of(limit)));
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all().withLimit(ScanLimit.of(limit)));
 
         // Then
-        assertSameRows(result, expected);
-    }
-
-    /// Row by row, failing on the first row that differs with each column named, rather than
-    /// AssertJ's dump of every row.
-    private static void assertSameRows(List<List<Object>> result, List<List<Object>> expected) {
-        assertThat(result).hasSameSizeAs(expected);
-        for (int i = 0; i < expected.size(); i++) {
-            if (!result.get(i).equals(expected.get(i))) {
-                for (int c = 0; c < COLUMNS.length; c++) {
-                    assertThat(result.get(i).get(c)).as("row %d, column %s", i, COLUMNS[c])
-                            .isEqualTo(expected.get(i).get(c));
-                }
-            }
-        }
-    }
-
-    private List<List<Object>> readJava(ScanOptions options) throws IOException {
-        List<List<Object>> rows = new ArrayList<>();
-        try (VortexReader reader = VortexReader.open(file);
-             ArrowReader arrow = ArrowExport.reader(reader, options, allocator)) {
-            while (arrow.loadNextBatch()) {
-                addRows(arrow.getVectorSchemaRoot(), rows);
-            }
-        }
-        return rows;
-    }
-
-    private static List<List<Object>> readJni(Expression filter) throws IOException {
-        List<List<Object>> rows = new ArrayList<>();
-        Scan scan = jniScan(filter);
-        while (scan.hasNext()) {
-            Partition partition = scan.next();
-            try (ArrowReader reader = partition.scanArrow(JNI_ALLOCATOR)) {
-                while (reader.loadNextBatch()) {
-                    addRows(reader.getVectorSchemaRoot(), rows);
-                }
-            }
-        }
-        return rows;
-    }
-
-    private static ArrowReader jniPartitionReader() {
-        return jniScan(null).next().scanArrow(JNI_ALLOCATOR);
-    }
-
-    private static Scan jniScan(Expression filter) {
-        var options = dev.vortex.api.ScanOptions.builder()
-                .projection(Expression.select(COLUMNS, Expression.root()));
-        if (filter != null) {
-            options.filter(filter);
-        }
-        return DataSource.open(SESSION, file.toAbsolutePath().toUri().toString())
-                .scan(JniScans.ordered(options.build()));
-    }
-
-    /// Each row as plain values: strings as `String`, binary as hex, so both sides compare by value.
-    private static void addRows(VectorSchemaRoot root, List<List<Object>> rows) {
-        for (int i = 0; i < root.getRowCount(); i++) {
-            List<Object> row = new ArrayList<>(COLUMNS.length);
-            for (String column : COLUMNS) {
-                FieldVector vector = root.getVector(column);
-                Object value = vector.isNull(i) ? null : vector.getObject(i);
-                if (value instanceof Text text) {
-                    value = text.toString();
-                } else if (value instanceof byte[] bytes) {
-                    value = HexFormat.of().formatHex(bytes);
-                }
-                row.add(value);
-            }
-            rows.add(row);
-        }
+        assertThat(rows).isEqualTo(limit);
     }
 }
