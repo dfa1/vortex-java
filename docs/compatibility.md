@@ -213,13 +213,18 @@ So a Java-written string column has no bound in its flat segments, as a Rust-wri
 zoned layout's stats table. A decimal column's min and max are decoded from the zone table too: `columnStats()` reports them and
 zone-map pruning uses them, compared by value at the column's scale.
 
+A primitive without nulls whose values are all equal but would not be smaller as a `vortex.constant` (its scalar's
+proto bytes, e.g. one or two small integers) stays `vortex.primitive` and carries only `is_constant`, as Rust's
+compressor checks for a constant before computing any other stat ([#709](https://github.com/dfa1/vortex-java/issues/709)).
+
 The nodes below the root follow the same table, plus three shapes of their own: a `vortex.sequence` carries
 `is_sorted` and `is_strict_sorted` (false for a falling step), the primitive values of ALP, ALP-RD and bit-packed
 patches carry `is_constant = false`, and the `vortex.bool` validity bitmap of a nullable primitive carries `is_constant`
 when every row is valid (or none is) and otherwise `min`, `max`, `sum` (the valid-row count) and `null_count`.
 `NodeStatsInteropIntegrationTest` compares every flat root, and the whole tree of the numeric columns, against
 vortex-jni. The string columns' children (FSST lengths and codes, whose values depend on the trained symbol
-table) are not covered, nor is the zone table of a column whose few bounds Rust's trained table compresses and ours does not.
+table) are not covered there; `ZoneTableFsstInteropIntegrationTest` compares the zone table of string columns whose
+bounds FSST compresses, its encodings, stats and buffers byte for byte ([#709](https://github.com/dfa1/vortex-java/issues/709)).
 Text is `vortex.varbinview` unless a scheme beats its size (`vortex.varbin` is a binary-only scheme, as in Rust), and that node carries `is_constant`, `null_count` and the size of its views
 ([#583](https://github.com/dfa1/vortex-java/issues/583)).
 

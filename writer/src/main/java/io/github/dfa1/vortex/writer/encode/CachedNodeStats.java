@@ -43,6 +43,16 @@ final class CachedNodeStats {
         };
     }
 
+    /// The stats of a primitive array without nulls whose values are all equal, left uncompressed.
+    /// Rust's compressor checks for a constant before computing any other stat and keeps the array
+    /// when `vortex.constant`, the scalar's proto bytes, is not smaller (`compress_as_constant`), as
+    /// for one or two small integers: only the constant flag is cached on it.
+    ///
+    /// @return the stats of an uncompressed constant primitive
+    static NodeStats ofUncompressedConstant() {
+        return new NodeStats(null, null, true, null, null, null, null, null);
+    }
+
     /// The stats of a `vortex.bool` array: constant when every bit is equal, and nothing else then; the
     /// packed size otherwise.
     ///
