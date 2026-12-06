@@ -9,11 +9,18 @@ import dev.vortex.api.VortexWriter;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
+import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.Chunk;
+import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
+import io.github.dfa1.vortex.reader.array.Array;
+import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
+import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.encode.NullableData;
 import org.apache.arrow.c.ArrowArray;
 import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
@@ -36,10 +43,15 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +78,9 @@ class CallerArenaInteropIntegrationTest {
     private static final ColumnName SMALL = ColumnName.of("small");
     private static final ColumnName PRICE = ColumnName.of("price");
     private static final ColumnName NAME = ColumnName.of("name");
+    private static final ColumnName N = ColumnName.of("n");
+    private static final ColumnName S = ColumnName.of("s");
+    private static final ColumnName WIDE = ColumnName.of("wide");
     private static final int BATCHES = 3;
     private static final int BATCH_ROWS = 30_000;
     private static final String[] NAMES = {"alpha", "beta", "gamma", "delta"};
@@ -113,33 +128,123 @@ class CallerArenaInteropIntegrationTest {
             materialized = scan(reader, arena);
         }
         arena.close();
-        MemorySegment segment = materialized.noise().getFirst();
+        MemorySegment view = materialized.noise().getFirst();
+        MemorySegment decoded = materialized.small().getFirst();
 
-        // When / Then
-        assertThatThrownBy(() -> segment.get(ValueLayout.JAVA_LONG_UNALIGNED, 0))
+        // When / Then: a view of the file and a buffer the scan decoded both die with the arena
+        assertThatThrownBy(() -> view.get(ValueLayout.JAVA_LONG_UNALIGNED, 0))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> decoded.get(ValueLayout.JAVA_INT_UNALIGNED, 0))
                 .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
     void readerWithoutCallerArenaStaysConfined(@TempDir Path tmp) throws Exception {
-        // Given: the default open, unchanged: its own confined arena
+        // Given: the default open and scan, unchanged: the reader's own confined arena
         Path file = tmp.resolve("confined.vortex");
         writeWithJni(file);
 
         try (VortexReader sut = VortexReader.open(file); ExecutorService other = Executors.newSingleThreadExecutor()) {
             // When
-            Future<Materialized> result = other.submit(() -> scan(sut, Arena.ofAuto()));
+            Future<Materialized> result = other.submit(() -> scan(sut, ScanOptions.all(), Arena.ofAuto()));
 
             // Then
             assertThatThrownBy(result::get).hasCauseInstanceOf(WrongThreadException.class);
         }
     }
 
+    @Test
+    void decodeChunkIntoCallerArenaOutlivesTheChunk(@TempDir Path tmp) throws Exception {
+        // Given: random access by chunk index, the path an engine reading splits by index takes
+        Path file = tmp.resolve("by-index.vortex");
+        writeWithJni(file);
+        List<List<Object>> expected = readJni(file);
+
+        try (Arena arena = Arena.ofShared(); VortexReader sut = VortexReader.open(file, arena)) {
+            MemorySegment result;
+            try (Chunk chunk = sut.decodeChunk(0, List.of(SMALL), arena)) {
+                result = chunk.column(SMALL).materialize(arena);
+            }
+
+            // When / Then: read after the chunk closed, on another thread
+            try (ExecutorService other = Executors.newSingleThreadExecutor()) {
+                List<Object> values = other.submit(() -> ints(List.of(result))).get();
+                assertThat(values).isEqualTo(expected.get(2).subList(0, values.size()));
+            }
+        }
+    }
+
+    /// The vortex-jni file above never reaches the shared-flat path: a column chunk spanning
+    /// several scan windows, decoded once and sliced without a copy, which the scan used to free as
+    /// it moved past. A vortex-java file with nullable strings beside wide numbers chunks its
+    /// columns differently and does; a filter adds the filtered-scan copies and nulls add validity.
+    @Test
+    void sharedFlatsNullsAndFilteredRowsOutliveChunksAndReader(@TempDir Path tmp) throws Exception {
+        // Given
+        Path file = tmp.resolve("flats.vortex");
+        Written written = writeWithJava(file);
+        long from = 20_000;
+        long to = 130_000;
+        List<MemorySegment> ids = new ArrayList<>();
+        List<MemorySegment> values = new ArrayList<>();
+        List<MemorySegment> validity = new ArrayList<>();
+        List<MemorySegment> wide = new ArrayList<>();
+
+        try (Arena arena = Arena.ofShared(); ExecutorService other = Executors.newSingleThreadExecutor()) {
+            VortexReader sut = VortexReader.open(file, arena);
+            ScanOptions options = ScanOptions.all().withArena(arena)
+                    .withFilter(ScanFilter.gte(ID, from).and(ScanFilter.lt(ID, to)));
+
+            // When: scanned on another thread, every chunk and the reader closed before reading back
+            other.submit(() -> {
+                try (ScanIterator chunks = sut.scan(options)) {
+                    while (chunks.hasNext()) {
+                        try (Chunk chunk = chunks.next()) {
+                            ids.add(chunk.column(ID).materialize(arena));
+                            Array n = chunk.column(N);
+                            values.add(n.materialize(arena));
+                            MemorySegment bits = null;
+                            if (n instanceof MaskedArray m && m.validity() != null) {
+                                bits = m.validity().materialize(arena);
+                            }
+                            validity.add(bits);
+                            wide.add(chunk.column(WIDE).materialize(arena));
+                        }
+                    }
+                }
+                return null;
+            }).get();
+            sut.close();
+
+            // Then
+            long rows = 0;
+            for (int c = 0; c < ids.size(); c++) {
+                for (long i = 0; i < ids.get(c).byteSize() / Long.BYTES; i++, rows++) {
+                    int row = (int) ids.get(c).getAtIndex(ValueLayout.JAVA_LONG_UNALIGNED, i);
+                    boolean valid = validity.get(c) == null
+                            || (validity.get(c).get(ValueLayout.JAVA_BYTE, i >>> 3) >> (i & 7) & 1) != 0;
+                    assertThat(valid).as("row %d valid", row).isEqualTo(written.valid()[row]);
+                    if (valid) {
+                        assertThat(values.get(c).getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i)).as("row %d", row)
+                                .isEqualTo(written.ints()[row]);
+                    }
+                    assertThat(wide.get(c).getAtIndex(ValueLayout.JAVA_LONG_UNALIGNED, i)).as("row %d wide", row)
+                            .isEqualTo(written.wide()[row]);
+                }
+            }
+            assertThat(rows).isEqualTo(to - from);
+        }
+    }
+
     // Materializes every column of every chunk into `arena`, closing each chunk right after.
     private static Materialized scan(VortexReader reader, Arena arena) {
+        return scan(reader, ScanOptions.all().withArena(arena), arena);
+    }
+
+    private static Materialized scan(VortexReader reader, ScanOptions options, Arena arena) {
         Materialized out = new Materialized(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(),
                 new ArrayList<>());
-        try (ScanIterator chunks = reader.scan(ScanOptions.all().withArena(arena))) {
+        try (ScanIterator chunks = reader.scan(options)) {
             while (chunks.hasNext()) {
                 try (Chunk chunk = chunks.next()) {
                     out.ids().add(chunk.column(ID).materialize(arena));
@@ -191,6 +296,49 @@ class CallerArenaInteropIntegrationTest {
             }
         }
         return out;
+    }
+
+    /// What [#writeWithJava(Path)] wrote, row by row.
+    private record Written(int[] ints, boolean[] valid, long[] wide) {
+    }
+
+    // 3 x 50k rows: id (the row number), n (a nullable small int, 1 in 10 null), s (nullable
+    // strings, which chunk on their own boundaries) and wide (random longs)
+    private static Written writeWithJava(Path file) throws IOException {
+        int batch = 50_000;
+        int rows = 3 * batch;
+        Random random = new Random(1);
+        int[] ints = new int[rows];
+        boolean[] valid = new boolean[rows];
+        String[] strings = new String[rows];
+        boolean[] stringValid = new boolean[rows];
+        long[] wide = new long[rows];
+        long[] ids = new long[rows];
+        for (int i = 0; i < rows; i++) {
+            ids[i] = i;
+            ints[i] = random.nextInt(1_000);
+            valid[i] = random.nextInt(10) != 0;
+            strings[i] = "https://example.com/item/" + random.nextInt(100_000) + "/x";
+            stringValid[i] = random.nextInt(7) != 0;
+            wide[i] = random.nextLong();
+        }
+        DType.Struct schema = new DType.Struct(List.of(ID, N, S, WIDE),
+                List.of(DTypes.I64, DTypes.I32.asNullable(), DTypes.UTF8.asNullable(), DTypes.I64), false);
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             io.github.dfa1.vortex.writer.VortexWriter writer =
+                     io.github.dfa1.vortex.writer.VortexWriter.create(channel, schema, WriteOptions.defaults())) {
+            for (int from = 0; from < rows; from += batch) {
+                int end = from + batch;
+                Map<ColumnName, Object> chunk = new LinkedHashMap<>();
+                chunk.put(ID, Arrays.copyOfRange(ids, from, end));
+                chunk.put(N, new NullableData(Arrays.copyOfRange(ints, from, end), Arrays.copyOfRange(valid, from, end)));
+                chunk.put(S, new NullableData(Arrays.copyOfRange(strings, from, end),
+                        Arrays.copyOfRange(stringValid, from, end)));
+                chunk.put(WIDE, Arrays.copyOfRange(wide, from, end));
+                writer.writeChunk(chunk);
+            }
+        }
+        return new Written(ints, valid, wide);
     }
 
     private static void writeWithJni(Path file) throws IOException {

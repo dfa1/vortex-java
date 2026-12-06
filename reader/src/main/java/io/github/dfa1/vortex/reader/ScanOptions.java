@@ -105,8 +105,10 @@ public final class ScanOptions {
     /// stays valid until `arena` closes, and from any thread when it is shared.
     ///
     /// Nothing is released per chunk, so scope `arena` to a unit of work (a split, a page), not to a
-    /// long-lived reader. The [ScanIterator] and its chunks still belong to the scanning thread;
-    /// only the memory is the caller's.
+    /// long-lived reader. A filtered scan holds more than it returns: every candidate chunk's
+    /// decoded columns stay, a chunk with no match included, and the matching rows are copied on
+    /// top. The [ScanIterator] and its chunks still belong to the scanning thread; only the memory
+    /// is the caller's.
     ///
     /// @param arena the arena decoded buffers are allocated in
     /// @return a copy decoding into `arena`
