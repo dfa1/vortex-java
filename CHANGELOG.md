@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- New `vortex-arrow` module exports scans as Apache Arrow vectors with Rust's default type mapping. ([#729](https://github.com/dfa1/vortex-java/issues/729))
 - `VortexReader.open(path, arena)`, `ScanOptions.withArena(arena)` and `VortexReader.decodeChunk(index, columns, arena)` put the file mapping and decoded buffers in an arena the caller owns, so every segment a read materializes stays valid, from any thread when the arena is shared, until the caller closes it. ([#769](https://github.com/dfa1/vortex-java/issues/769))
 
 ### Changed

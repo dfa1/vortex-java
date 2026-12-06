@@ -66,6 +66,9 @@ writer  — VortexWriter, WriteSummary, WriteRegistry, WriteOptions, ColumnEncod
           extension encoders
 csv, parquet, jdbc — import/export between Vortex files and CSV, Parquet, and JDBC sources
           (`jdbc` is the JDBC *import*; it is not the `jdbc:vortex:` driver)
+arrow   — Vortex→Apache Arrow export (`ArrowExport`: schema, one chunk, or a scan as an `ArrowReader`),
+          Rust `vortex-arrow`'s default mapping; depends on `reader` + `arrow-vector`, and Arrow needs
+          `--add-opens java.base/java.nio=ALL-UNNAMED`. Never build ADBC on the JDBC driver (#729)
 calcite — Apache Calcite SQL adapter over `.vortex` files (`VortexCalcite`, `VortexSchemaFactory`)
           with projection, filter, aggregate, sort and group push-down
 jdbc-driver — `jdbc:vortex:<dir>` JDBC driver (`VortexDriver`) over `calcite`, shipped as one
