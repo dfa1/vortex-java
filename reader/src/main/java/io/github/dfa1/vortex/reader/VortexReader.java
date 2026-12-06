@@ -103,12 +103,16 @@ public final class VortexReader implements VortexHandle {
     /// engine can build its own vectors over the segments `Array#materialize` returns (#769).
     ///
     /// Closing a shared arena synchronizes with every thread: scope one to a unit of work and
-    /// keep the reader open for it, rather than opening and closing per query.
+    /// keep the reader open for it, rather than opening and closing per query. A file rejected as
+    /// not valid Vortex is mapped before the check, and stays mapped until `arena` closes.
+    /// [#close()] leaves the reader usable while `arena` is open; do not rely on it.
     ///
     /// @param path  the file to open
     /// @param arena the arena the file is mapped into
     /// @return a reader over the file mapped into `arena`
     /// @throws IOException if the file cannot be read or is not a valid Vortex file
+    /// @throws IllegalStateException if `arena` is closed
+    /// @throws WrongThreadException if `arena` is confined to another thread
     public static VortexReader open(Path path, Arena arena) throws IOException {
         return open(path, ReadRegistry.loadAll(), LayoutRegistry.defaults(), arena);
     }
@@ -263,7 +267,8 @@ public final class VortexReader implements VortexHandle {
     /// returned [Chunk]'s own confined [java.lang.foreign.Arena].
     ///
     /// Lifetime: the returned [Chunk] owns a fresh arena; its arrays remain valid until the
-    /// chunk is closed (and while this reader stays open). Decoding the same chunk twice yields
+    /// chunk is closed (and while this reader stays open). To keep them past that, decode into an
+    /// arena you own with [#decodeChunk(int, List, Arena)]. Decoding the same chunk twice yields
     /// two independent chunks — closing one does not affect the other. Always close the chunk
     /// via try-with-resources.
     ///
@@ -276,11 +281,34 @@ public final class VortexReader implements VortexHandle {
     /// @throws VortexException if `chunkIndex` is out of bounds or a name in `columns` is not a
     ///         column of this file
     public Chunk decodeChunk(int chunkIndex, List<ColumnName> columns) {
+        return decodeChunk(chunkIndex, chunkOptions(columns));
+    }
+
+    /// [#decodeChunk(int, List)] decoding into `arena`, which the caller owns: closing the chunk
+    /// frees nothing, and its decoded buffers live until the caller closes `arena`, as with
+    /// [ScanOptions#withArena(Arena)]. With a reader from [#open(Path, Arena)] on the same arena,
+    /// every segment the chunk's arrays materialize stays valid until then (#769).
+    ///
+    /// @param chunkIndex zero-based chunk index in `[0, chunkCount())`
+    /// @param columns    column names to decode, or empty for all columns
+    /// @param arena      the arena decoded buffers are allocated in
+    /// @return a [Chunk] holding the decoded columns for that chunk
+    /// @throws VortexException if `chunkIndex` is out of bounds or a name in `columns` is not a
+    ///         column of this file
+    public Chunk decodeChunk(int chunkIndex, List<ColumnName> columns, Arena arena) {
+        return decodeChunk(chunkIndex, chunkOptions(columns).withArena(arena));
+    }
+
+    private ScanOptions chunkOptions(List<ColumnName> columns) {
         List<ColumnName> requested = List.copyOf(columns);
         validateColumns(requested);
-        ScanOptions options = requested.isEmpty()
-                ? ScanOptions.all()
-                : ScanOptions.columns(requested.toArray(new ColumnName[0]));
+        if (requested.isEmpty()) {
+            return ScanOptions.all();
+        }
+        return ScanOptions.columns(requested.toArray(new ColumnName[0]));
+    }
+
+    private Chunk decodeChunk(int chunkIndex, ScanOptions options) {
         try (ScanIterator iter = new ScanIterator(this, options)) {
             return iter.decodeChunkAt(chunkIndex);
         }

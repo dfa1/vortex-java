@@ -26,7 +26,9 @@ import java.util.function.IntFunction;
 /// A `Chunk` owns a confined [Arena] holding the decoded columnar buffers. The
 /// [Array] views returned by [#column(ColumnName)] and [#columns()] are zero-copy
 /// references into that arena (or into the underlying mmap region), valid only
-/// while this `Chunk` is open.
+/// while this `Chunk` is open. With [ScanOptions#withArena(Arena)] the buffers live in the
+/// caller's arena instead: closing the chunk frees nothing, and the segments its arrays
+/// materialize stay valid until the caller closes that arena.
 ///
 /// Columns are keyed by [ColumnName] — the validated name domain the file parser
 /// certifies at the read boundary, so every key here is policy-valid and unique.
@@ -46,7 +48,9 @@ import java.util.function.IntFunction;
 /// ```
 ///
 /// After [#close()], touching any previously-returned [Array] is undefined; FFM
-/// raises an [IllegalStateException] from its scope check. Calling
+/// raises an [IllegalStateException] from its scope check. (With a caller arena, read what you
+/// keep through the segments [Array] `materialize` returned, which stay valid; the chunk's
+/// arrays and lazily decoded columns are still not to be used after close.) Calling
 /// [ScanIterator#next()] while a prior `Chunk` is still open is rejected with
 /// [IllegalStateException] — the previous chunk must be closed first.
 public final class Chunk implements AutoCloseable {
@@ -260,7 +264,9 @@ public final class Chunk implements AutoCloseable {
     }
 
     /// Releases the chunk's [Arena]. After return all [Array] views obtained
-    /// from this chunk become invalid. Idempotent: subsequent calls are no-ops.
+    /// from this chunk become invalid. Idempotent: subsequent calls are no-ops. A chunk decoding
+    /// into the caller's arena ([ScanOptions#withArena(Arena)]) frees nothing here: what its
+    /// arrays materialized stays valid until the caller closes that arena.
     @Override
     public void close() {
         if (closed) {

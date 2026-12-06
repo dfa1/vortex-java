@@ -392,7 +392,8 @@ the mapped region.
 Which of the two a column lands in depends on its **encoding**, not its layout: a plain primitive
 column is a view of the mapping, a bit-packed, frame-of-reference or ALP one is decoded into the
 chunk's arena, and the same column can switch between them from one chunk to the next. Both arenas
-are confined to the scanning thread.
+are confined: the mapping to the thread that opened the reader, a chunk's arena to the thread that
+scanned it.
 
 ### Caller-owned arenas (zero-copy integration)
 
@@ -417,7 +418,11 @@ With both set, **every segment `Array#materialize` returns stays valid, from any
 caller closes the arena**, whichever encoding produced it. In exchange:
 
 - **Nothing is freed per chunk**: decoded buffers pile up until the arena closes, so scope one to a
-  unit of work (a split, a page), not to a long-lived reader.
+  unit of work (a split, a page), not to a long-lived reader. A filtered scan holds more than it
+  returns: it decodes each candidate chunk's columns to test them, keeps them even for a chunk with
+  no match, and copies the matching rows on top.
+- **A failed open stays mapped**: a file that is not valid Vortex is mapped into the arena before it
+  is rejected, and stays mapped until the arena closes (the file descriptor is released).
 - **Closing a shared arena synchronizes with every thread**: close one per split, never per chunk or
   per query.
 - **Both settings are needed**: with only the mapping arena, decoded buffers still die at
@@ -430,7 +435,8 @@ unchanged.
 ### Per-chunk lifetime: `Chunk implements AutoCloseable`
 
 `ScanIterator` implements `Iterator<Chunk>`. Each `Chunk` owns a confined `Arena`
-that holds its decoded columnar buffers; calling `chunk.close()` releases the arena.
+that holds its decoded columnar buffers; calling `chunk.close()` releases the arena
+(unless the scan decodes into a caller-owned arena, above, which `close()` leaves alone).
 The idiomatic pattern is nested try-with-resources:
 
 ```java

@@ -74,7 +74,9 @@ import java.util.function.LongPredicate;
 ///
 /// Each call to [#next()] returns a [Chunk] that owns a confined
 /// [Arena]; the caller closes it via try-with-resources. The iterator itself
-/// is also [AutoCloseable] — closing it releases any chunk still open.
+/// is also [AutoCloseable] — closing it releases any chunk still open. With
+/// [ScanOptions#withArena(Arena)], decoded buffers go into the caller's arena instead, and closing
+/// a chunk or the iterator frees none of them.
 ///
 /// Usage:
 /// ```java
@@ -150,15 +152,17 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     private boolean closed;
     // Coarse chunks that span several split windows are decoded once and cached here (keyed by
     // layout identity), each in its own confined arena so it can be released the moment the scan
-    // advances past its last covering window — see evictPassedFlats.
+    // advances past its last covering window — see evictPassedFlats. With a caller arena they live
+    // in it instead, since a window's slice is returned without a copy, and eviction frees nothing.
     private Map<Layout, CachedFlat> sharedFlats;
     // Per projected column, the covering flat of the most recently decoded window; drives eviction.
     private Layout[] lastCoveringFlats;
 
     /// A coarse covering flat decoded once and sliced across the windows it spans, together with
-    /// the confined [Arena] that owns its buffers (closed on eviction / iterator close).
+    /// the [Arena] that owns its buffers (closed on eviction / iterator close; a no-op for the
+    /// caller's arena).
     ///
-    /// @param arena the confined arena owning this flat's decoded buffers
+    /// @param arena the arena owning this flat's decoded buffers: a confined one, or the caller's
     /// @param array the decoded flat, sliced per window
     private record CachedFlat(Arena arena, Array array) {
     }
@@ -564,7 +568,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     }
 
     /// Decodes exactly the chunk at `chunkIndex` for the projected columns into a fresh
-    /// confined [Arena] owned by the returned [Chunk].
+    /// confined [Arena] owned by the returned [Chunk], or into the caller's arena when
+    /// [ScanOptions#withArena(Arena)] set one.
     ///
     /// Unlike [#next()] this is random access and does not advance the iterator: it ignores
     /// filter pruning and `ScanOptions.limit()`, decoding the chunk exactly as the raw layout
@@ -1071,7 +1076,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
 
     /// Decodes `flat` once into its own confined arena and caches it by identity, so a coarse chunk
     /// that covers several split windows is decoded a single time and then sliced per window. The
-    /// arena is released by [#evictPassedFlats] once the scan advances off the flat.
+    /// arena is released by [#evictPassedFlats] once the scan advances off the flat, unless it is
+    /// the caller's ([#outputArena()]), which keeps the flat until the caller closes it.
     private Array sharedCoveringFlat(Layout flat, DType dtype) {
         if (sharedFlats == null) {
             sharedFlats = new IdentityHashMap<>();

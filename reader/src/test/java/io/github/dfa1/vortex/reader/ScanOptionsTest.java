@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.foreign.Arena;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -92,6 +94,23 @@ class ScanOptionsTest {
         // When / Then
         assertThatThrownBy(() -> sut.withFilter(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> sut.withLimit(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> sut.withArena(null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void withArena_survivesTheOtherSetters() {
+        // Given: dropping the caller's arena on a later withXxx would silently fall back to
+        // per-chunk arenas, freeing buffers the caller was promised it owns
+        Arena arena = Arena.ofAuto();
+
+        // When
+        ScanOptions result = ScanOptions.all().withArena(arena)
+                .withColumns(ColumnName.of("a")).withFilter(ScanFilter.gte(ColumnName.of("a"), 1L))
+                .withLimit(ScanLimit.of(5));
+
+        // Then
+        assertThat(result.arena()).containsSame(arena);
+        assertThat(ScanOptions.all().arena()).isEmpty();
     }
 
     @ParameterizedTest
