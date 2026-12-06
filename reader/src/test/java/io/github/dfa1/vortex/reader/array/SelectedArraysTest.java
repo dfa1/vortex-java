@@ -324,6 +324,37 @@ class SelectedArraysTest {
     }
 
     @Test
+    void struct_keepsItsOwnValidityForTheSelectedRows() {
+        // Given: a nullable struct, row 1 null (bitmap 0b101); a filtered scan dropped it before #825
+        DType.Struct dtype = new DType.Struct(List.of(ColumnName.of("a")), List.of(DTypes.I64), true);
+        BoolArray validity = new MaterializedBoolArray(DTypes.BOOL, 3, MemorySegment.ofArray(new byte[]{0b101}));
+        Array struct = new StructArray(dtype, 3, List.of(TestArrays.longs(1, 2, 3)), validity);
+
+        // When
+        StructArray result = (StructArray) select(struct, rows(1, 2), ARENA);
+
+        // Then
+        assertThat(result.isValid(0)).isFalse();
+        assertThat(result.isValid(1)).isTrue();
+    }
+
+    @Test
+    void struct_limitedKeepsItsOwnValidity() {
+        // Given
+        DType.Struct dtype = new DType.Struct(List.of(ColumnName.of("a")), List.of(DTypes.I64), true);
+        BoolArray validity = new MaterializedBoolArray(DTypes.BOOL, 3, MemorySegment.ofArray(new byte[]{0b101}));
+        StructArray struct = new StructArray(dtype, 3, List.of(TestArrays.longs(1, 2, 3)), validity);
+
+        // When
+        StructArray result = (StructArray) struct.limited(2);
+
+        // Then
+        assertThat(result.length()).isEqualTo(2);
+        assertThat(result.isValid(0)).isTrue();
+        assertThat(result.isValid(1)).isFalse();
+    }
+
+    @Test
     void fixedSizeListOfNoElements_keepsTheSelectedRowCount() {
         // Given: three rows of zero elements each, which Rust accepts; the element mask keeps
         // nothing, so a copy that assumed some kept elements would fail

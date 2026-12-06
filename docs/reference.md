@@ -597,8 +597,9 @@ Supports leaves of `Bool`, `Primitive` (`F16` as Parquet's `FLOAT16`), `Utf8`, `
 `vortex.timestamp` extension over MILLIS/MICROS/NANOS resolution, flat or nested in `Struct` (a Parquet group),
 `List` and `FixedSizeList` (`LIST`) and `Map` (`MAP`, its key `REQUIRED`) columns, composable to any depth. Any other
 type throws `VortexException` naming the column (e.g. `emb.list.element`). A `FixedSizeList` re-imports as a `List`,
-since Parquet has no fixed-size list. A present struct whose every field is null exports as a null struct: the reader
-folds a struct's validity into its fields, so the two read the same. A struct, list or map whose name holds a `.`
+since Parquet has no fixed-size list. A struct read from a file keeps its own validity, so a present struct whose every
+field is null exports as such; a struct without one (built in memory) still exports such a row as a null struct. A
+struct, list or map whose name holds a `.`
 throws, since Parquet writers address those groups by dotted path.
 
 | Method                                                   | Notes                                                    |

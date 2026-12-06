@@ -47,15 +47,9 @@ public final class StructEncodingDecoder implements EncodingDecoder {
             }
 
             // Each field with its declared dtype: a nullable text field keeps its validity in its
-            // own encoding (FSST on its codes, VarBinView), which reads it only for a nullable dtype
-            if (nfields == 1) {
-                DType fieldDtype = structDtype.fieldTypes().getFirst();
-                ArrayNode fieldNode = ctx.node().children()[fieldOffset];
-                var fieldCtx = ctx.derive(fieldNode, fieldDtype, ctx.rowCount());
-                Array field = ctx.registry().decode(fieldCtx);
-                return structValidity != null ? new MaskedArray(field, structValidity) : field;
-            }
-
+            // own encoding (FSST on its codes, VarBinView), which reads it only for a nullable dtype.
+            // A struct of one field is a StructArray too, as Rust's: returning the lone field lost
+            // whether its outer mask was the struct's or the field's own (#825)
             List<Array> fieldArrays = new ArrayList<>(nfields);
             for (int i = 0; i < nfields; i++) {
                 ArrayNode fieldNode = ctx.node().children()[fieldOffset + i];
@@ -64,7 +58,7 @@ public final class StructEncodingDecoder implements EncodingDecoder {
                 Array field = ctx.registry().decode(fieldCtx);
                 fieldArrays.add(structValidity != null ? new MaskedArray(field, structValidity) : field);
             }
-            return new StructArray(structDtype, ctx.rowCount(), fieldArrays);
+            return new StructArray(structDtype, ctx.rowCount(), fieldArrays, structValidity);
         }
 
         if (numChildren == 1) {

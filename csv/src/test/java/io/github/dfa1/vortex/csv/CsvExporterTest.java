@@ -334,8 +334,7 @@ class CsvExporterTest {
         // ambiguous inside a JSON object). Written on the flat path with an explicit struct encoder:
         // StructEncodingEncoder wraps a NullableData field in the masked encoder, whereas the
         // recursive cascade does not yet accept nullable struct fields. A `region` sibling keeps the
-        // struct column off the single-column path; `label` needs two struct fields to survive decode
-        // (a one-field struct is unwrapped to its bare field by StructEncodingDecoder).
+        // struct column off the single-column path.
         Path vortex = tmp.resolve("nullfield.vortex");
         DType.Struct inner = new DType.Struct(
                 List.of(ColumnName.of("id"), ColumnName.of("label")),

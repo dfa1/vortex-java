@@ -206,33 +206,18 @@ class InspectorRenderTest {
         }
 
         @Test
-        void multiFieldNonStructStatsArrayThrows() {
+        void nonStructStatsArrayThrows() {
             try (Arena arena = Arena.ofConfined()) {
-                // Given — a multi-field stats schema but a non-struct payload
-                DType.Struct statsDtype = new DType.Struct(List.of(ColumnName.of("min"), ColumnName.of("max")), List.of(I64, I64), false);
+                // Given — a non-struct payload: every stats table, one stat or many, decodes to a
+                // StructArray (#825), so anything else is a bug
+                DType.Struct statsDtype = new DType.Struct(
+                        List.of(ColumnName.of("null_count")), List.of(new DType.Primitive(PType.U64, true)), false);
                 Array notAStruct = ArrayFixtures.longs(arena, 1L);
 
                 // When / Then
                 assertThatThrownBy(() -> InspectorRender.formatStatsArray(notAStruct, statsDtype))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessageContaining("not a struct");
-            }
-        }
-
-        @Test
-        void singleFieldStatsArrayRendersBareField() {
-            try (Arena arena = Arena.ofConfined()) {
-                // Given — a single-field (NULL_COUNT-only) stats table decodes to the bare field,
-                // not a StructArray; the renderer must still render it
-                DType.Struct statsDtype = new DType.Struct(
-                        List.of(ColumnName.of("null_count")), List.of(new DType.Primitive(PType.U64, true)), false);
-                Array oneStat = ArrayFixtures.longs(arena, 0L, 2L);
-
-                // When
-                List<String> rows = InspectorRender.formatStatsArray(oneStat, statsDtype);
-
-                // Then one row per zone, each showing the stat
-                assertThat(rows).containsExactly("null_count=0", "null_count=2");
             }
         }
     }

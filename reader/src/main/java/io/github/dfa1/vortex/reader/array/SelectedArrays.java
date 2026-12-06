@@ -91,7 +91,11 @@ public final class SelectedArrays {
                 for (int i = 0; i < s.fieldCount(); i++) {
                     fields.add(select(s.field(i), mask, offset, arena));
                 }
-                yield new StructArray((DType.Struct) s.dtype(), n, fields);
+                BoolArray validity = null;
+                if (s.validity() != null) {
+                    validity = (BoolArray) select(s.validity(), mask, offset, arena);
+                }
+                yield new StructArray((DType.Struct) s.dtype(), n, fields, validity);
             }
             case FixedSizeListArray a -> {
                 // a row's elements sit at row * fixedSize, so keep those element rows
