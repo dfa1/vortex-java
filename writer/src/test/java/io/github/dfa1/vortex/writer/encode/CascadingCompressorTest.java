@@ -30,6 +30,7 @@ import io.github.dfa1.vortex.writer.WriteRegistry;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
@@ -269,6 +270,23 @@ class CascadingCompressorTest {
             NodeStats root = result.rootNode().stats();
             assertThat(root.min()).isNotNull().isEqualTo(expected.min());
             assertThat(root.max()).isNotNull().isEqualTo(expected.max());
+        }
+
+        @Test
+        void constantPrimitive_keptUncompressed_carriesOnlyTheConstantFlag() {
+            // Given — two equal U8 values, as many bytes as the constant's proto scalar: Rust checks for
+            // a constant before any other stat and keeps the array, so only that flag is cached on it
+            // (#709: the patch values of a zone table's FSST lengths)
+            List<EncodingEncoder> codecs = new ArrayList<>(ALL_CODECS);
+            codecs.addFirst(new ConstantEncodingEncoder());
+            CascadingCompressor sut = new CascadingCompressor(codecs);
+
+            // When
+            EncodeResult result = sut.encode(DTypes.U8, new byte[]{48, 48}, ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_PRIMITIVE);
+            assertThat(result.rootNode().stats()).isEqualTo(CachedNodeStats.ofUncompressedConstant());
         }
 
         @Test

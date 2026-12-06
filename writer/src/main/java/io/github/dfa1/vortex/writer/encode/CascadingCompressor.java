@@ -424,11 +424,18 @@ public final class CascadingCompressor {
         if (!(dtype instanceof DType.Primitive)) {
             return NodeStats.NONE;
         }
+        long nullCount = data instanceof NullableData nullable ? nullable.nullCount() : 0L;
+        PType ptype = ((DType.Primitive) dtype).ptype();
+        if (nullCount == 0 && root.equals(EncodingId.VORTEX_PRIMITIVE) && RowCount.of(data) > 0) {
+            Object values = data instanceof NullableData nullable ? nullable.validValues() : data;
+            if (SimdOperationsSupport.preferred().allEqual(values, ptype)) {
+                return CachedNodeStats.ofUncompressedConstant();
+            }
+        }
         MinMax bounds = null;
-        if (((DType.Primitive) dtype).ptype().isInteger()) {
+        if (ptype.isInteger()) {
             bounds = integerBounds((DType.Primitive) dtype, data, input);
         }
-        long nullCount = data instanceof NullableData nullable ? nullable.nullCount() : 0L;
         return CachedNodeStats.of(dtype, root, bounds == null ? null : bounds.min(), bounds == null ? null : bounds.max(),
                 RowCount.of(data), nullCount);
     }
