@@ -5,8 +5,10 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.array.Array;
+import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ChunkedArrayCombiner;
 import io.github.dfa1.vortex.reader.array.ChunkedBoolArray;
+import io.github.dfa1.vortex.reader.array.LazyConstantBoolArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 
 import java.lang.foreign.MemorySegment;
@@ -139,6 +141,30 @@ public final class ChunkedEncodingDecoder implements EncodingDecoder {
             }
             wrappedFields.add(wrap(fieldChunks, fieldDtype, totalRows));
         }
-        return new StructArray(struct, totalRows, wrappedFields);
+        return new StructArray(struct, totalRows, wrappedFields, chunkedValidity(chunks));
+    }
+
+    /// The structs' own validities, chunk after chunk: `null` when no chunk has a null struct, a
+    /// chunk without nulls standing in as all valid.
+    private static BoolArray chunkedValidity(List<Array> chunks) {
+        boolean anyNulls = false;
+        for (Array chunk : chunks) {
+            anyNulls |= ((StructArray) chunk).validity() != null;
+        }
+        if (!anyNulls) {
+            return null;
+        }
+        List<BoolArray> validities = new ArrayList<>(chunks.size());
+        long rows = 0;
+        for (Array chunk : chunks) {
+            StructArray struct = (StructArray) chunk;
+            BoolArray validity = struct.validity();
+            if (validity == null) {
+                validity = new LazyConstantBoolArray(DTypes.BOOL, struct.length(), true);
+            }
+            validities.add(validity);
+            rows += struct.length();
+        }
+        return ChunkedBoolArray.of(DTypes.BOOL, rows, validities);
     }
 }

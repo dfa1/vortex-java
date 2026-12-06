@@ -1154,7 +1154,11 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 for (int i = 0; i < s.fieldCount(); i++) {
                     slicedFields.add(sliceArray(s.field(i), offset, length, sd.fieldTypes().get(i)));
                 }
-                yield new StructArray(sd, length, slicedFields);
+                BoolArray validity = null;
+                if (s.validity() != null) {
+                    validity = (BoolArray) sliceArray(s.validity(), offset, length, DTypes.BOOL);
+                }
+                yield new StructArray(sd, length, slicedFields, validity);
             }
             case ListArray a -> {
                 // Offsets store absolute positions into the shared elements array, so only the

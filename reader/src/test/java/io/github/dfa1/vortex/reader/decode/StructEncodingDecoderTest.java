@@ -9,10 +9,13 @@ import io.github.dfa1.vortex.core.testing.TestSegments;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.LongArray;
+import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -46,6 +49,49 @@ class StructEncodingDecoderTest {
         StructArray struct = (StructArray) result;
         assertThat(((LongArray) struct.field(0)).getLong(0)).isEqualTo(1);
         assertThat(((LongArray) struct.field(1)).getLong(1)).isEqualTo(40);
+    }
+
+    @Test
+    void decode_oneField_returnsStructArray() {
+        // Given — a one-field struct: it used to decode to its lone field, so a reader could not
+        // tell the struct's mask from the field's own (#825)
+        MemorySegment[] segs = {TestSegments.leLongs(1, 2)};
+
+        // When
+        Array result = decode(structOf("a"), 2, segs, primitiveNode(0));
+
+        // Then
+        assertThat(result).isInstanceOfSatisfying(StructArray.class, struct -> {
+            assertThat(struct.fieldCount()).isEqualTo(1);
+            assertThat(struct.validity()).isNull();
+            assertThat(((LongArray) struct.field(0)).getLong(1)).isEqualTo(2);
+        });
+    }
+
+    @ParameterizedTest(name = "fields: {0}")
+    @ValueSource(ints = {1, 2})
+    void decode_nullableStruct_keepsItsOwnValidity(int fields) {
+        // Given — rows 0 and 2 valid, row 1 a null struct (bitmap 0b101), one or two i64 fields
+        MemorySegment[] segs = {MemorySegment.ofArray(new byte[]{0b101}), TestSegments.leLongs(10, 20, 30),
+            TestSegments.leLongs(40, 50, 60)};
+        ArrayNode validity = new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{0});
+        DType.Struct dtype = structOf("a");
+        ArrayNode[] children = {validity, primitiveNode(1)};
+        if (fields == 2) {
+            dtype = structOf("a", "b");
+            children = new ArrayNode[]{validity, primitiveNode(1), primitiveNode(2)};
+        }
+        DType.Struct nullable = new DType.Struct(dtype.fieldNames(), dtype.fieldTypes(), true);
+
+        // When
+        StructArray result = (StructArray) decode(nullable, 3, segs, children);
+
+        // Then — the struct's nulls are its own, and each field still sees them
+        assertThat(result.isValid(0)).isTrue();
+        assertThat(result.isValid(1)).isFalse();
+        assertThat(result.isValid(2)).isTrue();
+        assertThat(result.field(0)).isInstanceOfSatisfying(MaskedArray.class,
+                field -> assertThat(field.isValid(1)).isFalse());
     }
 
     /// Malformed-input cases for `vortex.struct` (AGENTS.md §Security contract, ADR 0003).

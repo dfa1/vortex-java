@@ -8,25 +8,56 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.util.List;
 
-/// Decoded struct array: holds one [Array] per field, keyed by position.
+/// Decoded struct array: one [Array] per field, keyed by position, and the struct's own validity.
 ///
-/// Returned by [io.github.dfa1.vortex.reader.decode.StructEncodingDecoder] when decoding a
-/// multi-field `vortex.struct` segment (all columns packed into one flat).
+/// As Rust's `StructArray`, a nullable struct keeps its validity on the struct, so a null struct
+/// row is not mistaken for a struct whose fields are all null. Each field of a nullable struct is
+/// also masked with the struct's validity, so a reader of one field sees the struct's nulls too.
+///
+/// Returned for every struct, one field or many, by
+/// [io.github.dfa1.vortex.reader.decode.StructEncodingDecoder] and the struct layout decoder.
 public final class StructArray implements Array {
 
     private final DType.Struct dtype;
     private final long length;
     private final List<Array> fields;
+    private final BoolArray validity;
 
-    /// Creates a new `StructArray` from the given field arrays.
+    /// Creates a struct array with no nulls of its own.
     ///
     /// @param dtype  struct dtype providing field names and types
     /// @param length number of rows (all field arrays must have the same length)
     /// @param fields per-field arrays in the same order as `dtype.fieldTypes()`
     public StructArray(DType.Struct dtype, long length, List<Array> fields) {
+        this(dtype, length, fields, null);
+    }
+
+    /// Creates a struct array.
+    ///
+    /// @param dtype    struct dtype providing field names and types
+    /// @param length   number of rows (all field arrays must have the same length)
+    /// @param fields   per-field arrays in the same order as `dtype.fieldTypes()`
+    /// @param validity the struct's own validity, or `null` when every row is valid
+    public StructArray(DType.Struct dtype, long length, List<Array> fields, BoolArray validity) {
         this.dtype = dtype;
         this.length = length;
         this.fields = List.copyOf(fields);
+        this.validity = validity;
+    }
+
+    /// Returns the struct's own validity, or `null` when every row is valid.
+    ///
+    /// @return the validity bitmap, or `null` when no struct row is null
+    public BoolArray validity() {
+        return validity;
+    }
+
+    /// Returns `true` if the struct at row `i` is not null.
+    ///
+    /// @param i zero-based row index
+    /// @return `true` if the struct at `i` is valid
+    public boolean isValid(long i) {
+        return validity == null || validity.getBoolean(i);
     }
 
     @Override
@@ -70,7 +101,12 @@ public final class StructArray implements Array {
 
     @Override
     public Array limited(long rows) {
-        return new StructArray(dtype, rows, fields.stream().map(f -> Array.limited(f, rows)).toList());
+        BoolArray limitedValidity = null;
+        if (validity != null) {
+            limitedValidity = new OffsetBoolArray(validity.dtype(), rows, validity, 0);
+        }
+        return new StructArray(dtype, rows, fields.stream().map(f -> Array.limited(f, rows)).toList(),
+                limitedValidity);
     }
 
     /// Always throws: a struct has one segment per field, not a single primary

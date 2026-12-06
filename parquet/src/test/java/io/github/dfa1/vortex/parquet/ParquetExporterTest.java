@@ -762,11 +762,11 @@ class ParquetExporterTest {
             }
         }
 
-        /// Pins a known limitation: the reader folds a struct's validity into its fields, so a
-        /// present struct whose every field is null cannot be told from a null struct, and exports
-        /// as one (the reading `CsvExporter` takes too).
+        /// A present struct whose every field is null stays present: the struct read from the file
+        /// keeps its own validity (#825). It used to export as a null struct, the reader having
+        /// folded the struct's validity into its fields.
         @Test
-        void presentStructWithEveryFieldNull_exportsAsNullStruct(@TempDir Path tmp) throws Exception {
+        void presentStructWithEveryFieldNull_exportsAsPresentStruct(@TempDir Path tmp) throws Exception {
             // Given — row 0 is a present struct holding {null, null}
             DType.Struct type = new DType.Struct(List.of(ColumnName.of("a"), ColumnName.of("b")),
                     List.of(new DType.Utf8(true), DTypes.I32.asNullable()), true);
@@ -784,7 +784,9 @@ class ParquetExporterTest {
             try (ParquetFileReader reader = ParquetFileReader.open(InputFile.of(parquet));
                  RowReader rows = reader.buildRowReader().build()) {
                 rows.next();
-                assertThat(rows.isNull("s")).isTrue();
+                assertThat(rows.isNull("s")).isFalse();
+                assertThat(rows.getStruct("s").isNull("a")).isTrue();
+                assertThat(rows.getStruct("s").isNull("b")).isTrue();
                 rows.next();
                 assertThat(rows.getStruct("s").getString("a")).isEqualTo("x");
             }

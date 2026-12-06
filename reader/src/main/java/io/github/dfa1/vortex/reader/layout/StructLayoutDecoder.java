@@ -58,6 +58,6 @@ final class StructLayoutDecoder implements LayoutDecoder {
             Array field = ctx.decodeChild(children.get(fieldOffset + i), fieldTypes.get(i));
             fields.add(validity != null ? new MaskedArray(field, validity) : field);
         }
-        return new StructArray(structDtype, layout.rowCount(), fields);
+        return new StructArray(structDtype, layout.rowCount(), fields, validity);
     }
 }

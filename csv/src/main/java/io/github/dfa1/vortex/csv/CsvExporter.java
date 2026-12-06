@@ -231,8 +231,7 @@ public final class CsvExporter {
             // field, same rule as a MaskedArray null row.
             case NullArray _ -> "";
             // Nested struct column: render the whole row as a JSON object cell, unless the row is
-            // itself null (a null struct row is decoded as every field masked invalid, never as the
-            // StructArray being wrapped once), which exports as an empty field like any other null.
+            // itself null (isNullStructRow), which exports as an empty field like any other null.
             case StructArray sa -> isNullStructRow(sa, rowIdx) ? "" : jsonObject(sa, rowIdx);
             // A union row renders as the value of the variant it selects.
             case UnionArray ua -> ua.isValid(rowIdx) ? cellValue(ua.variant(ua.variantIndex(rowIdx)), rowIdx) : "";
@@ -260,20 +259,18 @@ public final class CsvExporter {
         return sb.toString();
     }
 
-    /// Whether the struct row `rowIdx` should be treated as a null struct row. This detects "every
-    /// field is a [MaskedArray] invalid at this row" and treats that as a null struct; a struct with
-    /// no fields, or any field that is not maskable/valid, is never a null row.
+    /// Whether the struct row `rowIdx` should be treated as a null struct row.
     ///
-    /// The check is **exact** for struct-level-validity sources: `StructEncodingDecoder` represents a
-    /// null struct row by wrapping every field (including non-nullable ones) in a [MaskedArray] that
-    /// shares one struct-level validity bitmap, so all-fields-invalid means exactly "the row is null".
-    /// For sources that only carry per-field validity it is an accepted **approximation** — a row
-    /// where every field independently happens to be null is indistinguishable, on the wire, from a
-    /// genuinely null row, and we pick the empty-cell interpretation. The distinction is moot in
-    /// practice: `StructEncodingEncoder` cannot currently emit struct-level validity, so every null
-    /// struct row this codebase produces already has the all-fields-invalid shape. This choice matches
-    /// the parquet oracle's empty-cell rendering for the known conformance case (Raincloud `oasst1`).
+    /// A struct that carries its own validity (a nullable struct read from a file, #825) answers
+    /// exactly: a present struct whose fields all happen to be null is not a null row. A struct
+    /// without one falls back to "every field is a [MaskedArray] invalid at this row", an accepted
+    /// approximation that matches the parquet oracle's empty-cell rendering for the known
+    /// conformance case (Raincloud `oasst1`); a struct with no fields, or any field that is not
+    /// maskable/valid, is never a null row.
     private static boolean isNullStructRow(StructArray struct, long rowIdx) {
+        if (struct.validity() != null) {
+            return !struct.isValid(rowIdx);
+        }
         int fieldCount = struct.fieldCount();
         if (fieldCount == 0) {
             return false;

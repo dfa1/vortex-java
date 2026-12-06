@@ -440,24 +440,22 @@ public final class ParquetExporter {
         return next;
     }
 
-    /// The fields of a struct column. The `vortex.struct` decoder returns a one-field struct as its
-    /// lone field (masked with the struct's validity), so an array of another shape is that field.
+    /// The fields of a struct column: every struct decodes to a [StructArray], one field or many.
     private static StructArray structOf(DType.Struct type, Array array) {
         if (unmasked(array) instanceof StructArray struct
                 && ((DType.Struct) struct.dtype()).fieldNames().equals(type.fieldNames())) {
             return struct;
         }
-        if (type.fieldTypes().size() != 1) {
-            throw new VortexException("struct column decoded to " + array.getClass().getSimpleName());
-        }
-        return new StructArray(type, array.length(), List.of(array));
+        throw new VortexException("struct column decoded to " + array.getClass().getSimpleName());
     }
 
-    /// Whether struct row `row` is null. A [StructArray] carries no validity of its own: the decoder
-    /// masks every field with it, so a row where every field is masked invalid is a null struct. A
-    /// row whose fields are each null on their own reads the same; `CsvExporter` takes the same
-    /// reading.
+    /// Whether struct row `row` is null. A struct read from a file carries its own validity (#825),
+    /// which answers exactly. One without falls back to "every field is masked invalid", the
+    /// reading `CsvExporter` takes too.
     private static boolean allFieldsNull(StructArray struct, int row) {
+        if (struct.validity() != null) {
+            return !struct.isValid(row);
+        }
         for (int f = 0; f < struct.fieldCount(); f++) {
             if (!(struct.field(f) instanceof MaskedArray) || isValid(struct.field(f), row)) {
                 return false;
