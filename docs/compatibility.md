@@ -217,9 +217,11 @@ A primitive without nulls whose values are all equal but would not be smaller as
 proto bytes, e.g. one or two small integers) stays `vortex.primitive` and carries only `is_constant`, as Rust's
 compressor checks for a constant before computing any other stat ([#709](https://github.com/dfa1/vortex-java/issues/709)).
 
-The nodes below the root follow the same table, plus three shapes of their own: a `vortex.sequence` carries
+The nodes below the root follow the same table, plus four shapes of their own: a `vortex.sequence` carries
 `is_sorted` and `is_strict_sorted` (false for a falling step), the primitive values of ALP, ALP-RD and bit-packed
-patches carry `is_constant = false`, and the `vortex.bool` validity bitmap of a nullable primitive carries `is_constant`
+patches carry `is_constant = false`, the indices of bit-packed patches (not ALP's) carry `min`, `max` and `null_count`,
+which Rust's `compress_patches` computes to narrow them, unless narrowing shrinks their type below the one picked
+by the array's length (U8 under 255 values, U16 under 65,535, else U32), as that cast builds a new array ([#821](https://github.com/dfa1/vortex-java/issues/821)), and the `vortex.bool` validity bitmap of a nullable primitive carries `is_constant`
 when every row is valid (or none is) and otherwise `min`, `max`, `sum` (the valid-row count) and `null_count`.
 `NodeStatsInteropIntegrationTest` compares every flat root, and the whole tree of the numeric columns, against
 vortex-jni. The string columns' children (FSST lengths and codes, whose values depend on the trained symbol

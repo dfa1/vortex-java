@@ -14,11 +14,13 @@ import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.decode.TestRegistry;
 import io.github.dfa1.vortex.core.proto.ProtoBitPackedMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.reader.decode.BitpackedEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.PrimitiveEncodingDecoder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.foreign.Arena;
@@ -35,6 +37,42 @@ class BitpackedEncodingEncoderTest {
     // Patches decode through their primitive children, and a width saving under two bits stays a
     // vortex.primitive (Rust 0.96's MIN_BITS_SAVED), so decode dispatches on the node's id.
     private static final ReadRegistry REGISTRY = TestRegistry.ofDecoders(DECODER, new PrimitiveEncodingDecoder());
+
+    @ParameterizedTest
+    @CsvSource({"1, U8", "254, U8", "255, U16", "65534, U16", "65535, U32", "2147483647, U32"})
+    void gatheredIndexType_isPickedByTheArrayLength_asRustGathersPatches(int length, PType expected) {
+        // Given / When — Rust compares the length strictly below u8::MAX and u16::MAX
+        PType result = BitpackedEncodingEncoder.gatheredIndexType(length);
+
+        // Then
+        assertThat(result).isEqualTo(expected);
+    }
+
+    @Test
+    void patchIndexStats_whenNarrowingKeepsTheGatheredType_areTheBoundsAndNoNulls() {
+        // Given — 20,000 values gather U16 indices, and a largest index of 19,982 still needs U16
+        long[] indices = {13, 500, 19_982};
+
+        // When
+        NodeStats result = BitpackedEncodingEncoder.patchIndexStats(indices, 20_000, PType.U16);
+
+        // Then
+        assertThat(result).isEqualTo(new NodeStats(ProtoScalarValue.ofUint64Value(13L),
+                ProtoScalarValue.ofUint64Value(19_982L), null, null, null, 0L, null, null));
+    }
+
+    @Test
+    void patchIndexStats_whenNarrowingShrinksTheType_areNone() {
+        // Given — 20,000 values gather U16 indices, but a largest index of 194 fits U8: Rust's cast to
+        // U8 builds a new array, without the stats computed on the U16 one
+        long[] indices = {0, 97, 194};
+
+        // When
+        NodeStats result = BitpackedEncodingEncoder.patchIndexStats(indices, 20_000, PType.U8);
+
+        // Then
+        assertThat(result).isEqualTo(NodeStats.NONE);
+    }
 
     static Stream<Arguments> u32Arrays() {
         return Stream.of(

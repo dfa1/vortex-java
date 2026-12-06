@@ -232,10 +232,52 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
         PatchBuffers patchBuffers = PatchBuffers.of(patchIdx, n, ctx);
         List<EncodedBuffer> buffers = new ArrayList<>(List.of(EncodedBuffer.of(packed, ptype)));
         EncodeNode[] patchNodes = patchBuffers.append(patchVal, ptype, buffers, ctx);
+        patchNodes[0] = patchNodes[0].withStats(patchIndexStats(patchIdx, n, patchBuffers.indexType()));
         byte[] metaBytes = new ProtoBitPackedMetadata(bitWidth, 0, patchBuffers.meta(numPatches)).encode();
         EncodeNode root = new EncodeNode(EncodingId.FASTLANES_BITPACKED, MemorySegment.ofArray(metaBytes),
                 patchNodes, new int[]{0});
         return new EncodeResult(root, buffers, statsMin, statsMax);
+    }
+
+    /// The stats Rust leaves on the patch indices of a bit-packed array (#821). They come from two steps:
+    ///
+    /// 1. `gather_patches` stores the indices in a type picked by the array's length
+    ///    ([#gatheredIndexType(int)]).
+    /// 2. `compress_patches` narrows them to the smallest unsigned type that holds the largest index.
+    ///    Finding that type computes the indices' min, max and null count, which Rust caches on the array.
+    ///
+    /// When the narrowed type is the gathered one, Rust keeps the same array, and the stats with it.
+    /// When it is smaller, the cast builds a new array, which has none.
+    ///
+    /// @param indices     the patch positions, ascending, at least one
+    /// @param length      the number of values in the bit-packed array
+    /// @param narrowed    the type the indices are written in, the narrowest that holds the largest
+    /// @return min, max and a null count of 0, or [NodeStats#NONE] when the indices were narrowed
+    static NodeStats patchIndexStats(long[] indices, int length, PType narrowed) {
+        if (narrowed != gatheredIndexType(length)) {
+            return NodeStats.NONE;
+        }
+        // ascending, so the first index is the smallest and the last the largest
+        ProtoScalarValue min = ProtoScalarValue.ofUint64Value(indices[0]);
+        ProtoScalarValue max = ProtoScalarValue.ofUint64Value(indices[indices.length - 1]);
+        long nullCount = 0;
+        return new NodeStats(min, max, null, null, null, nullCount, null, null);
+    }
+
+    /// The type Rust's `gather_patches` stores patch indices in, by the array's length
+    /// (`bitpack_compress/global.rs`): U8 under 255 values, U16 under 65,535, else U32 (an `int`
+    /// length never reaches Rust's U64).
+    ///
+    /// @param length the number of values in the bit-packed array
+    /// @return the index type before narrowing
+    static PType gatheredIndexType(int length) {
+        if (length < 0xFF) {
+            return PType.U8;
+        }
+        if (length < 0xFFFF) {
+            return PType.U16;
+        }
+        return PType.U32;
     }
 
     /// Picks the bit-width that minimizes `packed_bytes + exceptions_bytes`.
