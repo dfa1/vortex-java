@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Every dictionary keeps delta and zigzag off its codes and run-end and RLE off its values, as vortex does. ([#809](https://github.com/dfa1/vortex-java/issues/809))
 ### Fixed
+- A scan over an F16 column no longer fails with "cannot slice shared array" when the file's columns are chunked on different boundaries. ([#834](https://github.com/dfa1/vortex-java/issues/834))
 - A nullable struct keeps its own validity when read, so a null struct row is no longer read as a struct of null fields, and a one-field struct reads as a struct. ([#825](https://github.com/dfa1/vortex-java/issues/825))
 - Files written by vortex 0.96 read again: an array with no metadata, such as a string column with 8-bit offsets, no longer fails with "missing metadata". ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A dictionary column whose codes are not integers, or are nullable under a non-nullable column, is refused when the file opens, as vortex 0.96 refuses it, instead of being read with guessed codes. ([#808](https://github.com/dfa1/vortex-java/pull/808))

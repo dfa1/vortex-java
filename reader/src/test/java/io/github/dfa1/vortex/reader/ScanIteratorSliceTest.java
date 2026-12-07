@@ -6,6 +6,8 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DictIntArray;
+import io.github.dfa1.vortex.reader.array.Float16Array;
+import io.github.dfa1.vortex.reader.array.MaterializedFloat16Array;
 import io.github.dfa1.vortex.reader.array.TestArrays;
 import io.github.dfa1.vortex.reader.array.IntArray;
 import io.github.dfa1.vortex.reader.array.LazyConstantDecimalArray;
@@ -19,7 +21,9 @@ import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
 import io.github.dfa1.vortex.reader.array.UnionArray;
 import org.junit.jupiter.api.Test;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -66,6 +70,25 @@ class ScanIteratorSliceTest {
         assertThat(result.values()).isSameAs(pool);
         assertThat(result.codes().segmentIfPresent()).hasValueSatisfying(seg -> assertThat(seg.byteSize()).isEqualTo(6));
         assertThat(result.fold(0, (acc, v) -> acc * 100 + v)).isEqualTo(102020);
+    }
+
+    @Test
+    void float16_slicesToTheWindowAndMaterializesItsBits() {
+        // Given: an F16 column decoded once and cut into windows; it had no case here, so any scan
+        // whose columns chunk on different boundaries threw on an F16 column
+        MemorySegment buf = MemorySegment.ofArray(new short[]{
+                Float.floatToFloat16(1.5f), Float.floatToFloat16(-2f), Float.floatToFloat16(0.25f)});
+        var full = new MaterializedFloat16Array(DTypes.F16, 3, buf);
+
+        // When
+        var result = (Float16Array) ScanIterator.sliceArray(full, 1, 2, DTypes.F16);
+
+        // Then
+        assertThat(result.length()).isEqualTo(2);
+        assertThat(result.getFloat(0)).isEqualTo(-2f);
+        assertThat(result.getFloat(1)).isEqualTo(0.25f);
+        assertThat(result.materialize(Arena.ofAuto()).toArray(ValueLayout.JAVA_SHORT))
+                .containsExactly(Float.floatToFloat16(-2f), Float.floatToFloat16(0.25f));
     }
 
     @Test

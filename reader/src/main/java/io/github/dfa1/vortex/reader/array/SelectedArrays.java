@@ -61,6 +61,7 @@ public final class SelectedArrays {
             case OffsetByteArray o -> select(o.inner(), mask, offset + o.offset(), arena);
             case OffsetDoubleArray o -> select(o.inner(), mask, offset + o.offset(), arena);
             case OffsetFloatArray o -> select(o.inner(), mask, offset + o.offset(), arena);
+            case OffsetFloat16Array o -> select(o.inner(), mask, offset + o.offset(), arena);
             case OffsetBoolArray o -> select(o.inner(), mask, offset + o.offset(), arena);
             case VarBinSlicedArray s -> select(s.inner(), mask, offset + s.offset(), arena);
             // A dictionary keeps its value pool and selects its codes, so the compute kernels'
