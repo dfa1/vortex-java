@@ -105,14 +105,17 @@ final class ArrowOracle {
         long limit = options.limit().map(ScanLimit::rows).orElse(Long.MAX_VALUE);
         try (VortexReader reader = VortexReader.open(file);
              BufferAllocator allocator = new RootAllocator();
-             Scan jniScan = jniScan(file, options, (DType.Struct) reader.dtype())) {
+             Scan jniScan = jniScan(file, options, (DType.Struct) reader.dtype());
+             // vortex-java's export first: an Arrow Java extension type it exports (arrow.uuid's
+             // UuidType) registers itself as its class loads, and the C Data import of vortex-jni's
+             // schema below gives that type only once it is registered, else the bare storage
+             ArrowRows java = new ArrowRows(
+                     List.of(ArrowExport.reader(reader, options, allocator)).iterator(), Long.MAX_VALUE)) {
             // vortex-jni's schema comes from the scan, not from a partition: a scan whose filter
             // matches no row returns no partition at all, and so no Arrow stream to read one from.
             // It has to be asked before the scan is iterated.
             Schema expected = jniScan.arrowSchema(JNI_ALLOCATOR);
-            try (ArrowRows java = new ArrowRows(
-                    List.of(ArrowExport.reader(reader, options, allocator)).iterator(), Long.MAX_VALUE);
-                 ArrowRows jni = new ArrowRows(jniPartitions(jniScan), limit)) {
+            try (ArrowRows jni = new ArrowRows(jniPartitions(jniScan), limit)) {
                 // Given: the same scan through both readers
                 // When: their Arrow schemas
                 assertThat(java.schema().getFields()).as("the Arrow schema vortex-java exports")

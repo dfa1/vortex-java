@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.arrow;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.BoolArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.MaterializedBoolArray;
@@ -16,7 +17,9 @@ import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.Decimal256Vector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.FixedSizeBinaryVector;
 import org.apache.arrow.vector.NullVector;
+import org.apache.arrow.vector.UuidVector;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.StructVector;
@@ -54,6 +57,9 @@ final class ColumnExporter {
                 // before the fixed-width case: both are one, but a Vortex decimal's width varies
                 case DecimalVector v -> DecimalExporter.export(v, parts, n, scratch);
                 case Decimal256Vector v -> DecimalExporter.export(v, parts, n, scratch);
+                // before the fixed-width case: a uuid's storage is a fixed-size list of bytes
+                case FixedSizeBinaryVector v -> fixedSizeBinary(v, parts, n, scratch);
+                case UuidVector v -> fixedSizeBinary(v.getUnderlyingVector(), parts, n, scratch);
                 case BaseFixedWidthVector v -> fixedWidth(v, parts, n, scratch);
                 case BaseVariableWidthViewVector v -> ViewExporter.export(v, parts, n, allocator, scratch);
                 case ListVector v -> NestedExporter.list(v, parts, n, allocator, scratch);
@@ -139,6 +145,29 @@ final class ColumnExporter {
     private static void bits(BitVector vector, MaskedArray.Unwrapped parts, int n, SegmentAllocator scratch) {
         vector.allocateNew(n);
         copy(parts.inner().materialize(scratch), vector.getDataBuffer(), validityBytes(n));
+        validity(parts.validity(), vector.getValidityBuffer(), n, scratch);
+        vector.setValueCount(n);
+    }
+
+    /// A `FixedSizeList(U8, width)` as Arrow fixed-size binary, as Rust's `try_fsl_to_fsb`: each
+    /// row's bytes are its list's elements.
+    private static void fixedSizeBinary(FixedSizeBinaryVector vector, MaskedArray.Unwrapped parts, int n,
+                                        SegmentAllocator scratch) {
+        int width = vector.getByteWidth();
+        if (!(parts.inner() instanceof FixedSizeListArray list) || list.fixedSize() != width) {
+            throw new VortexException("cannot export " + parts.inner().getClass().getSimpleName()
+                    + " as Arrow fixed-size binary of " + width + " bytes");
+        }
+        long bytes = (long) n * width;
+        vector.allocateNew(n);
+        if (n > 0) {
+            MemorySegment src = Array.limited(list.elements(), bytes).materialize(scratch);
+            if (src.byteSize() < bytes) {
+                throw new VortexException("fixed-size binary of " + n + " rows of " + width
+                        + " bytes has only " + src.byteSize() + " bytes");
+            }
+            MemorySegment.copy(src, 0, segment(vector.getDataBuffer(), bytes), 0, bytes);
+        }
         validity(parts.validity(), vector.getValidityBuffer(), n, scratch);
         vector.setValueCount(n);
     }

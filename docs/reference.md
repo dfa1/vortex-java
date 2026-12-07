@@ -716,15 +716,19 @@ chunk and the reader, and the caller closes them. Arrow itself needs
 | `static schema(DType.Struct)`                                  | Arrow schema, one field per Vortex field                        |
 | `static field(String name, DType)`                             | Arrow field, nullable when the dtype is                         |
 | `static export(Chunk, BufferAllocator)`                        | One chunk as a `VectorSchemaRoot`; the chunk stays open         |
-| `static reader(VortexReader, ScanOptions, BufferAllocator)`    | A scan as an `ArrowReader`, one batch per chunk; projection, filter and limit run on the encoded data first |
+| `static reader(VortexReader, ScanOptions, BufferAllocator)`    | A scan as an `ArrowReader`, one batch per chunk; projection, row range, filter and limit run on the encoded data first |
 
 Types follow Rust `vortex-arrow`'s default export: `Null`, `Bool`, the integers as `Int(bits,
 signed)`, `F16`/`F32`/`F64` as `FloatingPoint`, `Decimal` as `Decimal128` up to precision 38 and
 `Decimal256` past it, `vortex.date`/`vortex.time`/`vortex.timestamp` as Arrow `Date`/`Time`/`Timestamp`
 of the same unit (timezone kept), `Utf8` as `Utf8View`, `Binary` as `BinaryView`, `List` and
-`FixedSizeList` with an `item` element field, and `Struct`.
-A dictionary string column becomes views, never an Arrow dictionary, as in Rust. Every other dtype
-throws `IllegalArgumentException` for now.
+`FixedSizeList` with an `item` element field, and `Struct`. Extensions follow the Arrow plugins
+vortex-jni registers: `vortex.json` as its storage named `arrow.json`, `vortex.uuid` as
+Arrow Java's `UuidType` (`arrow.uuid` over `FixedSizeBinary(16)`), `vortex.st.wkb`/`vortex.st.point` without a CRS as their
+storage named `geoarrow.wkb`/`geoarrow.point`; any other extension exports its storage with
+`ARROW:extension:name` the Vortex id and its metadata in base64, as Rust's `to_arrow_storage_field`.
+A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Map`, `Variant`,
+`Union`, the other geometries and a geometry with a CRS throw `IllegalArgumentException` for now.
 
 ---
 

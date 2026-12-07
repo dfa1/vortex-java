@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.model.TimeDtype;
 import io.github.dfa1.vortex.core.model.TimeUnit;
@@ -28,9 +29,11 @@ import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ViewVarBinaryVector;
 import org.apache.arrow.vector.ViewVarCharVector;
+import org.apache.arrow.vector.extension.UuidType;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -283,6 +287,60 @@ class ArrowExportTest {
     }
 
     @Test
+    void mapsExtensionsWithAnArrowPluginAsVortexJniDoes() {
+        // Given: the plugins vortex-jni's session registers, as its Arrow schema names them (#832)
+        DType point = new DType.Struct(List.of(ColumnName.of("x"), ColumnName.of("y")),
+                List.of(DTypes.F64, DTypes.F64), false);
+
+        // When
+        Field json = ArrowExport.field("j", extension(ExtensionId.VORTEX_JSON, DTypes.UTF8));
+        Field wkb = ArrowExport.field("g", extension(ExtensionId.VORTEX_ST_WKB, DTypes.BINARY));
+        Field geo = ArrowExport.field("p", extension(ExtensionId.VORTEX_ST_POINT, point));
+        Field uuid = ArrowExport.field("u", extension(ExtensionId.VORTEX_UUID,
+                new DType.FixedSizeList(DTypes.U8, 16, true)));
+
+        // Then: the storage type under the plugin's Arrow name, and uuid as Arrow Java's arrow.uuid
+        assertThat(json.getType()).isEqualTo(ArrowType.Utf8View.INSTANCE);
+        assertThat(json.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "arrow.json",
+                "ARROW:extension:metadata", ""));
+        assertThat(wkb.getType()).isEqualTo(ArrowType.BinaryView.INSTANCE);
+        assertThat(wkb.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "geoarrow.wkb"));
+        assertThat(geo.getType()).isEqualTo(ArrowType.Struct.INSTANCE);
+        assertThat(geo.getChildren()).extracting(Field::getName).containsExactly("x", "y");
+        assertThat(geo.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "geoarrow.point"));
+        assertThat(uuid.getType()).isEqualTo(UuidType.INSTANCE);
+        assertThat(uuid.isNullable()).isTrue();
+        assertThat(uuid.getChildren()).isEmpty();
+    }
+
+    @Test
+    void exportsAnExtensionWithoutAPluginAsItsStorageNamingTheVortexId() {
+        // Given: an id no Arrow plugin knows, read with allowUnknown, carrying metadata bytes
+        DType dtype = new DType.Extension(ExtensionId.parse("acme.money"), DTypes.I64,
+                new OpaqueMetadata(MemorySegment.ofArray(new byte[]{1, 2, 3})), false);
+
+        // When
+        Field result = ArrowExport.field("m", dtype);
+
+        // Then: Rust's to_arrow_storage_field, the metadata in base64 so an import can restore it
+        assertThat(result.getType()).isEqualTo(new ArrowType.Int(64, true));
+        assertThat(result.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "acme.money",
+                "ARROW:extension:metadata", "AQID", "vortex:extension:metadata:encoding", "base64"));
+    }
+
+    @Test
+    void rejectsAGeometryWithACrs() {
+        // Given: spatial metadata bytes, a CRS, which GeoArrow writes as JSON the export does not yet
+        DType dtype = new DType.Extension(ExtensionId.VORTEX_ST_WKB, DTypes.BINARY,
+                new OpaqueMetadata(MemorySegment.ofArray(new byte[]{10, 9})), false);
+
+        // When / Then
+        assertThatThrownBy(() -> ArrowExport.field("g", dtype))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("CRS");
+    }
+
+    @Test
     void rejectsDtypesWithoutAnExportYet() {
         // Given
         DType variant = DTypes.VARIANT;
@@ -521,6 +579,11 @@ class ArrowExportTest {
             }
             assertThat(chunk.isClosed()).isFalse();
         }
+    }
+
+    /// An extension with no metadata over `storage`, nullable as `storage` is.
+    private static DType.Extension extension(ExtensionId id, DType storage) {
+        return new DType.Extension(id, storage, OpaqueMetadata.EMPTY, storage.nullable());
     }
 
     private static DType.Extension date(TimeUnit unit, boolean nullable) {
