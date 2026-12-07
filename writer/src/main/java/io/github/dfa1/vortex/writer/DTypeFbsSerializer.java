@@ -79,7 +79,8 @@ final class DTypeFbsSerializer {
         ExtensionId id = ext.extensionId();
         byte[] bytes = switch (ext.metadata()) {
             case OpaqueMetadata(MemorySegment opaque) -> opaque.toArray(ValueLayout.JAVA_BYTE);
-            case TimeUnitMetadata(TimeUnit unit) when id == ExtensionId.VORTEX_DATE || id == ExtensionId.VORTEX_TIME ->
+            case TimeUnitMetadata(TimeUnit unit) when id == ExtensionId.VORTEX_DATE || id == ExtensionId.VORTEX_TIME
+                    || id == ExtensionId.VORTEX_DURATION ->
                     new byte[]{(byte) unit.ordinal()};
             case TimestampMetadata(TimeUnit unit, String timezone) when id == ExtensionId.VORTEX_TIMESTAMP ->
                     timestampBytes(unit, timezone);

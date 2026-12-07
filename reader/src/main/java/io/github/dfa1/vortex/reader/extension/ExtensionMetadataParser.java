@@ -59,7 +59,7 @@ public final class ExtensionMetadataParser {
             throw new VortexException("extension metadata too large: "
                     + metadata.byteSize() + " > " + OpaqueMetadata.MAX_SIZE.bytes());
         }
-        if (id == ExtensionId.VORTEX_DATE || id == ExtensionId.VORTEX_TIME) {
+        if (id == ExtensionId.VORTEX_DATE || id == ExtensionId.VORTEX_TIME || id == ExtensionId.VORTEX_DURATION) {
             return new TimeUnitMetadata(unit(id, metadata));
         }
         if (id == ExtensionId.VORTEX_TIMESTAMP) {

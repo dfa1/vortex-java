@@ -35,6 +35,7 @@ import io.github.dfa1.vortex.writer.encode.RunEndEncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.SequenceEncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.SparseEncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.StructEncodingEncoder;
+import io.github.dfa1.vortex.writer.encode.DurationExtensionEncoder;
 import io.github.dfa1.vortex.writer.encode.TimeExtensionEncoder;
 import io.github.dfa1.vortex.writer.encode.TimestampExtensionEncoder;
 import io.github.dfa1.vortex.writer.encode.UuidExtensionEncoder;
@@ -211,6 +212,7 @@ public final class WriteRegistry {
         Builder registerDefaultExtensions() {
             return register(DateExtensionEncoder.INSTANCE)
                     .register(TimeExtensionEncoder.INSTANCE)
+                    .register(DurationExtensionEncoder.INSTANCE)
                     .register(TimestampExtensionEncoder.INSTANCE)
                     .register(UuidExtensionEncoder.INSTANCE);
         }

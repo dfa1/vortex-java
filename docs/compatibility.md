@@ -83,14 +83,24 @@ Separate from the Vector API, found while comparing against the Rust source:
 `vortex-arrow`'s `ArrowExport` follows Rust `vortex-arrow`'s default export (`ArrowSession::to_arrow_field`,
 pinned tag): `Utf8`/`Binary` become `Utf8View`/`BinaryView`, and a dictionary column becomes views,
 since Rust exports an Arrow dictionary only when the caller's target field asks for one. Schema and
-rows match vortex-jni's Arrow output for full, filtered and limited scans
-(`ArrowExportInteropIntegrationTest`). Exported so far: `Null`, `Bool`, every primitive, `Decimal`
-(`Decimal128` up to precision 38, else `Decimal256`; as Rust's `narrow_values`, a valid value too wide
-for it throws), `vortex.date`/`vortex.time`/`vortex.timestamp` (Arrow `Date`/`Time`/`Timestamp` of the
-same unit, no Arrow extension metadata), `Utf8`, `Binary`, `List` (a list view only when its rows
-are contiguous, Rust's zero-copy-to-list case), `FixedSizeList` and `Struct` (its own validity, so a
-present struct of null fields stays present). Other extensions throw `IllegalArgumentException`. Rust's `vortex.duration` has no Java counterpart yet, so a file using it
-does not open without `allowUnknown()`.
+rows match vortex-jni's Arrow output for full, filtered, row-range and limited scans
+(`ArrowOracle`, `ArrowExportInteropIntegrationTest`, `ArrowExportNestedExtensionsInteropIntegrationTest`).
+Exported: `Null`, `Bool`, every primitive, `Decimal` (`Decimal128` up to precision 38, else
+`Decimal256`; as Rust's `narrow_values`, a valid value too wide for it throws),
+`vortex.date`/`vortex.time`/`vortex.timestamp`/`vortex.duration` (Arrow `Date`/`Time`/`Timestamp`/`Duration`
+of the same unit, no Arrow extension metadata), `Utf8`, `Binary`, `List` (a list view with gaps between
+its rows, as a filter leaves it, is packed as Rust rebuilds it), `FixedSizeList`, `Struct` (its own
+validity, so a present struct of null fields stays present), `Map`, `Variant` (`arrow.parquet.variant`),
+and the other extensions as the Arrow plugins of vortex-jni's session export them (`arrow.json`,
+`arrow.uuid`, `geoarrow.*` with the CRS as GeoArrow JSON), else as their storage carrying the Vortex id.
+`Union` throws `IllegalArgumentException`, as Rust's `to_data_type_naive` bails, and so does a
+shredded variant.
+
+`vortex.duration` (Rust 0.96, `I64` counting a unit finer than days) reads and writes
+(`DurationInteropIntegrationTest`, over a fixture Rust writes under `unstable2026.10.0`, since
+vortex-jni's session does not enable that edition). One divergence: Rust's writer admits the dtype
+only under `unstable2026.10.0`, while Java's editions gate encodings, not dtypes, so Java writes it
+under any edition ([#548](https://github.com/dfa1/vortex-java/issues/548)).
 
 ## Real-world conformance: the Raincloud corpus
 
