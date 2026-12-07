@@ -47,6 +47,7 @@ import java.util.Map;
 /// | `vortex.date` (days, ms) | `Date(DAY)`, `Date(MILLISECOND)` |
 /// | `vortex.time` (s, ms, µs, ns) | `Time(unit, 32)` for s and ms, `Time(unit, 64)` for µs and ns |
 /// | `vortex.timestamp(unit, tz)` | `Timestamp(unit, tz)` |
+/// | `vortex.duration(unit)` | `Duration(unit)` |
 /// | `List(e)` | `List` of an `item` field of `e`'s type |
 /// | `FixedSizeList(e, n)` | `FixedSizeList(n)` of an `item` field of `e`'s type |
 /// | `Struct` | `Struct`, one child per field |
@@ -111,7 +112,7 @@ public final class ArrowExport {
 
     private static boolean temporal(ExtensionId id) {
         return ExtensionId.VORTEX_DATE.equals(id) || ExtensionId.VORTEX_TIME.equals(id)
-                || ExtensionId.VORTEX_TIMESTAMP.equals(id);
+                || ExtensionId.VORTEX_TIMESTAMP.equals(id) || ExtensionId.VORTEX_DURATION.equals(id);
     }
 
     /// Rust's `ArrowSession::to_arrow_field` for a non-temporal extension: the Arrow plugin the
@@ -345,6 +346,9 @@ public final class ArrowExport {
                 case Days -> throw new IllegalArgumentException("vortex.time has no time unit " + unit);
             };
         }
+        if (ExtensionId.VORTEX_DURATION.equals(dtype.extensionId()) && dtype.metadata() instanceof TimeUnitMetadata(TimeUnit unit)) {
+            return new ArrowType.Duration(arrowUnit(unit));
+        }
         if (ExtensionId.VORTEX_TIMESTAMP.equals(dtype.extensionId()) && dtype.metadata() instanceof TimestampMetadata ts) {
             return new ArrowType.Timestamp(arrowUnit(ts.unit()), ts.timezone());
         }
@@ -357,7 +361,7 @@ public final class ArrowExport {
             case Milliseconds -> org.apache.arrow.vector.types.TimeUnit.MILLISECOND;
             case Microseconds -> org.apache.arrow.vector.types.TimeUnit.MICROSECOND;
             case Nanoseconds -> org.apache.arrow.vector.types.TimeUnit.NANOSECOND;
-            case Days -> throw new IllegalArgumentException("vortex.timestamp has no time unit " + unit);
+            case Days -> throw new IllegalArgumentException("no Arrow time unit for " + unit);
         };
     }
 }

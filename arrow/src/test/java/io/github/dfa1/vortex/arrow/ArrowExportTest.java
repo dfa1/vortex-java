@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.DurationDtype;
 import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
@@ -185,6 +186,8 @@ class ArrowExportTest {
                 "Europe/Rome"));
         assertThat(ArrowExport.field("ts", TimestampDtype.of(TimeUnit.Seconds, null, false)).getType())
                 .isEqualTo(new ArrowType.Timestamp(org.apache.arrow.vector.types.TimeUnit.SECOND, null));
+        assertThat(ArrowExport.field("d", DurationDtype.of(TimeUnit.Nanoseconds, true)).getType())
+                .isEqualTo(new ArrowType.Duration(org.apache.arrow.vector.types.TimeUnit.NANOSECOND));
     }
 
     @Test

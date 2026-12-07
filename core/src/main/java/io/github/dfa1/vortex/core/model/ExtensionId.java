@@ -47,6 +47,8 @@ public sealed interface ExtensionId extends Serializable permits ExtensionId.Wel
         VORTEX_TIME("vortex.time"),
         /// `vortex.timestamp`.
         VORTEX_TIMESTAMP("vortex.timestamp"),
+        /// `vortex.duration`: a signed `I64` count of the time unit in its metadata (Rust 0.96).
+        VORTEX_DURATION("vortex.duration"),
         /// `vortex.uuid`.
         VORTEX_UUID("vortex.uuid"),
         /// `vortex.json`: a JSON document per row over `Utf8` storage (Rust's `vortex-json`).
@@ -143,6 +145,14 @@ public sealed interface ExtensionId extends Serializable permits ExtensionId.Wel
                     if (!(storage instanceof DType.Primitive p && p.ptype() == PType.I64)) {
                         throw new VortexException(id + " storage dtype must be I64, got " + storage);
                     }
+                }
+                case VORTEX_DURATION -> {
+                    // Rust's validate_metadata: any unit finer than days, over I64 storage
+                    TimeUnit unit = unit(dtype.metadata());
+                    if (unit == TimeUnit.Days) {
+                        throw new VortexException(id + " time unit must be finer than days, got " + unit);
+                    }
+                    requirePtype(storage, PType.I64, unit);
                 }
                 case VORTEX_UUID -> {
                     MemorySegment meta = opaque(dtype.metadata());
@@ -274,6 +284,8 @@ public sealed interface ExtensionId extends Serializable permits ExtensionId.Wel
     WellKnown VORTEX_TIME = WellKnown.VORTEX_TIME;
     /// Well-known `vortex.timestamp` id.
     WellKnown VORTEX_TIMESTAMP = WellKnown.VORTEX_TIMESTAMP;
+    /// Well-known `vortex.duration` id.
+    WellKnown VORTEX_DURATION = WellKnown.VORTEX_DURATION;
     /// Well-known `vortex.uuid` id.
     WellKnown VORTEX_UUID = WellKnown.VORTEX_UUID;
     /// Well-known `vortex.json` id.

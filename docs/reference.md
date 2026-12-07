@@ -720,8 +720,8 @@ chunk and the reader, and the caller closes them. Arrow itself needs
 
 Types follow Rust `vortex-arrow`'s default export: `Null`, `Bool`, the integers as `Int(bits,
 signed)`, `F16`/`F32`/`F64` as `FloatingPoint`, `Decimal` as `Decimal128` up to precision 38 and
-`Decimal256` past it, `vortex.date`/`vortex.time`/`vortex.timestamp` as Arrow `Date`/`Time`/`Timestamp`
-of the same unit (timezone kept), `Utf8` as `Utf8View`, `Binary` as `BinaryView`, `List` and
+`Decimal256` past it, `vortex.date`/`vortex.time`/`vortex.timestamp`/`vortex.duration` as Arrow
+`Date`/`Time`/`Timestamp`/`Duration` of the same unit (timezone kept), `Utf8` as `Utf8View`, `Binary` as `BinaryView`, `List` and
 `FixedSizeList` with an `item` element field, and `Struct`. Extensions follow the Arrow plugins
 vortex-jni registers: `vortex.json` as its storage named `arrow.json`, `vortex.uuid` as
 Arrow Java's `UuidType` (`arrow.uuid` over `FixedSizeBinary(16)`), the `vortex.st.*` geometries as their storage named `geoarrow.*` with

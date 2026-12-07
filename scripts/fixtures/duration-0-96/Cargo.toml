@@ -1,0 +1,11 @@
+# Writes the vortex.duration interop fixture (#827). vortex-jni cannot emit it: Rust 0.96 admits
+# vortex.duration only in the unstable2026.10.0 edition, which its session does not enable.
+[package]
+name = "duration-0-96-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vortex = { version = "=0.96.0", features = ["tokio"] }
+tokio = { version = "1", features = ["full"] }
