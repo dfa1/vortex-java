@@ -22,6 +22,7 @@ import io.github.dfa1.vortex.reader.array.MaterializedIntArray;
 import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 import io.github.dfa1.vortex.reader.array.UnionArray;
+import io.github.dfa1.vortex.reader.array.VariantArray;
 import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
@@ -109,6 +110,23 @@ class ScanIteratorSliceTest {
         assertThat(result.length()).isEqualTo(2);
         assertThat(((LongArray) result.field(0)).getLong(0)).isEqualTo(2);
         assertThat(((LongArray) result.field(0)).getLong(1)).isEqualTo(3);
+    }
+
+    @Test
+    void variant_slicesItsStorageToTheWindow() {
+        // Given: a variant column decoded once and cut into windows had no case here and threw
+        DType.Struct storage = new DType.Struct(List.of(ColumnName.of("value")), List.of(DTypes.I64), false);
+        var full = new VariantArray(new DType.Variant(false), 4,
+                new StructArray(storage, 4, List.of(new MaterializedLongArray(DTypes.I64, 4, longs(1, 2, 3, 4)))), null);
+
+        // When
+        var result = (VariantArray) ScanIterator.sliceArray(full, 1, 2, full.dtype());
+
+        // Then
+        LongArray values = (LongArray) ((StructArray) result.coreStorage()).field(0);
+        assertThat(result.length()).isEqualTo(2);
+        assertThat(values.getLong(0)).isEqualTo(2);
+        assertThat(values.getLong(1)).isEqualTo(3);
     }
 
     @Test

@@ -128,6 +128,14 @@ public final class SelectedArrays {
             case ListViewArray a -> new ListViewArray((DType.List) a.dtype(), n, a.elements(),
                     select(a.offsets(), mask, offset, arena), select(a.sizes(), mask, offset, arena));
             case MapArray a -> new MapArray((DType.Map) a.dtype(), n, select(a.entries(), mask, offset, arena));
+            // a variant's children are row-aligned with it
+            case VariantArray a -> {
+                Array shredded = null;
+                if (a.shredded() != null) {
+                    shredded = select(a.shredded(), mask, offset, arena);
+                }
+                yield new VariantArray(a.dtype(), n, select(a.coreStorage(), mask, offset, arena), shredded);
+            }
             case UnionArray a -> {
                 List<Array> variants = new ArrayList<>(a.variantCount());
                 for (int i = 0; i < a.variantCount(); i++) {

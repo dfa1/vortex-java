@@ -65,6 +65,24 @@ class SelectedArraysTest {
     }
 
     @Test
+    void variant_selectsTheRowsOfItsStorage() {
+        // Given: a variant over a {metadata, value} struct; a filtered scan of a variant column
+        // threw "cannot select rows of VariantArray"
+        DType.Struct storage = new DType.Struct(List.of(ColumnName.of("value")), List.of(DTypes.I64), false);
+        var full = new VariantArray(new DType.Variant(false), 4,
+                new StructArray(storage, 4, List.of(TestArrays.longs(10, 11, 12, 13))), null);
+
+        // When
+        var result = (VariantArray) select(full, ROWS, ARENA);
+
+        // Then
+        LongArray values = (LongArray) ((StructArray) result.coreStorage()).field(0);
+        assertThat(result.length()).isEqualTo(3);
+        assertThat(List.of(values.getLong(0), values.getLong(1), values.getLong(2))).isEqualTo(List.of(10L, 11L, 13L));
+        assertThat(result.shredded()).isNull();
+    }
+
+    @Test
     void sparseSelection_gathersEachRowAtEveryWidth() {
         // Given: three of ten rows, density under one half, so the flat copy takes the typed
         // per-row gather instead of the run copy (ROWS above takes the run copy)

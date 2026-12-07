@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every dictionary keeps delta and zigzag off its codes and run-end and RLE off its values, as vortex does. ([#809](https://github.com/dfa1/vortex-java/issues/809))
 ### Fixed
 - A constant uuid, JSON or geometry column, which vortex writes when every row is equal, no longer fails to read with "constant extension storage must be primitive". ([#836](https://github.com/dfa1/vortex-java/issues/836))
+- A filtered or row-range scan over a variant column no longer fails with "cannot select rows of VariantArray" or "cannot slice shared array". ([#837](https://github.com/dfa1/vortex-java/issues/837))
 - A scan over a uuid or geometry column no longer fails with a `ClassCastException` when the file's columns are chunked on different boundaries. ([#835](https://github.com/dfa1/vortex-java/issues/835))
 - A scan over an F16 column no longer fails with "cannot slice shared array" when the file's columns are chunked on different boundaries. ([#834](https://github.com/dfa1/vortex-java/issues/834))
 - A nullable struct keeps its own validity when read, so a null struct row is no longer read as a struct of null fields, and a one-field struct reads as a struct. ([#825](https://github.com/dfa1/vortex-java/issues/825))
