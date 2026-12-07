@@ -26,11 +26,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// ([RustFixtures#VERSION]). Editions decide what a default write may emit, so a drifted catalog
 /// silently allows or refuses different encodings than Rust's writer.
 ///
-/// Parses the declaration sources for every edition id and its `EditionMember::array` members and
-/// compares them with the catalog edition by edition, in Rust's declaration order: the core
-/// declarations first, then every plugin crate under `encodings/` that declares its own family in
-/// `src/editions.rs` (today only `vortex-zstd`'s `zstd`). Layout, dtype and aggregate members are
-/// ignored: the catalog models array encodings only.
+/// Parses the declaration sources for every edition id and its `EditionMember::array` and
+/// `EditionMember::dtype` members and compares them with the catalog edition by edition, in Rust's
+/// declaration order: the core declarations first, then every plugin crate under `encodings/` that
+/// declares its own family in `src/editions.rs` (today only `vortex-zstd`'s `zstd`). A dtype member
+/// is compared as `dtype:<id>`, since the writer gates it too (`vortex.duration` needs
+/// `unstable2026.10.0`, #827). Layout and aggregate members are ignored: the catalog does not model
+/// them.
 class EditionCatalogParityIntegrationTest {
 
     private static final String TAG = RustFixtures.VERSION.substring(1);
@@ -51,12 +53,13 @@ class EditionCatalogParityIntegrationTest {
             "static (\\w+): EditionDeclaration = EditionDeclaration \\{(.*?)\\n};", Pattern.DOTALL);
     private static final Pattern DECLARATION_ID = Pattern.compile("id: (\\w+),");
     private static final Pattern ARRAY_MEMBER = Pattern.compile("EditionMember::array\\(&\"([^\"]+)\"\\)");
+    private static final Pattern DTYPE_MEMBER = Pattern.compile("EditionMember::dtype\\(&\"([^\"]+)\"\\)");
     // a directory entry in the GitHub contents listing of `encodings/`
     private static final Pattern LISTED_DIR = Pattern.compile("\"name\":\\s*\"([\\w-]+)\"[^}]*?\"type\":\\s*\"dir\"");
 
     @Test
     void catalogMatchesRustDeclarations(@TempDir Path tmp) throws Exception {
-        // Given — Rust's declarations at the pinned release, as edition id -> array member ids
+        // Given — Rust's declarations at the pinned release, as edition id -> array and dtype member ids
         LocalHttpCache.assumeNetworkAvailable(URI.create("https://raw.githubusercontent.com"));
         Map<String, Set<String>> rust = rustDeclarations(tmp);
         rust.putAll(pluginDeclarations());
@@ -64,7 +67,9 @@ class EditionCatalogParityIntegrationTest {
         // When
         Map<String, Set<String>> result = new LinkedHashMap<>();
         for (Edition edition : Editions.ALL) {
-            result.put(edition.id().toString(), ids(edition.added()));
+            Set<String> members = new TreeSet<>(ids(edition.added()));
+            edition.addedDtypes().forEach(dtype -> members.add("dtype:" + dtype.id()));
+            result.put(edition.id().toString(), members);
         }
 
         // Then — same editions, same order, same members
@@ -120,6 +125,10 @@ class EditionCatalogParityIntegrationTest {
         Matcher member = ARRAY_MEMBER.matcher(declaration);
         while (member.find()) {
             members.add(member.group(1));
+        }
+        Matcher dtype = DTYPE_MEMBER.matcher(declaration);
+        while (dtype.find()) {
+            members.add("dtype:" + dtype.group(1));
         }
         return members;
     }

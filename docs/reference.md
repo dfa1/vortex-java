@@ -403,11 +403,12 @@ targeted edition is ever persisted into a `.vortex` file.
 | `CORE_2025_05_0` … `CORE_2026_08_3` | The frozen `core` editions (forever read-compatibility guarantee)           |
 | `PREVIEW_2026_08_0`                  | The first `preview` edition: opt-in components not yet in `core` (`fastlanes.delta`) |
 | `PREVIEW_2026_11_0`                  | `vortex.decimal_byte_parts.v2` and `vortex.widen`, both read only |
-| `UNSTABLE_2026_10_0`                 | The `unstable` family's never-frozen draft edition; no encoding members (Rust adds only a dtype) |
+| `UNSTABLE_2026_10_0`                 | The `unstable` family's never-frozen draft edition: no encoding, only the `vortex.duration` dtype |
 | `ZSTD_2026_02_0`                     | The `zstd` family's draft edition (`vortex.zstd_buffers`), declared by Rust's `vortex-zstd` plugin |
 | `ALL`                                | Every declared edition, in Rust's declaration order                          |
 | `cumulativeMembers(Edition)`         | The edition's own additions plus every earlier same-family edition's         |
 | `owningEdition(EncodingId)`          | The edition an id first joined, or empty if it belongs to none               |
+| `cumulativeDtypes(Edition)`, `owningEdition(ExtensionId)` | The same for extension dtypes (`Edition#addedDtypes()`): `vortex.date`/`time`/`timestamp` in `core2025.05.0`, `vortex.uuid` in `core2026.08.3`, `vortex.duration` in `unstable2026.10.0` |
 
 vortex-java implements every encoding in the catalog; `vortex.parquet.variant`, `zstd`'s
 `vortex.zstd_buffers` and `preview2026.11.0`'s `vortex.decimal_byte_parts.v2` and `vortex.widen` are
@@ -432,6 +433,11 @@ that edition's family; several families can be enabled at once, at most one edit
 `disable_editions()`: the cascade then also offers encodings outside the enabled editions
 (`fastlanes.delta`, which is in `preview2026.08.0`), and a file written this way may not be readable
 by other Vortex versions.
+
+Extension dtypes are gated the same way, when the writer is created: a schema holding a dtype an
+edition declares needs an enabled edition admitting it, so a `vortex.duration` column needs
+`withEdition(Editions.UNSTABLE_2026_10_0)`, as Rust's writer refuses it otherwise. A dtype no declared
+edition lists (`vortex.json`, `vortex.st.*`, a custom id) is not gated.
 
 ### Reader integration
 

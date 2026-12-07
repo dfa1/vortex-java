@@ -25,9 +25,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /// Writes a Vortex file.
 ///
@@ -159,6 +161,7 @@ public final class VortexWriter implements Closeable {
                     wellKnown.validate(ext);
                 }
                 dtypeSerializer.metadataBytes(ext);
+                checkEdition(id);
                 validateExtensions(ext.storageDType());
             }
             case DType.Struct struct -> struct.fieldTypes().forEach(this::validateExtensions);
@@ -174,6 +177,27 @@ public final class VortexWriter implements Closeable {
                 // no nested dtype
             }
         }
+    }
+
+    /// The edition guard for an extension dtype, as Rust's writer refuses a dtype outside its enabled
+    /// editions: one that a declared edition lists ([Editions#owningEdition(ExtensionId)]) needs an
+    /// enabled edition admitting it, so `vortex.duration` needs `unstable2026.10.0`. A dtype no
+    /// declared edition lists is not gated (#548), and neither is anything with the guard off.
+    private void checkEdition(ExtensionId id) {
+        Map<EditionFamily, Edition> editions = options.editions();
+        Optional<Edition> owning = Editions.owningEdition(id);
+        if (editions.isEmpty() || owning.isEmpty()) {
+            return;
+        }
+        for (Edition edition : editions.values()) {
+            if (Editions.cumulativeDtypes(edition).contains(id)) {
+                return;
+            }
+        }
+        String configured = editions.values().stream().map(e -> e.id().toString()).sorted()
+                .collect(Collectors.joining(", "));
+        throw new VortexException(id.id() + " is outside the configured edition(s) [" + configured + "]; it joins "
+                + owning.get().id() + " — enable that edition via WriteOptions.withEdition(...)");
     }
 
     /// Creates a [VortexWriter] using the default encoder set.

@@ -5,6 +5,16 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.Editions;
+import io.github.dfa1.vortex.core.model.DurationDtype;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
+import io.github.dfa1.vortex.core.model.TimeUnit;
+import io.github.dfa1.vortex.core.model.TimeUnitMetadata;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import java.util.stream.Stream;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.encode.DeltaEncodingEncoder;
@@ -188,6 +198,73 @@ class WriterEditionGuardTest {
         // Then
         try (var vf = VortexReader.open(file)) {
             assertThat(vf.footer().arraySpecs()).isNotEmpty().doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+        }
+    }
+
+    /// Extension dtypes are edition members too (#827): Rust's writer refuses `vortex.duration`
+    /// outside `unstable2026.10.0`, and `vortex.uuid` before `core2026.08.3`, when the writer is
+    /// created rather than once data is written.
+    @Nested
+    class ExtensionDtypes {
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("refusedSchemas")
+        void refusesADtypeOutsideTheEnabledEditions(String name, DType dtype, WriteOptions options, String joins,
+                                                   @TempDir Path tmp) {
+            // Given
+            DType.Struct schema = new DType.Struct(List.of(ColumnName.of("c")), List.of(dtype), false);
+
+            // When / Then
+            assertThatThrownBy(() -> create(tmp, schema, options))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("outside the configured edition(s)")
+                    .hasMessageContaining("it joins " + joins);
+        }
+
+        static Stream<Arguments> refusedSchemas() {
+            DType uuid = new DType.Extension(ExtensionId.VORTEX_UUID, new DType.FixedSizeList(DTypes.U8, 16, false),
+                    OpaqueMetadata.EMPTY, false);
+            return Stream.of(
+                    Arguments.of("duration, default editions", DurationDtype.of(false), WriteOptions.defaults(),
+                            "unstable2026.10.0"),
+                    Arguments.of("duration nested in a list", new DType.List(DurationDtype.of(false), false),
+                            WriteOptions.defaults(), "unstable2026.10.0"),
+                    Arguments.of("uuid before core2026.08.3", uuid,
+                            WriteOptions.defaults().withEdition(Editions.CORE_2026_08_0), "core2026.08.3"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("admittedSchemas")
+        void admitsADtypeAnEnabledEditionHasOrNoneDeclares(String name, DType dtype, WriteOptions options,
+                                                         @TempDir Path tmp) throws IOException {
+            // Given
+            DType.Struct schema = new DType.Struct(List.of(ColumnName.of("c")), List.of(dtype), false);
+
+            // When / Then: the writer is created and closed without a row
+            create(tmp, schema, options);
+        }
+
+        static Stream<Arguments> admittedSchemas() {
+            return Stream.of(
+                    Arguments.of("duration under unstable2026.10.0", DurationDtype.of(false),
+                            WriteOptions.defaults().withEdition(Editions.UNSTABLE_2026_10_0)),
+                    Arguments.of("duration with the guard off", DurationDtype.of(false),
+                            WriteOptions.defaults().withoutEditions()),
+                    Arguments.of("date under the default core edition", dateDtype(), WriteOptions.defaults()),
+                    // declared by Rust's vortex-json crate, which the catalog does not model (#548)
+                    Arguments.of("json, in no declared edition", new DType.Extension(ExtensionId.VORTEX_JSON,
+                            DTypes.UTF8, OpaqueMetadata.EMPTY, false), WriteOptions.defaults()));
+        }
+
+        private static DType dateDtype() {
+            return new DType.Extension(ExtensionId.VORTEX_DATE, DTypes.I32, new TimeUnitMetadata(TimeUnit.Days), false);
+        }
+
+        private static void create(Path tmp, DType.Struct schema, WriteOptions options) throws IOException {
+            try (var ch = FileChannel.open(tmp.resolve("ext.vtx"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var sut = VortexWriter.create(ch, schema, options)) {
+                assertThat(sut).isNotNull();
+            }
         }
     }
 }

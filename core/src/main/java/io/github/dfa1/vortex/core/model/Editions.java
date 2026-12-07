@@ -19,9 +19,11 @@ import java.util.Set;
 /// edition of the same family added; see [#cumulativeMembers(Edition)].
 ///
 /// Rust editions also gate layouts, extension dtypes and zone-map aggregates; this catalog models
-/// array encodings only, so `core2026.08.0` (which adds only the `vortex.zoned` layout and the
-/// zone-map aggregates) has no members here, nor does `unstable` (only the `vortex.duration`
-/// dtype). An encoding in no edition at all, such as `vortex.patched`, is writable only with the
+/// array encodings and the extension dtypes Rust's edition declarations list (`vortex.date`,
+/// `vortex.time`, `vortex.timestamp`, `vortex.uuid`, `vortex.duration`), so `core2026.08.0` (which
+/// adds only the `vortex.zoned` layout and the zone-map aggregates) has no members here. Extension
+/// dtypes declared by Rust's extension crates (`vortex.json`, `vortex.st.*`) are not modeled and not
+/// gated (#548). An encoding in no edition at all, such as `vortex.patched`, is writable only with the
 /// guard turned off, as in Rust.
 ///
 /// vortex-java implements every encoding in the catalog; `vortex.parquet.variant`,
@@ -40,7 +42,8 @@ public final class Editions {
                     EncodingId.VORTEX_FSST, EncodingId.VORTEX_LIST, EncodingId.VORTEX_NULL,
                     EncodingId.VORTEX_PRIMITIVE, EncodingId.VORTEX_RUNEND, EncodingId.VORTEX_SPARSE,
                     EncodingId.VORTEX_STRUCT, EncodingId.VORTEX_VARBIN, EncodingId.VORTEX_VARBINVIEW,
-                    EncodingId.VORTEX_ZIGZAG));
+                    EncodingId.VORTEX_ZIGZAG),
+            Set.of(ExtensionId.VORTEX_DATE, ExtensionId.VORTEX_TIME, ExtensionId.VORTEX_TIMESTAMP));
 
     /// The `core` edition adding stable encodings released through June 2025.
     public static final Edition CORE_2025_06_0 = new Edition(
@@ -74,7 +77,8 @@ public final class Editions {
     /// `core` edition, and the one the default writer targets, as in Rust.
     public static final Edition CORE_2026_08_3 = new Edition(
             new EditionId(EditionFamily.CORE, YearMonth.of(2026, 8), 3),
-            Set.of(EncodingId.VORTEX_PARQUET_VARIANT, EncodingId.VORTEX_VARIANT));
+            Set.of(EncodingId.VORTEX_PARQUET_VARIANT, EncodingId.VORTEX_VARIANT),
+            Set.of(ExtensionId.VORTEX_UUID));
 
     /// The first `preview` edition, adding FastLanes delta (Rust also adds the
     /// `vortex.uncompressed_size_in_bytes` aggregate here, which this catalog does not model).
@@ -88,11 +92,12 @@ public final class Editions {
             new EditionId(EditionFamily.PREVIEW, YearMonth.of(2026, 11), 0),
             Set.of(EncodingId.VORTEX_DECIMAL_BYTE_PARTS_V2, EncodingId.VORTEX_WIDEN));
 
-    /// The draft edition of the `unstable` family, which never freezes. It adds only the
-    /// `vortex.duration` extension dtype in Rust, so it has no members here.
+    /// The draft edition of the `unstable` family, which never freezes. It adds no encoding, only
+    /// the `vortex.duration` extension dtype, which a writer may emit only with this edition enabled.
     public static final Edition UNSTABLE_2026_10_0 = new Edition(
             new EditionId(EditionFamily.UNSTABLE, YearMonth.of(2026, 10), 0),
-            Set.of());
+            Set.of(),
+            Set.of(ExtensionId.VORTEX_DURATION));
 
     /// The February 2026 draft edition of the `zstd` family, declared by Rust's `vortex-zstd` plugin:
     /// buffer-level Zstd that keeps an array's buffer layout for GPU decompression. vortex-java
@@ -131,6 +136,37 @@ public final class Editions {
             }
         }
         return Set.copyOf(result);
+    }
+
+    /// Computes `edition`'s cumulative extension dtypes, as [#cumulativeMembers(Edition)] does for
+    /// encodings.
+    ///
+    /// @param edition the edition whose cumulative dtypes to compute
+    /// @return the union of `edition`'s own dtypes and every earlier same-family edition's
+    public static Set<ExtensionId> cumulativeDtypes(Edition edition) {
+        Set<ExtensionId> result = new LinkedHashSet<>(edition.addedDtypes());
+        for (Edition candidate : ALL) {
+            if (candidate.id().family().equals(edition.id().family())
+                    && candidate.id().isAtOrBefore(edition.id())) {
+                result.addAll(candidate.addedDtypes());
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    /// Returns the edition the extension dtype `id` first joined, if a declared edition has it. A
+    /// dtype in none, such as `vortex.json` (declared by Rust's `vortex-json` crate, which this
+    /// catalog does not model, #548), is not gated.
+    ///
+    /// @param id the extension id to look up
+    /// @return the edition `id` first joined, or empty if no declared edition has it
+    public static Optional<Edition> owningEdition(ExtensionId id) {
+        for (Edition candidate : ALL) {
+            if (candidate.addedDtypes().contains(id)) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
     }
 
     /// Returns the edition `id` first joined, if it is part of any declared edition.

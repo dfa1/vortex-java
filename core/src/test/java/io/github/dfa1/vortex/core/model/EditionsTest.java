@@ -157,6 +157,28 @@ class EditionsTest {
     class OwningEdition {
 
         @Test
+        void owningEdition_dtype_returnsTheEditionItJoinedOrEmptyWhenNoneDeclaresIt() {
+            // Given — Rust's declarations list five extension dtypes; vortex.json is a crate's own
+            // When / Then
+            assertThat(Editions.owningEdition(ExtensionId.VORTEX_DURATION)).contains(Editions.UNSTABLE_2026_10_0);
+            assertThat(Editions.owningEdition(ExtensionId.VORTEX_UUID)).contains(Editions.CORE_2026_08_3);
+            assertThat(Editions.owningEdition(ExtensionId.VORTEX_DATE)).contains(Editions.CORE_2025_05_0);
+            assertThat(Editions.owningEdition(ExtensionId.VORTEX_JSON)).isEmpty();
+        }
+
+        @Test
+        void cumulativeDtypes_accumulateWithinTheFamilyOnly() {
+            // Given / When
+            Set<ExtensionId> core = Editions.cumulativeDtypes(Editions.CORE_2026_08_3);
+            Set<ExtensionId> unstable = Editions.cumulativeDtypes(Editions.UNSTABLE_2026_10_0);
+
+            // Then
+            assertThat(core).containsExactlyInAnyOrder(ExtensionId.VORTEX_DATE, ExtensionId.VORTEX_TIME,
+                    ExtensionId.VORTEX_TIMESTAMP, ExtensionId.VORTEX_UUID);
+            assertThat(unstable).containsExactly(ExtensionId.VORTEX_DURATION);
+        }
+
+        @Test
         void owningEdition_coreFamilyId_returnsTheEditionItFirstJoined() {
             // Given — vortex.zstd first joins at core2025.06.0, not the baseline
             // When

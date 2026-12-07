@@ -372,7 +372,7 @@ When stuck on encode/decode behavior, consult **in this order**:
 - **POM deps** grouped with comments: `<!-- production -->` then `<!-- testing -->`, each with
   project-internal (`io.github.dfa1.vortex:*`) deps first, then external. Omit empty sections.
 - **Editions are a client-side write/read policy, not part of the wire format** (ADR 0023).
-  `WriteOptions#editions()` gates which encodings a write may emit and is checked/enforced entirely
+  `WriteOptions#editions()` gates which encodings and extension dtypes a write may emit and is checked/enforced entirely
   at write time; nothing about a targeted edition is ever persisted into a `.vortex` file — the
   compatibility guarantee is always re-derivable from the encoding ids already in the footer plus
   the shared `Editions` catalog. `EditionFamily` is a closed enum (`CORE`/`PREVIEW`/`ZSTD`/`UNSTABLE`, Rust's families), unlike
