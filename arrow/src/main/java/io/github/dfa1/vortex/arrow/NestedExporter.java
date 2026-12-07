@@ -13,6 +13,8 @@ import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 import org.apache.arrow.memory.ArrowBuf;
+import io.github.dfa1.vortex.reader.array.Mask;
+import io.github.dfa1.vortex.reader.array.SelectedArrays;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.FieldVector;
@@ -59,15 +61,18 @@ final class NestedExporter {
                 requireLength("list view offsets", view.offsets(), n);
                 requireLength("list view sizes", view.sizes(), n);
                 offsets[0] = n == 0 ? 0 : integerAt(view.offsets(), 0);
+                boolean contiguous = true;
                 for (int i = 0; i < n; i++) {
                     long start = integerAt(view.offsets(), i);
-                    if (start != offsets[i]) {
-                        throw new IllegalArgumentException("no Arrow export yet for a list view whose rows are"
-                                + " not contiguous (row " + i + " starts at " + start + ", not " + offsets[i] + ")");
-                    }
+                    contiguous &= start == offsets[i];
                     offsets[i + 1] = start + integerAt(view.sizes(), i);
                 }
                 elements = view.elements();
+                if (!contiguous) {
+                    // a filtered list leaves gaps between the rows it kept: gather their elements,
+                    // as Rust rebuilds a list view that is not zero-copy to a list
+                    elements = gather(view, n, offsets, scratch);
+                }
             }
             default -> throw new VortexException("cannot export " + parts.inner().getClass().getSimpleName()
                     + " as an Arrow list");
@@ -92,6 +97,43 @@ final class NestedExporter {
             buffers.forEach(ArrowBuf::close);
         }
         moveChild(elementField, used, vector.getDataVector(), allocator, scratch);
+    }
+
+    /// The elements of a list view's rows, packed: rows in ascending order without overlap, as a
+    /// filter leaves them, select their element ranges; `offsets` is rewritten to the packed ones.
+    private static Array gather(ListViewArray view, int n, long[] offsets, SegmentAllocator scratch) {
+        long total = view.elements().length();
+        if (total > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("no Arrow export yet for a list view of " + total + " elements");
+        }
+        long[] words = new long[(int) ((total + 63) >>> 6)];
+        long end = 0;
+        long packed = 0;
+        for (int i = 0; i < n; i++) {
+            long start = integerAt(view.offsets(), i);
+            long size = integerAt(view.sizes(), i);
+            // from the file: outside the elements is malformed, not a missing export
+            if (start < 0 || size < 0 || size > total - start) {
+                throw new VortexException("list view row " + i + " at offset " + start + " of size " + size
+                        + " is outside its " + total + " elements");
+            }
+            offsets[i] = packed;
+            if (size == 0) {
+                // selects no element, so its offset orders nothing
+                continue;
+            }
+            if (start < end) {
+                throw new IllegalArgumentException("no Arrow export yet for a list view whose rows overlap or"
+                        + " are out of order (row " + i + " is [" + start + ", " + (start + size) + "))");
+            }
+            for (long e = start; e < start + size; e++) {
+                words[(int) (e >>> 6)] |= 1L << e;
+            }
+            end = start + size;
+            packed += size;
+        }
+        offsets[n] = packed;
+        return SelectedArrays.select(view.elements(), Mask.fromBitmap(words, (int) total), scratch);
     }
 
     static void fixedSizeList(FixedSizeListVector vector, MaskedArray.Unwrapped parts, int n,
