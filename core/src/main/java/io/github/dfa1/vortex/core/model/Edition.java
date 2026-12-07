@@ -2,7 +2,8 @@ package io.github.dfa1.vortex.core.model;
 
 import java.util.Set;
 
-/// A Vortex edition: a named set of encodings that join its family at this point. A `core`-family
+/// A Vortex edition: a named set of encodings, and of extension dtypes, that join its family at
+/// this point. A `core`-family
 /// edition is frozen and carries a forever read-compatibility guarantee; a `preview`-family edition
 /// is opt-in and not yet adopted by the default writer — see [EditionFamily].
 ///
@@ -24,12 +25,23 @@ import java.util.Set;
 /// module — which depends on `core` but not vice versa — references it in its own public API), so
 /// this is an API contract enforced by convention and documentation, not the compiler.
 ///
-/// @param id    the edition identifier
-/// @param added the encodings that join the family at this edition
-public record Edition(EditionId id, Set<EncodingId> added) {
+/// @param id          the edition identifier
+/// @param added       the encodings that join the family at this edition
+/// @param addedDtypes the extension dtypes that join the family at this edition, Rust's
+///                    `EditionMember::dtype` members
+public record Edition(EditionId id, Set<EncodingId> added, Set<ExtensionId> addedDtypes) {
 
-    /// Defensively copies `added` into an immutable set.
+    /// Defensively copies both member sets into immutable sets.
     public Edition {
         added = Set.copyOf(added);
+        addedDtypes = Set.copyOf(addedDtypes);
+    }
+
+    /// An edition adding encodings only.
+    ///
+    /// @param id    the edition identifier
+    /// @param added the encodings that join the family at this edition
+    public Edition(EditionId id, Set<EncodingId> added) {
+        this(id, added, Set.of());
     }
 }

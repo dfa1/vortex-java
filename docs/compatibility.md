@@ -98,9 +98,8 @@ shredded variant.
 
 `vortex.duration` (Rust 0.96, `I64` counting a unit finer than days) reads and writes
 (`DurationInteropIntegrationTest`, over a fixture Rust writes under `unstable2026.10.0`, since
-vortex-jni's session does not enable that edition). One divergence: Rust's writer admits the dtype
-only under `unstable2026.10.0`, while Java's editions gate encodings, not dtypes, so Java writes it
-under any edition ([#548](https://github.com/dfa1/vortex-java/issues/548)).
+vortex-jni's session does not enable that edition). As in Rust, the writer admits it only with
+`unstable2026.10.0` enabled, and both writers refuse it under the default editions.
 
 ## Real-world conformance: the Raincloud corpus
 
@@ -360,7 +359,7 @@ guarantee once frozen (ADR 0023) — a write-time/read-time policy, not part of 
 | `core2026.08.3` | `core` | `vortex.variant`, `vortex.parquet.variant` (read only) — **default write target** |
 | `preview2026.08.0` | `preview` | `fastlanes.delta` |
 | `preview2026.11.0` | `preview` | `vortex.decimal_byte_parts.v2`, `vortex.widen` (both read only) |
-| `unstable2026.10.0` | `unstable` | no encoding; Rust adds the `vortex.duration` dtype. A draft that never freezes |
+| `unstable2026.10.0` | `unstable` | no encoding; the `vortex.duration` dtype. A draft that never freezes |
 | `zstd2026.02.0` | `zstd` | `vortex.zstd_buffers` (read only; buffer-level Zstd for GPU decode; declared by Rust's `vortex-zstd` plugin, opt-in) |
 
 Mirrors Rust's `vortex-edition` declarations at the pinned vortex-jni release (0.96.0);
@@ -382,7 +381,10 @@ keeps the column's zone map and chunking and only restricts its encodings.
 
 `fastlanes.delta` and `vortex.patched` are in no edition: as in Rust, only a write with the guard
 off (`WriteOptions.withoutEditions()`) may emit them. Rust editions also gate layouts, extension
-dtypes and zone-map aggregates; vortex-java's catalog models array encodings only. (Upstream
+dtypes and zone-map aggregates; vortex-java's catalog models array encodings and the extension dtypes
+Rust's edition declarations list (`vortex.date`, `vortex.time`, `vortex.timestamp`, `vortex.uuid`,
+`vortex.duration`), and gates both. Dtypes declared by Rust's extension crates (`vortex.json`,
+`vortex.st.*`) are not modeled yet, so not gated ([#548](https://github.com/dfa1/vortex-java/issues/548)). (Upstream
 additionally records each edition's minimum *Rust* Vortex release; that number belongs to a
 different implementation's release train and isn't surfaced in any vortex-java API.)
 
