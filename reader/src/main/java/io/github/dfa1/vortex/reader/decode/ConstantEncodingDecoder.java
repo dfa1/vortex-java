@@ -97,8 +97,9 @@ public final class ConstantEncodingDecoder implements EncodingDecoder {
         }
         if (dtype instanceof DType.Extension ext) {
             if (!(ext.storageDType() instanceof DType.Primitive sp)) {
-                throw new VortexException(EncodingId.VORTEX_CONSTANT,
-                        "constant extension storage must be primitive, got " + ext.storageDType());
+                // an extension scalar is its storage's scalar (Rust's ExtScalar): a constant uuid,
+                // json or geometry column decodes as its constant storage
+                return arrayFromScalar(ctx, scalar, ext.storageDType(), n);
             }
             // Build the constant storage directly under the Extension dtype. No materialization:
             // extension consumers read storage through its family typed-getter (see

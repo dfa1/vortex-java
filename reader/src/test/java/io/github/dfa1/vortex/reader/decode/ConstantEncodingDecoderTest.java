@@ -246,6 +246,24 @@ class ConstantEncodingDecoderTest {
     }
 
     @Test
+    void extensionOverBinaryStorage_decodesAsItsConstantStorage() {
+        // Given: vortex-jni writes a wkb column whose rows are all equal as a constant; an extension
+        // scalar is its storage's, and only primitive storage used to be accepted
+        byte[] wkb = {1, 1, 0, 0, 0};
+        ProtoScalarValue scalar = new ProtoScalarValue(
+                null, null, null, null, null, null, null, wkb, null, null, null);
+        DType dtype = new DType.Extension(ExtensionId.VORTEX_ST_WKB, DTypes.BINARY, OpaqueMetadata.EMPTY, false);
+
+        // When
+        Array result = decode(scalar, dtype, 3);
+
+        // Then
+        VarBinArray values = (VarBinArray) result;
+        assertThat(values.length()).isEqualTo(3);
+        assertThat(values.getBytes(2)).isEqualTo(wkb);
+    }
+
+    @Test
     void stringScalar_decodesToLazyConstantVarBin() {
         // Given
         ProtoScalarValue scalar = new ProtoScalarValue(
