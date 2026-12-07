@@ -75,8 +75,15 @@ class RaincloudArrowOracleIntegrationTest {
         // When
         long rows = ArrowOracle.assertSameRead(file, ScanOptions.all());
 
-        // Then
-        assertThat(rows).as("the rows of %s", fileName(file)).isPositive();
+        // Then: every row the file holds, which two readers that both come up empty fail; a file of
+        // no rows (appian-order-item-novelty-update) is one, so the count is the footer's, not > 0
+        assertThat(rows).as("the rows of %s", fileName(file)).isEqualTo(fileRows(file));
+    }
+
+    private static long fileRows(Path file) throws IOException {
+        try (VortexReader reader = VortexReader.open(file)) {
+            return reader.layout().rowCount();
+        }
     }
 
     private static long size(Path file) {
