@@ -1,6 +1,6 @@
 # ADR 0016: vortex-arrow bridge module for Arrow ecosystem interop
 
-- **Status:** Proposed — gated on a concrete downstream interop need
+- **Status:** Accepted — Option A implemented as the `arrow` module (#729, extension types #832); export only
 - **Date:** 2026-06-18
 - **Deciders:** project maintainer
 - **Related:** [ADR 0010 — Lazy decode](0010-lazy-decode.md),
