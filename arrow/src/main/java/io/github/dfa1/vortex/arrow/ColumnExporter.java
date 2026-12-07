@@ -4,9 +4,14 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
+import io.github.dfa1.vortex.core.model.ColumnName;
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.reader.array.MapArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.MaterializedBoolArray;
+import io.github.dfa1.vortex.reader.array.StructArray;
+import io.github.dfa1.vortex.reader.array.VariantArray;
 import io.github.dfa1.vortex.reader.decode.SegmentBroadcast;
 import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
@@ -22,18 +27,23 @@ import org.apache.arrow.vector.NullVector;
 import org.apache.arrow.vector.UuidVector;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
 import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.complex.MapVector;
 import org.apache.arrow.vector.complex.StructVector;
 import org.apache.arrow.vector.types.pojo.Field;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
+import java.util.List;
 
 /// Copies one decoded Vortex column into a new Arrow vector.
 ///
 /// A nullable column arrives as a [MaskedArray]: its payload is copied as the vector's values and
 /// its validity bitmap, already Arrow's LSB-first layout, as the vector's validity.
 final class ColumnExporter {
+
+    /// The fields of an unshredded Parquet Variant, as `ParquetVariantEncodingDecoder` decodes them.
+    private static final List<ColumnName> VARIANT_FIELDS = List.of(ColumnName.of("metadata"), ColumnName.of("value"));
 
     private ColumnExporter() {
     }
@@ -62,6 +72,8 @@ final class ColumnExporter {
                 case UuidVector v -> fixedSizeBinary(v.getUnderlyingVector(), parts, n, scratch);
                 case BaseFixedWidthVector v -> fixedWidth(v, parts, n, scratch);
                 case BaseVariableWidthViewVector v -> ViewExporter.export(v, parts, n, allocator, scratch);
+                // before the list case: a map is a list of its entries
+                case MapVector v -> NestedExporter.list(v, mapEntries(parts, n, scratch), n, allocator, scratch);
                 case ListVector v -> NestedExporter.list(v, parts, n, allocator, scratch);
                 case FixedSizeListVector v -> NestedExporter.fixedSizeList(v, parts, n, allocator, scratch);
                 case StructVector v -> NestedExporter.struct(v, parts, n, allocator, scratch);
@@ -82,7 +94,32 @@ final class ColumnExporter {
             MaskedArray.Unwrapped next = MaskedArray.unwrap(inner);
             parts = new MaskedArray.Unwrapped(next.inner(), and(parts.validity(), next.validity(), n, scratch));
         }
+        if (parts.inner() instanceof VariantArray variant) {
+            parts = variantStorage(variant, parts.validity(), n, scratch);
+        }
         return parts;
+    }
+
+    /// A variant's Parquet Variant binaries, the `{metadata, value}` struct Arrow's
+    /// `arrow.parquet.variant` stores, with the variant's own nulls.
+    private static MaskedArray.Unwrapped variantStorage(VariantArray variant, BoolArray validity, int n,
+                                                       SegmentAllocator scratch) {
+        MaskedArray.Unwrapped core = unwrapAll(variant.coreStorage(), n, scratch);
+        if (variant.shredded() != null || !(core.inner() instanceof StructArray struct)
+                || !((DType.Struct) struct.dtype()).fieldNames().equals(VARIANT_FIELDS)) {
+            throw new IllegalArgumentException("no Arrow export yet for a shredded variant");
+        }
+        return new MaskedArray.Unwrapped(struct, and(validity, core.validity(), n, scratch));
+    }
+
+    /// A map's entries list, with the map's own nulls: the entries carry them, as a mask over the
+    /// list view.
+    private static MaskedArray.Unwrapped mapEntries(MaskedArray.Unwrapped parts, int n, SegmentAllocator scratch) {
+        if (!(parts.inner() instanceof MapArray map)) {
+            throw new VortexException("cannot export " + parts.inner().getClass().getSimpleName() + " as an Arrow map");
+        }
+        MaskedArray.Unwrapped entries = unwrapAll(map.entries(), n, scratch);
+        return new MaskedArray.Unwrapped(entries.inner(), and(parts.validity(), entries.validity(), n, scratch));
     }
 
     /// The rows valid in both `a` and `b`, either of which may be `null` (all valid).
