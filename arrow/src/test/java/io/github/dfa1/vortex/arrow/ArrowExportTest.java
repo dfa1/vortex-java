@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.arrow;
 
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -46,6 +47,7 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -329,24 +331,85 @@ class ArrowExportTest {
     }
 
     @Test
-    void rejectsAGeometryWithACrs() {
-        // Given: spatial metadata bytes, a CRS, which GeoArrow writes as JSON the export does not yet
+    void writesAGeometryCrsAsGeoArrowJson() {
+        // Given: Rust's SpatialMetadataProto, field 1 the CRS, with a quote and a non-ASCII letter
+        byte[] crs = "EPSG:4326 \"q\" é".getBytes(StandardCharsets.UTF_8);
+        byte[] proto = new byte[crs.length + 2];
+        proto[0] = 0x0a;
+        proto[1] = (byte) crs.length;
+        System.arraycopy(crs, 0, proto, 2, crs.length);
+        DType dtype = new DType.Extension(ExtensionId.VORTEX_ST_WKB, DTypes.BINARY,
+                new OpaqueMetadata(MemorySegment.ofArray(proto)), false);
+
+        // When
+        Field result = ArrowExport.field("g", dtype);
+
+        // Then: GeoArrow's JSON as vortex-jni writes it, the CRS a JSON string escaped by serde_json
+        assertThat(result.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "geoarrow.wkb",
+                "ARROW:extension:metadata", "{\"crs\":\"EPSG:4326 \\\"q\\\" é\"}"));
+    }
+
+    @Test
+    void rejectsMalformedGeometryMetadata() {
+        // Given: field 1 declares nine bytes of CRS and holds none, as a crafted file can
         DType dtype = new DType.Extension(ExtensionId.VORTEX_ST_WKB, DTypes.BINARY,
                 new OpaqueMetadata(MemorySegment.ofArray(new byte[]{10, 9})), false);
 
         // When / Then
         assertThatThrownBy(() -> ArrowExport.field("g", dtype))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("CRS");
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("malformed vortex.st.wkb metadata");
     }
 
     @Test
-    void rejectsDtypesWithoutAnExportYet() {
+    void namesGeometryListsAsGeoArrowDoes() {
+        // Given: a multipolygon, three lists over the coordinate struct
+        DType xy = new DType.Struct(List.of(ColumnName.of("x"), ColumnName.of("y")), List.of(DTypes.F64, DTypes.F64),
+                false);
+        DType storage = new DType.List(new DType.List(new DType.List(xy, false), false), true);
+
+        // When
+        Field result = ArrowExport.field("mp", extension(ExtensionId.VORTEX_ST_MULTIPOLYGON, storage));
+
+        // Then: GeoArrow's child names, not Arrow's default item, or the schema differs from vortex-jni's
+        Field polygons = result.getChildren().getFirst();
+        Field rings = polygons.getChildren().getFirst();
+        Field vertices = rings.getChildren().getFirst();
+        assertThat(List.of(polygons.getName(), rings.getName(), vertices.getName()))
+                .isEqualTo(List.of("polygons", "rings", "vertices"));
+        assertThat(vertices.getChildren()).extracting(Field::getName).containsExactly("x", "y");
+        assertThat(result.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "geoarrow.multipolygon"));
+    }
+
+    @Test
+    void mapsAMapAndAVariantAsRustDoes() {
         // Given
-        DType variant = DTypes.VARIANT;
+        DType map = new DType.Map(DTypes.UTF8, DTypes.I64.asNullable(), true, true);
+
+        // When
+        Field mapField = ArrowExport.field("m", map);
+        Field variantField = ArrowExport.field("v", new DType.Variant(true));
+
+        // Then: a non-null entries struct of key and value; the Parquet Variant binaries
+        assertThat(mapField.getType()).isEqualTo(new ArrowType.Map(true));
+        Field entries = mapField.getChildren().getFirst();
+        assertThat(entries.getName()).isEqualTo("entries");
+        assertThat(entries.isNullable()).isFalse();
+        assertThat(entries.getChildren()).extracting(Field::getName).containsExactly("key", "value");
+        assertThat(variantField.getType()).isEqualTo(ArrowType.Struct.INSTANCE);
+        assertThat(variantField.getMetadata()).isEqualTo(Map.of("ARROW:extension:name", "arrow.parquet.variant"));
+        assertThat(variantField.getChildren()).extracting(Field::getName).containsExactly("metadata", "value");
+        assertThat(variantField.getChildren()).allMatch(f -> f.getType().equals(ArrowType.BinaryView.INSTANCE)
+                && f.isNullable());
+    }
+
+    @Test
+    void rejectsAUnionAsRustDoes() {
+        // Given: Rust's to_data_type_naive bails on a union too
+        DType union = new DType.Union(List.of(ColumnName.of("a")), List.of(DTypes.I64), List.of(0), false);
 
         // When / Then
-        assertThatThrownBy(() -> ArrowExport.field("v", variant))
+        assertThatThrownBy(() -> ArrowExport.field("u", union))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no Arrow export");
     }

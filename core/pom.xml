@@ -156,6 +156,7 @@
                                         <argument>${project.basedir}/src/main/proto/dtype.proto</argument>
                                         <argument>${project.basedir}/src/main/proto/scalar.proto</argument>
                                         <argument>${project.basedir}/src/main/proto/encodings.proto</argument>
+                                        <argument>${project.basedir}/src/main/proto/spatial.proto</argument>
                                     </arguments>
                                 </configuration>
                             </execution>

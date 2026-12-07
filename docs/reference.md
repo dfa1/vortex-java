@@ -724,11 +724,13 @@ signed)`, `F16`/`F32`/`F64` as `FloatingPoint`, `Decimal` as `Decimal128` up to 
 of the same unit (timezone kept), `Utf8` as `Utf8View`, `Binary` as `BinaryView`, `List` and
 `FixedSizeList` with an `item` element field, and `Struct`. Extensions follow the Arrow plugins
 vortex-jni registers: `vortex.json` as its storage named `arrow.json`, `vortex.uuid` as
-Arrow Java's `UuidType` (`arrow.uuid` over `FixedSizeBinary(16)`), `vortex.st.wkb`/`vortex.st.point` without a CRS as their
-storage named `geoarrow.wkb`/`geoarrow.point`; any other extension exports its storage with
-`ARROW:extension:name` the Vortex id and its metadata in base64, as Rust's `to_arrow_storage_field`.
-A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Map`, `Variant`,
-`Union`, the other geometries and a geometry with a CRS throw `IllegalArgumentException` for now.
+Arrow Java's `UuidType` (`arrow.uuid` over `FixedSizeBinary(16)`), the `vortex.st.*` geometries as their storage named `geoarrow.*` with
+GeoArrow's list child names (`vertices`, `rings`, …) and the CRS as GeoArrow's `{"crs":"..."}`; any
+other extension exports its storage with `ARROW:extension:name` the Vortex id and its metadata in
+base64, as Rust's `to_arrow_storage_field`. `Map` exports as an Arrow `Map` of a non-null `entries`
+struct, `Variant` as `arrow.parquet.variant` (a struct of `metadata` and `value` binaries).
+A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Union`, which Rust
+does not export either, and a shredded variant throw `IllegalArgumentException`.
 
 ---
 

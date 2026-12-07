@@ -3,7 +3,9 @@ package io.github.dfa1.vortex.arrow;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.OpaqueMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoSpatialMetadata;
 import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.core.model.TimeUnitMetadata;
 import io.github.dfa1.vortex.core.model.TimestampMetadata;
@@ -22,10 +24,12 @@ import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -50,14 +54,16 @@ import java.util.Map;
 /// | `Binary` | `BinaryView` |
 /// | `vortex.json` | its storage, Arrow extension `arrow.json` |
 /// | `vortex.uuid` | Arrow Java's `UuidType`: `arrow.uuid` over `FixedSizeBinary(16)` |
-/// | `vortex.st.wkb`, `vortex.st.point` without a CRS | their storage, `geoarrow.wkb`, `geoarrow.point` |
+/// | `vortex.st.*` geometries | their storage as the `geoarrow.*` type, GeoArrow's list child names, the CRS as `{"crs":"..."}` |
 /// | any other extension | its storage, `ARROW:extension:name` the Vortex id, its metadata in base64 |
+/// | `Map(k, v)` | `Map(keysSorted)` of a non-null `entries` struct of `key` and `value` |
+/// | `Variant` | `arrow.parquet.variant`: a struct of `metadata` and `value` `BinaryView`s |
 ///
 /// Extensions follow the Arrow plugins vortex-jni's session registers, and Rust's
 /// `to_arrow_storage_field` for the rest. Strings export as views, as Rust does, never as
 /// dictionaries: a dictionary column becomes one 16-byte view per row gathered from its values'
-/// views. Any other dtype (`Map`, `Variant`, `Union`, the other geometries, a geometry with a CRS) is
-/// rejected with an [IllegalArgumentException] until its export is added.
+/// views. A `Union`, which Rust does not export either, and a shredded variant are rejected with an
+/// [IllegalArgumentException].
 ///
 /// Values are copied out of the Vortex chunk into buffers of the caller's [BufferAllocator], so the
 /// Arrow vectors outlive the chunk and the reader; the caller closes them.
@@ -93,6 +99,13 @@ public final class ArrowExport {
         if (dtype instanceof DType.Extension e && !temporal(e.extensionId())) {
             return extensionField(name, e);
         }
+        if (dtype instanceof DType.Variant) {
+            // Rust's to_arrow_field: the Parquet Variant binaries, each nullable as the column is
+            return new Field(name, new FieldType(dtype.nullable(), ArrowType.Struct.INSTANCE, null,
+                    Map.of(EXTENSION_NAME, "arrow.parquet.variant")), List.of(
+                    new Field("metadata", new FieldType(dtype.nullable(), ArrowType.BinaryView.INSTANCE, null), null),
+                    new Field("value", new FieldType(dtype.nullable(), ArrowType.BinaryView.INSTANCE, null), null)));
+        }
         return new Field(name, new FieldType(dtype.nullable(), arrowType(dtype), null), children(dtype));
     }
 
@@ -117,18 +130,32 @@ public final class ArrowExport {
                 case VORTEX_JSON -> {
                     return withMetadata(field(name, storage), Map.of(EXTENSION_NAME, "arrow.json", EXTENSION_METADATA, ""));
                 }
-                case VORTEX_ST_WKB, VORTEX_ST_POINT -> {
-                    // ponytail: geoarrow's JSON metadata is only written empty; a CRS (in the protobuf
-                    // metadata) and the other geometries' GeoArrow layouts wait for a file that has them
-                    if (!(dtype.metadata() instanceof OpaqueMetadata(MemorySegment bytes)) || bytes.byteSize() > 0) {
-                        throw new IllegalArgumentException("no Arrow export yet for " + known.id() + " with a CRS");
-                    }
-                    String geoArrow = known == ExtensionId.VORTEX_ST_WKB ? "geoarrow.wkb" : "geoarrow.point";
-                    return withMetadata(field(name, storage), Map.of(EXTENSION_NAME, geoArrow));
+                case VORTEX_ST_WKB -> {
+                    return geoArrow(field(name, storage), "geoarrow.wkb", dtype);
                 }
-                case VORTEX_ST_LINESTRING, VORTEX_ST_POLYGON, VORTEX_ST_MULTIPOINT, VORTEX_ST_MULTILINESTRING,
-                     VORTEX_ST_MULTIPOLYGON, VORTEX_ST_BOX ->
-                        throw new IllegalArgumentException("no Arrow export yet for " + known.id());
+                case VORTEX_ST_POINT -> {
+                    return geoArrow(field(name, storage), "geoarrow.point", dtype);
+                }
+                case VORTEX_ST_BOX -> {
+                    return geoArrow(field(name, storage), "geoarrow.box", dtype);
+                }
+                case VORTEX_ST_LINESTRING -> {
+                    return geoArrow(nested(name, storage, "vertices"), "geoarrow.linestring", dtype);
+                }
+                case VORTEX_ST_MULTIPOINT -> {
+                    return geoArrow(nested(name, storage, "points"), "geoarrow.multipoint", dtype);
+                }
+                case VORTEX_ST_POLYGON -> {
+                    return geoArrow(nested(name, storage, "rings", "vertices"), "geoarrow.polygon", dtype);
+                }
+                case VORTEX_ST_MULTILINESTRING -> {
+                    return geoArrow(nested(name, storage, "linestrings", "vertices"), "geoarrow.multilinestring",
+                            dtype);
+                }
+                case VORTEX_ST_MULTIPOLYGON -> {
+                    return geoArrow(nested(name, storage, "polygons", "rings", "vertices"), "geoarrow.multipolygon",
+                            dtype);
+                }
                 default -> {
                     // the temporal ids never reach here, see field()
                 }
@@ -141,6 +168,64 @@ public final class ArrowExport {
                 EXTENSION_NAME, dtype.extensionId().id(),
                 EXTENSION_METADATA, Base64.getEncoder().encodeToString(bytes.toArray(ValueLayout.JAVA_BYTE)),
                 "vortex:extension:metadata:encoding", "base64"));
+    }
+
+    /// `field` named as the GeoArrow type, with the CRS of the Vortex metadata (Rust's
+    /// `SpatialMetadataProto`) as GeoArrow's JSON `{"crs":"..."}`, a string as Rust stores it.
+    private static Field geoArrow(Field field, String geoArrowName, DType.Extension dtype) {
+        if (!(dtype.metadata() instanceof OpaqueMetadata(MemorySegment bytes))) {
+            throw new IllegalArgumentException("no Arrow export yet for the metadata of " + dtype.extensionId());
+        }
+        String crs;
+        try {
+            crs = ProtoSpatialMetadata.decode(bytes, 0, bytes.byteSize()).crs();
+        } catch (IOException | RuntimeException e) {
+            throw new VortexException("malformed " + dtype.extensionId() + " metadata: " + e.getMessage(), e);
+        }
+        if (crs == null) {
+            return withMetadata(field, Map.of(EXTENSION_NAME, geoArrowName));
+        }
+        return withMetadata(field, Map.of(EXTENSION_NAME, geoArrowName,
+                EXTENSION_METADATA, "{\"crs\":" + jsonString(crs) + "}"));
+    }
+
+    /// A geometry's storage lists with GeoArrow's child names, outermost first; the innermost child
+    /// is the coordinate struct, exported as it is.
+    private static Field nested(String name, DType storage, String... childNames) {
+        if (childNames.length == 0) {
+            return field(name, storage);
+        }
+        if (!(storage instanceof DType.List list)) {
+            throw new IllegalArgumentException("geometry storage is not a list: " + storage);
+        }
+        Field child = nested(childNames[0], list.elementType(), Arrays.copyOfRange(childNames, 1, childNames.length));
+        return new Field(name, new FieldType(list.nullable(), ArrowType.List.INSTANCE, null), List.of(child));
+    }
+
+    /// `value` as a JSON string, escaped as serde_json writes it: quote, backslash and the control
+    /// characters, everything else as it is.
+    static String jsonString(String value) {
+        StringBuilder out = new StringBuilder(value.length() + 2).append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.append('"').toString();
     }
 
     private static Field withMetadata(Field field, Map<String, String> metadata) {
@@ -156,6 +241,9 @@ public final class ArrowExport {
             case DType.List l -> List.of(field(LIST_ITEM, l.elementType()));
             case DType.FixedSizeList l -> List.of(field(LIST_ITEM, l.elementType()));
             case DType.Struct s -> schema(s).getFields();
+            // Rust's to_arrow_field: a non-null entries struct of a key and a value field
+            case DType.Map m -> List.of(new Field("entries", FieldType.notNullable(ArrowType.Struct.INSTANCE),
+                    List.of(field("key", m.keyType()), field("value", m.valueType()))));
             default -> null;
         };
     }
@@ -232,6 +320,7 @@ public final class ArrowExport {
             case DType.List _ -> ArrowType.List.INSTANCE;
             case DType.FixedSizeList l -> new ArrowType.FixedSizeList(l.fixedSize());
             case DType.Struct _ -> ArrowType.Struct.INSTANCE;
+            case DType.Map m -> new ArrowType.Map(m.keysSorted());
             default -> throw new IllegalArgumentException("no Arrow export for " + dtype + " yet");
         };
     }

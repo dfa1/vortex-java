@@ -1,0 +1,13 @@
+// Vortex spatial extension metadata: the coordinate reference system the
+// vortex.st.* extension types store, as Rust's vortex-spatial declares it
+// (SpatialMetadataProto, a prost message in vortex-extensions/vortex-spatial/src/extension/mod.rs).
+
+syntax = "proto3";
+
+package vortex.spatial;
+
+option java_package = "io.github.dfa1.vortex.core.proto";
+
+message SpatialMetadata {
+  optional string crs = 1;
+}
