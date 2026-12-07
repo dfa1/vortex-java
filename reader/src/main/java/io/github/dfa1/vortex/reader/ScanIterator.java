@@ -45,6 +45,7 @@ import io.github.dfa1.vortex.reader.array.OffsetShortArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 import io.github.dfa1.vortex.reader.array.UnionArray;
+import io.github.dfa1.vortex.reader.array.VariantArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.array.VarBinSlicedArray;
 import io.github.dfa1.vortex.reader.layout.Layout;
@@ -1251,7 +1252,16 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 }
                 yield new UnionArray(ud, length, sliceArray(a.typeIds(), offset, length, a.typeIds().dtype()), slicedVariants);
             }
-            // Generic, Variant and Unknown arrays have no slice yet; they fail loudly here.
+            // A variant's children are row-aligned with it: slice each to the window.
+            case VariantArray a -> {
+                Array shredded = null;
+                if (a.shredded() != null) {
+                    shredded = sliceArray(a.shredded(), offset, length, a.shredded().dtype());
+                }
+                yield new VariantArray(dtype, length,
+                        sliceArray(a.coreStorage(), offset, length, a.coreStorage().dtype()), shredded);
+            }
+            // Generic and Unknown arrays have no slice yet; they fail loudly here.
             default -> throw new VortexException(
                     "scan: cannot slice shared array of type " + full.getClass().getSimpleName());
         };
