@@ -557,8 +557,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         return new Chunk.Column(array, projectedDtypes.get(i));
     }
 
-    /// Returns the number of chunks in the file's layout, ignoring filter pruning and
-    /// `ScanOptions.limit()`. Equal to the length of [#chunkRowCounts()].
+    /// Returns the number of chunks the scan plans, ignoring filter pruning and
+    /// `ScanOptions.limit()`; a `ScanOptions.rowRange()` drops the chunks outside it. Equal to the
+    /// length of [#chunkRowCounts()].
     ///
     /// @return chunk count for the projected columns
     public int chunkCount() {
@@ -573,8 +574,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// [ScanOptions#withArena(Arena)] set one.
     ///
     /// Unlike [#next()] this is random access and does not advance the iterator: it ignores
-    /// filter pruning and `ScanOptions.limit()`, decoding the chunk exactly as the raw layout
-    /// shape describes it. The result is also independent of this iterator's lifetime — a
+    /// filter pruning and `ScanOptions.limit()`, decoding the chunk exactly as the plan describes
+    /// it: a chunk of the layout, cut to `ScanOptions.rowRange()` when one is set. The result is also independent of this iterator's lifetime — a
     /// shared (non-chunked) column is decoded into the chunk's own arena rather than sliced
     /// from the iterator's shared arena, so the [Chunk] stays valid after this iterator is
     /// closed (until the chunk itself is closed).
@@ -609,8 +610,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// (e.g. an interactive grid viewer) before deciding which chunks to actually
     /// decode.
     ///
-    /// Filter pruning and `ScanOptions.limit()` are not applied — the array
-    /// reflects the raw layout shape, not the projected scan.
+    /// Filter pruning and `ScanOptions.limit()` are not applied — the array reflects the layout's
+    /// chunks, cut to `ScanOptions.rowRange()` when one is set: the chunks outside it are left out
+    /// and the ones it cuts count only their rows inside it.
     ///
     /// @return row counts in chunk-index order
     public long[] chunkRowCounts() {
@@ -647,8 +649,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// fold whole zones from these rows and fall back to a streaming decode only for the
     /// boundary zones a predicate partially selects.
     ///
-    /// Like [#chunkRowCounts()], filter pruning and `ScanOptions.limit()` are not applied —
-    /// the list reflects the raw layout shape.
+    /// Filter pruning and `ScanOptions.limit()` are not applied. Neither is `ScanOptions.rowRange()`
+    /// on the zone-map path: zones are the layout's, so the list holds every zone of the file. The
+    /// fallback path follows [#chunkRowCounts()], cut to the range like it.
     ///
     /// @param name the column name
     /// @return per-zone stats in zone order; empty list if the file has no chunks
@@ -671,7 +674,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// values it holds; the pool's other stats (its sum, its null count) describe the dictionary,
     /// not the chunk's rows, so they are left absent.
     ///
-    /// Like [#columnZoneStats(ColumnName)], filter pruning and `ScanOptions.limit()` are not applied.
+    /// Like [#chunkRowCounts()], filter pruning and `ScanOptions.limit()` are not applied, and a
+    /// `ScanOptions.rowRange()` keeps only the windows inside it; a cut window still reports its
+    /// covering chunk's stats, a conservative bound for the rows it keeps.
     ///
     /// @param name the column name
     /// @return per-window stats, positionally aligned with [#chunkRowCounts()]
@@ -1004,6 +1009,30 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         outputPositions = Chunk.positions(outputNames);
         lastCoveringFlats = new Layout[projectedNames.size()];
         chunks = buildChunks(columnFlats);
+        if (options.rowRange().isPresent()) {
+            chunks = clip(chunks, options.rowRange().get());
+        }
+    }
+
+    /// The windows of `plan` inside `range`, a cut one shortened and its slice offsets moved, as
+    /// Rust's `split_ranges` adds the range's ends to the split points: a window outside the range
+    /// is never decoded, and one it cuts is sliced like any window narrower than its chunk.
+    static List<ChunkSpec> clip(List<ChunkSpec> plan, ScanRowRange range) {
+        var result = new ArrayList<ChunkSpec>(plan.size());
+        for (ChunkSpec spec : plan) {
+            long start = Math.max(spec.windowStart(), range.begin());
+            long end = Math.min(spec.windowStart() + spec.rowCount(), range.end());
+            if (start >= end) {
+                continue;
+            }
+            long shift = start - spec.windowStart();
+            long[] offsets = spec.sliceOffsets().clone();
+            for (int j = 0; j < offsets.length; j++) {
+                offsets[j] += shift;
+            }
+            result.add(new ChunkSpec(start, end - start, spec.columnNames(), spec.columnLayouts(), offsets));
+        }
+        return List.copyOf(result);
     }
 
     /// The columns of a file without per-column layouts: its one synthetic column, unpacked by

@@ -1,27 +1,17 @@
 package io.github.dfa1.vortex.integration;
 
-import dev.vortex.api.DataSource;
-import dev.vortex.api.Expression;
-import dev.vortex.api.Partition;
-import dev.vortex.api.Scan;
-import dev.vortex.api.ScanOptions;
-import dev.vortex.api.Session;
-import dev.vortex.arrow.ArrowAllocation;
-import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanIterator;
+import io.github.dfa1.vortex.reader.ScanOptions;
+import io.github.dfa1.vortex.reader.ScanRowRange;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.writer.ColumnEncoding;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
-import org.apache.arrow.memory.BufferAllocator;
-import org.apache.arrow.vector.FieldVector;
-import org.apache.arrow.vector.VectorSchemaRoot;
-import org.apache.arrow.vector.ipc.ArrowReader;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,7 +23,6 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -61,16 +50,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("large")
 class LargeChunkInteropIntegrationTest {
 
-    private static final Session SESSION = Session.create();
-    private static final BufferAllocator ALLOCATOR = ArrowAllocation.rootAllocator();
     private static final ColumnName BLOB = ColumnName.of("blob");
     /// One 8192-row block: the writer's repartition never splits it.
     private static final int ROWS = 8192;
     private static final int ROW_BYTES = 300_000;
-
-    static {
-        NativeLoader.loadJni();
-    }
+    /// The last four rows, whose bytes start past 2 GiB, as a row-range scan on both readers (#830).
+    private static final ScanOptions TAIL = ScanOptions.columns(BLOB).withRowRange(ScanRowRange.of(ROWS - 4, ROWS));
 
     @ParameterizedTest
     @ValueSource(strings = {"vortex.fsst", "vortex.varbin", "vortex.varbinview", "vortex.zstd"})
@@ -90,14 +75,14 @@ class LargeChunkInteropIntegrationTest {
             writer.writeChunk(Map.of(BLOB, rows));
         }
 
-        // Then — the forced encoding was kept, and the last rows, whose bytes start past 2 GiB,
-        // decode to the input in vortex-jni and vortex-java
+        // Then — the forced encoding was kept, the last rows, whose bytes start past 2 GiB, read the
+        // same through vortex-jni and vortex-java, and the last one is the input
         assertThat(dataEncoding(file)).isEqualTo(encoding);
         if (id != EncodingId.VORTEX_ZSTD) {
             // zstd shrinks the repeated row to almost nothing; its 2 GiB is the payload it compresses
             assertThat(file.toFile().length()).isGreaterThan(Integer.MAX_VALUE);
         }
-        assertThat(readTailWithJni(file, ROWS - 4, ROWS)).hasSize(4).allSatisfy(b -> assertThat(b).isEqualTo(row));
+        assertThat(ArrowOracle.assertSameRead(file, TAIL)).isEqualTo(4);
         assertThat(readLastWithJava(file)).isEqualTo(row);
     }
 
@@ -122,7 +107,7 @@ class LargeChunkInteropIntegrationTest {
 
         // Then
         assertThat(dataEncoding(file)).isNotEqualTo("vortex.onpair");
-        assertThat(readTailWithJni(file, ROWS - 4, ROWS)).hasSize(4).allSatisfy(b -> assertThat(b).isEqualTo(row));
+        assertThat(ArrowOracle.assertSameRead(file, TAIL)).isEqualTo(4);
         assertThat(readLastWithJava(file)).isEqualTo(row);
     }
 
@@ -150,33 +135,9 @@ class LargeChunkInteropIntegrationTest {
         return tree.get(flat + 1).strip();
     }
 
-    private static List<byte[]> readTailWithJni(Path file, long begin, long end) throws IOException {
-        ScanOptions opts = ScanOptions.builder()
-                .projection(Expression.select(new String[]{"blob"}, Expression.root()))
-                .rowRangeBegin(begin)
-                .rowRangeEnd(end)
-                .build();
-        List<byte[]> out = new ArrayList<>();
-        DataSource ds = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString());
-        Scan scan = ds.scan(JniScans.ordered(opts));
-        while (scan.hasNext()) {
-            Partition partition = scan.next();
-            try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
-                while (reader.loadNextBatch()) {
-                    VectorSchemaRoot root = reader.getVectorSchemaRoot();
-                    FieldVector vec = root.getVector("blob");
-                    for (int i = 0; i < root.getRowCount(); i++) {
-                        out.add((byte[]) vec.getObject(i));
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
     private static byte[] readLastWithJava(Path file) throws IOException {
         try (VortexReader reader = VortexReader.open(file);
-             ScanIterator iter = reader.scan(io.github.dfa1.vortex.reader.ScanOptions.all());
+             ScanIterator iter = reader.scan(ScanOptions.all());
              Chunk chunk = iter.next()) {
             VarBinArray blob = chunk.column(BLOB);
             return blob.getBytes(chunk.rowCount() - 1);

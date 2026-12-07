@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.reader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
@@ -95,6 +96,31 @@ class ScanOptionsTest {
         assertThatThrownBy(() -> sut.withFilter(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> sut.withLimit(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> sut.withArena(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> sut.withRowRange(null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void withRowRange_survivesTheOtherSetters() {
+        // Given: a range dropped by a later withXxx would silently read the whole file
+        ScanRowRange range = ScanRowRange.of(10, 20);
+
+        // When
+        ScanOptions result = ScanOptions.all().withRowRange(range)
+                .withColumns(ColumnName.of("a")).withFilter(ScanFilter.gte(ColumnName.of("a"), 1L))
+                .withLimit(ScanLimit.of(5)).withArena(Arena.ofAuto());
+
+        // Then
+        assertThat(result.rowRange()).contains(range);
+        assertThat(ScanOptions.all().rowRange()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-1, 5", "5, -1", "-9223372036854775808, 0"})
+    void scanRowRange_rejectsANegativeBound(long begin, long end) {
+        // When / Then: Rust's bounds are u64
+        assertThatThrownBy(() -> ScanRowRange.of(begin, end))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must not be negative");
     }
 
     @Test

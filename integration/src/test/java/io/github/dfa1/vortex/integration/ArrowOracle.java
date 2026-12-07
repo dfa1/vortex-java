@@ -52,7 +52,7 @@ import static org.assertj.core.api.Assertions.fail;
 /// nullability, which a value-only helper misses.
 ///
 /// The scan is described in vortex-java's vocabulary and translated to vortex-jni's: the projection
-/// and the [ScanFilter] both reach it as the equivalent expression. A filter, a literal or a column
+/// and the [ScanFilter] both reach it as the equivalent expression, the row range as its own. A filter, a literal or a column
 /// dtype vortex-jni has no equivalent for fails here rather than quietly comparing something else.
 /// vortex-jni takes no limit of its own — the bundled version refuses a scan with both a filter and a
 /// limit — so the rows past a [ScanLimit] are cut here, which is what Rust's ordered scan does.
@@ -157,6 +157,7 @@ final class ArrowOracle {
             builder.projection(Expression.select(columnNames(options), Expression.root()));
         }
         options.filter().ifPresent(filter -> builder.filter(jniFilter(filter, dtype)));
+        options.rowRange().ifPresent(range -> builder.rowRangeBegin(range.begin()).rowRangeEnd(range.end()));
         return DataSource.open(SESSIONS.get(), file.toAbsolutePath().toUri().toString())
                 .scan(JniScans.ordered(builder.build()));
     }
