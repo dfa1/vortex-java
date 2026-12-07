@@ -7,6 +7,7 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.ListArray;
+import io.github.dfa1.vortex.reader.array.ListViewArray;
 import io.github.dfa1.vortex.reader.array.MaterializedIntArray;
 import io.github.dfa1.vortex.reader.array.VarBinDictArray;
 import io.github.dfa1.vortex.reader.array.VarBinViewArray;
@@ -14,6 +15,7 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.complex.ListVector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -136,6 +139,69 @@ class ColumnExporterTest {
         assertThatThrownBy(() -> export(array))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("past the 3 elements");
+    }
+
+    @Test
+    void gathersAListViewWithGapsBetweenItsRows() {
+        // Given: a filtered list column keeps rows [0,2), [3,4) and [6,6) of seven elements: the
+        // gaps are the rows the filter dropped, which an Arrow list's offsets cannot skip
+        Array array = listView(ints(0, 3, 6), ints(2, 1, 0), ints(10, 11, 12, 13, 14, 15, 16));
+
+        // When
+        try (ListVector result = (ListVector) export(array)) {
+
+            // Then
+            assertThat(result.getObject(0)).isEqualTo(List.of(10, 11));
+            assertThat(result.getObject(1)).isEqualTo(List.of(13));
+            assertThat(result.getObject(2)).isEmpty();
+            assertThat(result.getDataVector().getValueCount()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void rejectsAListViewWhoseRowsOverlap() {
+        // Given: row 1 starts inside row 0, which a packed Arrow list can only express by copying
+        Array array = listView(ints(0, 1), ints(2, 2), ints(1, 2, 3));
+
+        // When / Then
+        assertThatThrownBy(() -> export(array))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("overlap");
+    }
+
+    @Test
+    void gathersAListViewWhoseEmptyRowSitsAnywhere() {
+        // Given: row 1 is empty at offset 0, before row 0's end; it selects no element, so it
+        // orders nothing, as a Rust-written list view can store an empty or null row
+        Array array = listView(ints(2, 0, 5), ints(2, 0, 1), ints(10, 11, 12, 13, 14, 15));
+
+        // When
+        try (ListVector result = (ListVector) export(array)) {
+
+            // Then
+            assertThat(result.getObject(0)).isEqualTo(List.of(12, 13));
+            assertThat(result.getObject(1)).isEqualTo(List.of());
+            assertThat(result.getObject(2)).isEqualTo(List.of(15));
+        }
+    }
+
+    @Test
+    void rejectsAListViewRowOutsideItsElements() {
+        // Given: row 1 runs past the 3 elements, a malformed file rather than a missing export
+        Array array = listView(ints(0, 2), ints(1, 5), ints(1, 2, 3));
+
+        // When / Then
+        assertThatThrownBy(() -> export(array))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("outside its 3 elements");
+    }
+
+    private Array listView(MemorySegment offsets, MemorySegment sizes, MemorySegment elements) {
+        long rows = offsets.byteSize() / 4;
+        return new ListViewArray(new DType.List(DTypes.I32, false), rows,
+                new MaterializedIntArray(DTypes.I32, elements.byteSize() / 4, elements),
+                new MaterializedIntArray(DTypes.I32, rows, offsets),
+                new MaterializedIntArray(DTypes.I32, rows, sizes));
     }
 
     private Array list(MemorySegment offsets, MemorySegment elements) {
