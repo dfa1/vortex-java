@@ -175,6 +175,39 @@ class ScanIteratorChunkGridTest {
         assertThat(result).isEmpty();
     }
 
+    @Test
+    void rowRangeDropsTheWindowsOutsideItAndCutsTheOnesAtItsEnds() {
+        // Given the 1-vs-N grid (windows [0,4) and [4,8)) and the range [2, 5): it cuts the end of
+        // the first window and the start of the second, the case where a slice offset must move
+        var plan = ScanIterator.buildChunks(flats(A, new long[]{8}, B, new long[]{4, 4}));
+
+        // When
+        List<ChunkSpec> result = ScanIterator.clip(plan, ScanRowRange.of(2, 5));
+
+        // Then each kept window starts at its clipped row and slices its covering chunks from there
+        assertThat(rowCounts(result)).containsExactly(2L, 1L);
+        assertThat(result.get(0).windowStart()).isEqualTo(2);
+        assertSlice(result.get(0), A, 8, 2);
+        assertSlice(result.get(0), B, 4, 2);
+        assertThat(result.get(1).windowStart()).isEqualTo(4);
+        assertSlice(result.get(1), A, 8, 4);
+        assertSlice(result.get(1), B, 4, 0);
+    }
+
+    @Test
+    void rowRangeOutsideTheFileOrReversedKeepsNoWindow() {
+        // Given
+        var plan = ScanIterator.buildChunks(flats(A, new long[]{4, 4}, B, new long[]{4, 4}));
+
+        // When
+        List<ChunkSpec> pastTheEnd = ScanIterator.clip(plan, ScanRowRange.of(8, 20));
+        List<ChunkSpec> reversed = ScanIterator.clip(plan, ScanRowRange.of(6, 3));
+
+        // Then: as a Rust Range, one with end <= begin is empty
+        assertThat(pastTheEnd).isEmpty();
+        assertThat(reversed).isEmpty();
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     /// Builds an insertion-ordered `column -> flats` map for two columns. A [LinkedHashMap] states

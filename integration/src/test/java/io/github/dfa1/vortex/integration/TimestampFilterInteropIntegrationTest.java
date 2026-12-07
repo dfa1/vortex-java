@@ -1,34 +1,18 @@
 package io.github.dfa1.vortex.integration;
 
-import dev.vortex.api.DataSource;
-import dev.vortex.api.Expression;
-import dev.vortex.api.Partition;
-import dev.vortex.api.Scan;
-import dev.vortex.api.Session;
-import dev.vortex.arrow.ArrowAllocation;
-import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.core.model.TimestampDtype;
-import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanOptions;
-import io.github.dfa1.vortex.reader.VortexReader;
-import io.github.dfa1.vortex.reader.array.Array;
-import io.github.dfa1.vortex.reader.array.LongArray;
-import io.github.dfa1.vortex.reader.array.MaskedArray;
+import io.github.dfa1.vortex.reader.ScanRowRange;
 import io.github.dfa1.vortex.writer.ColumnEncoding;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import io.github.dfa1.vortex.writer.encode.DateTimePartsData;
-import org.apache.arrow.memory.BufferAllocator;
-import org.apache.arrow.vector.BigIntVector;
-import org.apache.arrow.vector.TimeStampVector;
-import org.apache.arrow.vector.VectorSchemaRoot;
-import org.apache.arrow.vector.ipc.ArrowReader;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
@@ -42,7 +26,6 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.function.IntFunction;
@@ -56,8 +39,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// without matching (out-of-order outliers, as real trip data has) included.
 class TimestampFilterInteropIntegrationTest {
 
-    private static final Session SESSION = Session.create();
-    private static final BufferAllocator ALLOCATOR = ArrowAllocation.rootAllocator();
     /// Rows per batch: more than a zone (8192), so filters cross chunk and zone boundaries.
     private static final int ROWS = 10_000;
     private static final int BATCHES = 3;
@@ -76,10 +57,8 @@ class TimestampFilterInteropIntegrationTest {
     private static Path partsFile;
     private static Path flatFile;
     private static Path preEpochFile;
-
-    static {
-        NativeLoader.loadJni();
-    }
+    /// The timestamp written at row 12,345, so `eq` has exactly one match to find.
+    private static long exactTimestamp;
 
     @BeforeAll
     static void writeFiles() throws IOException {
@@ -99,6 +78,7 @@ class TimestampFilterInteropIntegrationTest {
                 }
             }
         }
+        exactTimestamp = ts[1][2_345];
         // As the Parquet importer writes a timestamp column without nulls: a nullable column
         // handed over as DateTimePartsData, which the writer stores as datetimeparts.
         partsFile = write("timestamp-parts.vtx", WriteOptions.defaults(), ids,
@@ -141,7 +121,7 @@ class TimestampFilterInteropIntegrationTest {
                 cases(PRE_EPOCH_SHIFT).map(c -> Arguments.of(Named.of("pre-epoch datetimeparts", preEpochFile), c)));
     }
 
-    record Case(String name, ScanFilter javaFilter, Expression jniFilter) {
+    record Case(String name, ScanFilter filter) {
         @Override
         public String toString() {
             return name;
@@ -152,18 +132,17 @@ class TimestampFilterInteropIntegrationTest {
     static Stream<Case> cases(long shift) {
         long from = micros(START.plusSeconds(1_000_000)) - shift;
         long to = micros(START.plusSeconds(1_003_600)) - shift;
-        long exact = exactTimestamp() - shift;
+        long exact = exactTimestamp - shift;
         long start = micros(START) - shift;
         long lastDay = micros(START.plusSeconds(2_690_000)) - shift;
         long future = micros(Instant.parse("2030-01-01T00:00:00Z")) - shift;
         return Stream.of(
-                new Case("one-hour window", ScanFilter.and(ScanFilter.gte(TS, from), ScanFilter.lt(TS, to)),
-                        Expression.and(binary(Expression.BinaryOp.GTE, from), binary(Expression.BinaryOp.LT, to))),
-                new Case("eq an existing timestamp", ScanFilter.eq(TS, exact), binary(Expression.BinaryOp.EQ, exact)),
-                new Case("neq an existing timestamp", ScanFilter.neq(TS, exact), binary(Expression.BinaryOp.NOT_EQ, exact)),
-                new Case("before the start (the outliers)", ScanFilter.lt(TS, start), binary(Expression.BinaryOp.LT, start)),
-                new Case("gt the last day", ScanFilter.gt(TS, lastDay), binary(Expression.BinaryOp.GT, lastDay)),
-                new Case("no row matches", ScanFilter.gt(TS, future), binary(Expression.BinaryOp.GT, future)));
+                new Case("one-hour window", ScanFilter.and(ScanFilter.gte(TS, from), ScanFilter.lt(TS, to))),
+                new Case("eq an existing timestamp", ScanFilter.eq(TS, exact)),
+                new Case("neq an existing timestamp", ScanFilter.neq(TS, exact)),
+                new Case("before the start (the outliers)", ScanFilter.lt(TS, start)),
+                new Case("gt the last day", ScanFilter.gt(TS, lastDay)),
+                new Case("no row matches", ScanFilter.gt(TS, future)));
     }
 
     @Test
@@ -192,103 +171,26 @@ class TimestampFilterInteropIntegrationTest {
     @ParameterizedTest(name = "{0}: {1}")
     @MethodSource("filesAndCases")
     void javaFilteredScanReturnsTheRowsVortexJniReturns(Path file, Case c) throws IOException {
-        // When
-        List<List<Long>> result = readJava(file, c.javaFilter());
-        List<List<Long>> expected = readJni(file, c.jniFilter(), 0, (long) ROWS * BATCHES);
+        // Given
+        ScanOptions options = ScanOptions.columns(ID, TS).withFilter(c.filter());
 
-        // Then
-        assertThat(result).isEqualTo(expected);
+        // When / Then: the same rows through both readers, the filter's literal a vortex-jni
+        // timestamp in the column's unit (#831)
+        ArrowOracle.assertSameRead(file, options);
     }
 
     @ParameterizedTest(name = "{0}: {1}")
     @MethodSource("filesAndCases")
-    void filteredRowRange_matchesTheJavaRowsInThatRange(Path file, Case c) throws IOException {
-        // Given a row range crossing the first chunk boundary and several zones
-        long begin = 7_777;
-        long end = 23_333;
+    void filteredRowRange_matchesVortexJni(Path file, Case c) throws IOException {
+        // Given a row range crossing the first chunk boundary and several zones (#830)
+        ScanOptions options = ScanOptions.columns(ID, TS).withFilter(c.filter())
+                .withRowRange(ScanRowRange.of(7_777, 23_333));
 
-        // When
-        List<List<Long>> result = readJava(file, c.javaFilter()).stream()
-                .filter(row -> row.getFirst() >= begin && row.getFirst() < end).toList();
-        List<List<Long>> expected = readJni(file, c.jniFilter(), begin, end);
-
-        // Then
-        assertThat(result).isEqualTo(expected);
-    }
-
-    private static Expression binary(Expression.BinaryOp op, long micros) {
-        return Expression.binary(op, Expression.column("ts"),
-                Expression.literalTimestamp(micros, Expression.TimeUnit.MICROSECONDS, null));
+        // When / Then
+        ArrowOracle.assertSameRead(file, options);
     }
 
     private static long micros(Instant instant) {
         return Math.multiplyExact(instant.getEpochSecond(), MICROS_PER_SECOND) + instant.getNano() / 1_000;
-    }
-
-    /// The timestamp at row 12,345 as written, so `eq` has exactly one match to find.
-    private static long exactTimestamp() {
-        try {
-            for (List<Long> row : readJava(partsFile, ScanFilter.isNotNull(TS))) {
-                if (row.getFirst() == 12_345L) {
-                    return row.get(1);
-                }
-            }
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
-        throw new IllegalStateException("row 12345 is null");
-    }
-
-    /// `[id, ts]` per selected row, `ts` in microseconds or `null`, in file order.
-    private static List<List<Long>> readJava(Path file, ScanFilter filter) throws IOException {
-        List<List<Long>> rows = new ArrayList<>();
-        try (VortexReader reader = VortexReader.open(file);
-             var iter = reader.scan(ScanOptions.columns(ID, TS).withFilter(filter))) {
-            while (iter.hasNext()) {
-                try (Chunk chunk = iter.next()) {
-                    LongArray ids = chunk.column(ID);
-                    Array ts = chunk.column(TS);
-                    for (long i = 0; i < chunk.rowCount(); i++) {
-                        Long value = null;
-                        if (!(ts instanceof MaskedArray masked) || masked.isValid(i)) {
-                            value = ((LongArray) MaskedArray.innerOrSelf(ts)).getLong(i);
-                        }
-                        List<Long> row = new ArrayList<>();
-                        row.add(ids.getLong(i));
-                        row.add(value);
-                        rows.add(row);
-                    }
-                }
-            }
-        }
-        return rows;
-    }
-
-    private static List<List<Long>> readJni(Path file, Expression filter, long begin, long end) throws IOException {
-        var options = dev.vortex.api.ScanOptions.builder()
-                .projection(Expression.select(new String[]{"id", "ts"}, Expression.root()))
-                .filter(filter)
-                .rowRangeBegin(begin)
-                .rowRangeEnd(end)
-                .ordered(true);
-        List<List<Long>> rows = new ArrayList<>();
-        Scan scan = DataSource.open(SESSION, file.toAbsolutePath().toUri().toString()).scan(options.build());
-        while (scan.hasNext()) {
-            Partition partition = scan.next();
-            try (ArrowReader reader = partition.scanArrow(ALLOCATOR)) {
-                while (reader.loadNextBatch()) {
-                    VectorSchemaRoot root = reader.getVectorSchemaRoot();
-                    BigIntVector ids = (BigIntVector) root.getVector("id");
-                    TimeStampVector ts = (TimeStampVector) root.getVector("ts");
-                    for (int i = 0; i < root.getRowCount(); i++) {
-                        List<Long> row = new ArrayList<>();
-                        row.add(ids.get(i));
-                        row.add(ts.isNull(i) ? null : ts.get(i));
-                        rows.add(row);
-                    }
-                }
-            }
-        }
-        return rows;
     }
 }

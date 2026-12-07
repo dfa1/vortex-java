@@ -238,7 +238,8 @@ A plain final class: start from a factory below and adjust with the `withXxx` me
 ### `ScanOptions` (`io.github.dfa1.vortex.reader.ScanOptions`)
 
 A plain final class: start from a factory and adjust with the `withXxx` methods, each returning a
-copy. Empty `columns` = read all. The filter and the limit are optional, as in Rust's `ScanBuilder`.
+copy. Empty `columns` = read all. The row range, the filter and the limit are optional and apply in
+that order, as in Rust's `ScanBuilder`.
 
 | Factory / builder / accessor                | Effect                                      |
 |---------------------------------------------|---------------------------------------------|
@@ -247,8 +248,9 @@ copy. Empty `columns` = read all. The filter and the limit are optional, as in R
 | `.withColumns(ColumnName... names)`         | Project columns (builder)                   |
 | `.withFilter(ScanFilter)`                   | Return only matching rows                   |
 | `.withLimit(ScanLimit)`                     | Cap rows: `ScanLimit.of(n)`, `n >= 0`       |
+| `.withRowRange(ScanRowRange)`               | Read rows `[begin, end)` by file position: `ScanRowRange.of(begin, end)`; `end <= begin` is empty, rows past the file read nothing; chunks outside it are not decoded |
 | `.withArena(Arena)`                         | Decode into the caller's arena; `chunk.close()` no longer frees buffers |
-| `.filter()` / `.limit()` / `.arena()`       | `Optional<ScanFilter>` / `Optional<ScanLimit>` / `Optional<Arena>` |
+| `.filter()` / `.limit()` / `.rowRange()` / `.arena()` | `Optional<ScanFilter>` / `Optional<ScanLimit>` / `Optional<ScanRowRange>` / `Optional<Arena>` |
 | `.hasProjection()`                          | Whether a column projection is set          |
 
 ### `ScanFilter` (`io.github.dfa1.vortex.reader.ScanFilter`)

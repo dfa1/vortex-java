@@ -8,6 +8,7 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanLimit;
 import io.github.dfa1.vortex.reader.ScanOptions;
+import io.github.dfa1.vortex.reader.ScanRowRange;
 import org.apache.arrow.c.ArrowArray;
 import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
@@ -295,6 +296,44 @@ class ArrowExportInteropIntegrationTest {
 
         // Then: both kept the same rows, and not none, where any filter would agree
         assertThat(rows).isPositive().isLessThan(2L * BATCH);
+    }
+
+    /// Row ranges (#830), each against vortex-jni's own `rowRangeBegin`/`rowRangeEnd`: the range
+    /// comes first, then the filter inside it, then the limit, as Rust's `ScanBuilder` applies them.
+    static Stream<Arguments> rowRanges() {
+        long total = 2L * BATCH;
+        ColumnName id = ColumnName.of("id");
+        return Stream.of(
+                Arguments.of("inside the first chunk", ScanOptions.all().withRowRange(ScanRowRange.of(100, 9_000)),
+                        8_900L),
+                Arguments.of("across the chunk boundary",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(BATCH - 777, BATCH + 4_321)), 5_098L),
+                Arguments.of("a filter and a limit inside it",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(BATCH - 777, total))
+                                .withFilter(ScanFilter.gte(ColumnName.of("qty"), 500)).withLimit(ScanLimit.of(700)),
+                        700L),
+                Arguments.of("a filter on the range's own rows",
+                        ScanOptions.columns(id).withRowRange(ScanRowRange.of(10, 20))
+                                .withFilter(ScanFilter.lt(id, 15L)), 5L),
+                Arguments.of("empty", ScanOptions.all().withRowRange(ScanRowRange.of(5_000, 5_000)), 0L),
+                Arguments.of("reversed, so empty", ScanOptions.all().withRowRange(ScanRowRange.of(6_000, 5_000)), 0L),
+                Arguments.of("starting past the last row",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(total + 10, total + 20)), 0L),
+                Arguments.of("to the last row", ScanOptions.all().withRowRange(ScanRowRange.of(total - 3, total)),
+                        3L),
+                Arguments.of("past the last row",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(total - 3, total + 100)), 3L));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rowRanges")
+    void rowRangeScanMatchesJni(String name, ScanOptions options, long expectedRows) throws IOException {
+        // Given: the file vortex-jni wrote in @BeforeAll
+        // When
+        long rows = ArrowOracle.assertSameRead(file, options);
+
+        // Then
+        assertThat(rows).isEqualTo(expectedRows);
     }
 
     @Test
