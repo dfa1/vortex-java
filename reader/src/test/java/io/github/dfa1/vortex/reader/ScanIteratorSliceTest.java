@@ -3,6 +3,8 @@ package io.github.dfa1.vortex.reader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DictIntArray;
@@ -18,6 +20,7 @@ import io.github.dfa1.vortex.reader.array.MapArray;
 import io.github.dfa1.vortex.reader.array.MaterializedByteArray;
 import io.github.dfa1.vortex.reader.array.MaterializedIntArray;
 import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
+import io.github.dfa1.vortex.reader.array.StructArray;
 import io.github.dfa1.vortex.reader.array.UnionArray;
 import org.junit.jupiter.api.Test;
 
@@ -89,6 +92,23 @@ class ScanIteratorSliceTest {
         assertThat(result.getFloat(1)).isEqualTo(0.25f);
         assertThat(result.materialize(Arena.ofAuto()).toArray(ValueLayout.JAVA_SHORT))
                 .containsExactly(Float.floatToFloat16(-2f), Float.floatToFloat16(0.25f));
+    }
+
+    @Test
+    void extensionOverAStruct_slicesItsStorage() {
+        // Given: a geometry column, its dtype the extension and its array the storage struct; the
+        // struct case cast the extension dtype to a struct and threw ClassCastException
+        DType.Struct storage = new DType.Struct(List.of(ColumnName.of("x")), List.of(DTypes.I64), false);
+        var dtype = new DType.Extension(ExtensionId.VORTEX_ST_POINT, storage, OpaqueMetadata.EMPTY, false);
+        var full = new StructArray(storage, 4, List.of(new MaterializedLongArray(DTypes.I64, 4, longs(1, 2, 3, 4))), null);
+
+        // When
+        var result = (StructArray) ScanIterator.sliceArray(full, 1, 2, dtype);
+
+        // Then
+        assertThat(result.length()).isEqualTo(2);
+        assertThat(((LongArray) result.field(0)).getLong(0)).isEqualTo(2);
+        assertThat(((LongArray) result.field(0)).getLong(1)).isEqualTo(3);
     }
 
     @Test
