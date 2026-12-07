@@ -21,7 +21,12 @@ import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.TimeMicroVector;
+import org.apache.arrow.vector.Float2Vector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
+import org.apache.arrow.vector.UInt1Vector;
+import org.apache.arrow.vector.UInt2Vector;
+import org.apache.arrow.vector.UInt4Vector;
+import org.apache.arrow.vector.UInt8Vector;
 import org.apache.arrow.vector.VarBinaryVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
@@ -38,6 +43,9 @@ import org.apache.arrow.vector.types.pojo.Schema;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -46,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -54,8 +63,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// schema (Rust's default mapping: strings as views) and same rows, for a full scan, a filtered scan
 /// and a limited one. The columns are fixed-width with and without nulls, a bool bitmap, dictionary
 /// string columns with and without nulls (gathered views), unique strings around the 12-byte inline
-/// limit with nulls, binary, Decimal128 and Decimal256, the temporal extensions, a list, a
-/// fixed-size list and a struct.
+/// limit with nulls, binary, Decimal128 and Decimal256, the temporal extensions, unsigned integers
+/// and F16, a list, a fixed-size list and a struct. A filter on each dtype whose vortex-jni literal
+/// needs the column's dtype checks the oracle's literal mapping (#831).
 class ArrowExportInteropIntegrationTest {
 
     private static final Session SESSION = Session.create();
@@ -92,6 +102,12 @@ class ArrowExportInteropIntegrationTest {
                 Field.nullable("day", new ArrowType.Date(DateUnit.DAY)),
                 Field.notNullable("clock", new ArrowType.Time(TimeUnit.MICROSECOND, 64)),
                 Field.nullable("at", new ArrowType.Timestamp(TimeUnit.MICROSECOND, "UTC")),
+                // unsigned integers past the signed range, and F16: each takes a literal of its own (#831)
+                Field.notNullable("u8", new ArrowType.Int(8, false)),
+                Field.notNullable("u16", new ArrowType.Int(16, false)),
+                Field.notNullable("u32", new ArrowType.Int(32, false)),
+                Field.notNullable("u64", new ArrowType.Int(64, false)),
+                Field.nullable("half", new ArrowType.FloatingPoint(FloatingPointPrecision.HALF)),
                 // nested: a nullable list of nullable ints, a fixed-size list, a nullable struct
                 new Field("nums", FieldType.nullable(ArrowType.List.INSTANCE),
                         List.of(Field.nullable("item", new ArrowType.Int(32, true)))),
@@ -153,6 +169,17 @@ class ArrowExportInteropIntegrationTest {
                             ((DateDayVector) root.getVector("day")).setSafe(i, (int) (row % 40_000) - 10_000);
                             ((TimeStampMicroTZVector) root.getVector("at")).setSafe(i,
                                     1_700_000_000_000_000L + row * 1_000_003L);
+                        }
+                        // the top bit set on about half the rows, where a signed read goes negative
+                        ((UInt1Vector) root.getVector("u8")).setSafe(i, (int) (row * 7 & 0xFF));
+                        ((UInt2Vector) root.getVector("u16")).setSafe(i, (int) (row * 131 & 0xFFFF));
+                        ((UInt4Vector) root.getVector("u32")).setSafe(i, (int) (row * 2_654_435_761L));
+                        ((UInt8Vector) root.getVector("u64")).setSafe(i, row * 0x9E37_79B9_7F4A_7C15L);
+                        if (i % 5 == 0) {
+                            ((Float2Vector) root.getVector("half")).setNull(i);
+                        } else {
+                            ((Float2Vector) root.getVector("half")).setSafeWithPossibleTruncate(i,
+                                    rng.nextInt(-4_000, 4_000) / 4f);
                         }
                         writeNested(root, i, row, rng);
                         byte[] blob = new byte[i % 30];
@@ -238,6 +265,36 @@ class ArrowExportInteropIntegrationTest {
 
         // Then
         assertThat(rows).isEqualTo(2L * BATCH - from);
+    }
+
+    /// A filter on each dtype whose vortex-jni literal is not the value's own type (#831): a literal
+    /// of the wrong type is refused by Rust or compared against the raw storage, so these need the
+    /// column's dtype to build. Temporal values are the raw storage in the column's unit, as
+    /// vortex-java's filter takes them.
+    static Stream<Arguments> literalDtypes() {
+        return Stream.of(
+                Arguments.of("u8 past 127", ScanFilter.gt(ColumnName.of("u8"), 200)),
+                Arguments.of("u16 past 32767", ScanFilter.gte(ColumnName.of("u16"), 40_000)),
+                Arguments.of("u32 past 2^31", ScanFilter.lt(ColumnName.of("u32"), 3_000_000_000L)),
+                Arguments.of("u64 past 2^63", ScanFilter.gt(ColumnName.of("u64"), Long.MIN_VALUE + 1_000)),
+                Arguments.of("f16", ScanFilter.lt(ColumnName.of("half"), -12.5f)),
+                Arguments.of("decimal128", ScanFilter.gte(ColumnName.of("amount"), new BigDecimal("123.4"))),
+                Arguments.of("decimal256", ScanFilter.lt(ColumnName.of("big"), new BigDecimal("-500.125"))),
+                Arguments.of("date, days", ScanFilter.lt(ColumnName.of("day"), 0)),
+                Arguments.of("time, micros", ScanFilter.eq(ColumnName.of("clock"), 997L * 4_242)),
+                Arguments.of("timestamp UTC, micros",
+                        ScanFilter.gte(ColumnName.of("at"), 1_700_000_000_000_000L + 30_000L * 1_000_003L)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("literalDtypes")
+    void filterOnEachLiteralDtypeMatchesJni(String name, ScanFilter filter) throws IOException {
+        // Given: the file vortex-jni wrote in @BeforeAll, and a filter that keeps some rows of it
+        // When
+        long rows = ArrowOracle.assertSameRead(file, ScanOptions.all().withFilter(filter));
+
+        // Then: both kept the same rows, and not none, where any filter would agree
+        assertThat(rows).isPositive().isLessThan(2L * BATCH);
     }
 
     @Test
