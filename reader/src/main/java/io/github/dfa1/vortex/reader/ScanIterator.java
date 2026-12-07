@@ -15,6 +15,7 @@ import io.github.dfa1.vortex.reader.compute.Compute;
 import io.github.dfa1.vortex.reader.compute.Predicate;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
+import io.github.dfa1.vortex.reader.array.OffsetFloat16Array;
 import io.github.dfa1.vortex.reader.array.CanonicalArrays;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DictIntArray;
@@ -1140,6 +1141,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             case IntArray a -> new OffsetIntArray(dtype, length, a, offset);
             case DoubleArray a -> new OffsetDoubleArray(dtype, length, a, offset);
             case FloatArray a -> new OffsetFloatArray(dtype, length, a, offset);
+            case Float16Array a -> new OffsetFloat16Array(dtype, length, a, offset);
             case ShortArray a -> new OffsetShortArray(dtype, length, a, offset);
             case ByteArray a -> new OffsetByteArray(dtype, length, a, offset);
             case BoolArray a -> new OffsetBoolArray(dtype, length, a, offset);
@@ -1210,7 +1212,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 }
                 yield new UnionArray(ud, length, sliceArray(a.typeIds(), offset, length, a.typeIds().dtype()), slicedVariants);
             }
-            // Float16, Generic, Variant and Unknown arrays have no slice yet; they fail loudly here.
+            // Generic, Variant and Unknown arrays have no slice yet; they fail loudly here.
             default -> throw new VortexException(
                     "scan: cannot slice shared array of type " + full.getClass().getSimpleName());
         };
