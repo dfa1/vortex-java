@@ -10,6 +10,10 @@ import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.arrow.ArrowExport;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.TimeUnit;
+import io.github.dfa1.vortex.core.model.TimeUnitMetadata;
+import io.github.dfa1.vortex.core.model.TimestampMetadata;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanLimit;
 import io.github.dfa1.vortex.reader.ScanOptions;
@@ -25,6 +29,9 @@ import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.Text;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -212,16 +219,34 @@ final class ArrowOracle {
         return Expression.binary(op, field, literal(value, type));
     }
 
-    /// The filter's value as a vortex-jni literal.
+    /// The filter's value as a vortex-jni literal of the column's own dtype.
     ///
-    /// Only a dtype a plain scalar literal says everything about takes one. An unsigned integer, an
-    /// F16, a decimal and a temporal extension each have a factory of their own, and a literal built
-    /// from the value alone would carry another type: Rust would either refuse it or read it as the
-    /// column's raw storage, which is a different comparison. Those fail here, loudly.
+    /// A literal built from the value alone would carry the value's type, and Rust would either
+    /// refuse it or compare it against the column's raw storage, which is a different comparison. So
+    /// the dtype picks the factory (#831): an unsigned integer, an F16, a decimal and each temporal
+    /// extension have one of their own. A temporal value is what vortex-java's [ScanFilter] takes, the
+    /// raw storage number in the column's unit; a decimal value is a [BigDecimal] at most as precise as
+    /// the column's scale. Any other dtype fails here, loudly, naming it.
     private static Expression literal(Object value, DType type) {
-        if (!scalar(type)) {
-            throw new IllegalArgumentException("no vortex-jni literal for a filter on a " + type + " column");
-        }
+        return switch (type) {
+            case DType.Primitive p -> switch (p.ptype()) {
+                case U8 -> Expression.literalU8(((Number) value).intValue());
+                case U16 -> Expression.literalU16(((Number) value).intValue());
+                case U32 -> Expression.literalU32(((Number) value).longValue());
+                case U64 -> Expression.literalU64(((Number) value).longValue());
+                case F16 -> Expression.literalF16(((Number) value).floatValue());
+                case I8, I16, I32, I64, F32, F64 -> scalarLiteral(value);
+            };
+            case DType.Bool _, DType.Utf8 _, DType.Binary _ -> scalarLiteral(value);
+            case DType.Decimal d -> Expression.literalDecimal(
+                    decimal(value).setScale(d.scale(), RoundingMode.UNNECESSARY).unscaledValue(),
+                    d.precision(), d.scale());
+            case DType.Extension e -> temporalLiteral(((Number) value).longValue(), e);
+            default -> throw new IllegalArgumentException("no vortex-jni literal for a filter on a " + type + " column");
+        };
+    }
+
+    private static Expression scalarLiteral(Object value) {
         return switch (value) {
             case Boolean b -> Expression.literal(b);
             case Byte b -> Expression.literal(b);
@@ -236,18 +261,36 @@ final class ArrowOracle {
         };
     }
 
-    /// The dtypes a plain scalar literal is the right one for: the signed integers and the two binary
-    /// floats, bool, string and binary.
-    private static boolean scalar(DType type) {
-        return switch (type) {
-            case DType.Bool _ -> true;
-            case DType.Utf8 _ -> true;
-            case DType.Binary _ -> true;
-            case DType.Primitive p -> switch (p.ptype()) {
-                case I8, I16, I32, I64, F32, F64 -> true;
-                case U8, U16, U32, U64, F16 -> false;
-            };
-            default -> false;
+    private static BigDecimal decimal(Object value) {
+        return switch (value) {
+            case BigDecimal d -> d;
+            case BigInteger b -> new BigDecimal(b);
+            case Byte _, Short _, Integer _, Long _ -> BigDecimal.valueOf(((Number) value).longValue());
+            default -> throw new IllegalArgumentException("no vortex-jni decimal literal for a filter value of " + value);
+        };
+    }
+
+    /// A `vortex.date`, `vortex.time` or `vortex.timestamp` literal in the column's unit (and zone).
+    private static Expression temporalLiteral(long value, DType.Extension type) {
+        if (ExtensionId.VORTEX_DATE.equals(type.extensionId()) && type.metadata() instanceof TimeUnitMetadata(TimeUnit unit)) {
+            return Expression.literalDate(value, jniUnit(unit));
+        }
+        if (ExtensionId.VORTEX_TIME.equals(type.extensionId()) && type.metadata() instanceof TimeUnitMetadata(TimeUnit unit)) {
+            return Expression.literalTime(value, jniUnit(unit));
+        }
+        if (ExtensionId.VORTEX_TIMESTAMP.equals(type.extensionId()) && type.metadata() instanceof TimestampMetadata(TimeUnit unit, String zone)) {
+            return Expression.literalTimestamp(value, jniUnit(unit), zone);
+        }
+        throw new IllegalArgumentException("no vortex-jni literal for a filter on a " + type + " column");
+    }
+
+    private static Expression.TimeUnit jniUnit(TimeUnit unit) {
+        return switch (unit) {
+            case Nanoseconds -> Expression.TimeUnit.NANOSECONDS;
+            case Microseconds -> Expression.TimeUnit.MICROSECONDS;
+            case Milliseconds -> Expression.TimeUnit.MILLISECONDS;
+            case Seconds -> Expression.TimeUnit.SECONDS;
+            case Days -> Expression.TimeUnit.DAYS;
         };
     }
 
