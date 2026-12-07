@@ -1153,6 +1153,16 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
     }
 
+    /// The dtype an array of `dtype` is built over: an extension column decodes to its storage, so a
+    /// uuid's array is a fixed-size list and a geometry's a struct, under the extension's dtype.
+    private static DType storage(DType dtype) {
+        DType result = dtype;
+        while (result instanceof DType.Extension e) {
+            result = e.storageDType();
+        }
+        return result;
+    }
+
     static Array sliceArray(Array full, long offset, long length, DType dtype) {
         return switch (full) {
             case MaskedArray m -> {
@@ -1180,7 +1190,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 // A shared nested struct column is decoded once over the full range, then sliced
                 // per chunk by slicing each field into the same window. Field dtypes come from the
                 // struct dtype so each field slices with its own offset-array type.
-                DType.Struct sd = (DType.Struct) dtype;
+                DType.Struct sd = (DType.Struct) storage(dtype);
                 var slicedFields = new ArrayList<Array>(s.fieldCount());
                 for (int i = 0; i < s.fieldCount(); i++) {
                     slicedFields.add(sliceArray(s.field(i), offset, length, sd.fieldTypes().get(i)));
@@ -1195,7 +1205,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 // Offsets store absolute positions into the shared elements array, so only the
                 // offsets sub-range needs slicing (length+1 entries for the window's row
                 // boundaries); elements stay shared unchanged, same as ListArray#limited.
-                DType.List ld = (DType.List) dtype;
+                DType.List ld = (DType.List) storage(dtype);
                 Array offsetsSlice = sliceArray(a.offsets(), offset, length + 1, a.offsets().dtype());
                 yield new ListArray(ld, length, a.elements(), offsetsSlice);
             }
@@ -1203,7 +1213,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 // Unlike ListArray, element position is computed from the local row index
                 // (row * fixedSize), so the elements sub-range itself must be sliced to the
                 // window's absolute position rather than shared unchanged.
-                DType.FixedSizeList fd = (DType.FixedSizeList) dtype;
+                DType.FixedSizeList fd = (DType.FixedSizeList) storage(dtype);
                 int fixedSize = a.fixedSize();
                 Array elementsSlice = sliceArray(a.elements(), offset * fixedSize, length *fixedSize, fd.elementType());
                 yield new FixedSizeListArray(fd, length, elementsSlice);
@@ -1226,15 +1236,15 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             case ListViewArray a -> {
                 // Like ListArray: offsets and sizes address the shared elements absolutely, so only
                 // the per-row offsets and sizes are sliced.
-                yield new ListViewArray((DType.List) dtype, length, a.elements(),
+                yield new ListViewArray((DType.List) storage(dtype), length, a.elements(),
                         sliceArray(a.offsets(), offset, length, a.offsets().dtype()),
                         sliceArray(a.sizes(), offset, length, a.sizes().dtype()));
             }
-            case MapArray a -> new MapArray((DType.Map) dtype, length,
+            case MapArray a -> new MapArray((DType.Map) storage(dtype), length,
                     sliceArray(a.entries(), offset, length, a.entries().dtype()));
             // A sparse union's children are all row-aligned with it: slice each to the window.
             case UnionArray a -> {
-                DType.Union ud = (DType.Union) dtype;
+                DType.Union ud = (DType.Union) storage(dtype);
                 var slicedVariants = new ArrayList<Array>(a.variantCount());
                 for (int i = 0; i < a.variantCount(); i++) {
                     slicedVariants.add(sliceArray(a.variant(i), offset, length, ud.variantTypes().get(i)));
