@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.ArrayStats;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.ReadRegistry;
@@ -296,6 +297,26 @@ class VortexWriterTest {
 
         // Then — the masked file is well-formed
         assertThat(Files.size(file)).isPositive();
+    }
+
+    @Test
+    void writeChunk_nullColumn_writesWithTheDefaultEncoders(@TempDir Path tmp) throws IOException {
+        // Given: a null column used to fail with "no encoder for dtype: Null" unless the caller
+        // passed a NullEncodingEncoder; Rust's canonical null array needs no option
+        var schema = new DType.Struct(List.of(ColumnName.of("n")), List.of(new DType.Null(true)), false);
+        Path file = tmp.resolve("null.vtx");
+
+        // When
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var sut = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
+            sut.writeChunk(Map.of(ColumnName.of("n"), new long[3]));
+        }
+
+        // Then
+        try (VortexReader reader = VortexReader.open(file)) {
+            assertThat(reader.layout().rowCount()).isEqualTo(3);
+            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_NULL);
+        }
     }
 
     @Test
