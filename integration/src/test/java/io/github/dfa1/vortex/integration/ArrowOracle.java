@@ -126,6 +126,28 @@ final class ArrowOracle {
         }
     }
 
+    /// Asserts two files hold the same data: both read through vortex-java's Arrow export give the
+    /// same Arrow schema and the same rows. What the write-parity oracle uses to compare the file
+    /// vortex-jni wrote with the one vortex-java wrote from the same Arrow input (#840).
+    ///
+    /// @param expected the reference file
+    /// @param actual   the file under test
+    /// @return how many rows both files hold
+    /// @throws IOException if either scan fails
+    static long assertSameContent(Path expected, Path actual) throws IOException {
+        try (VortexReader expectedReader = VortexReader.open(expected);
+             VortexReader actualReader = VortexReader.open(actual);
+             BufferAllocator allocator = new RootAllocator();
+             ArrowRows want = new ArrowRows(
+                     List.of(ArrowExport.reader(expectedReader, ScanOptions.all(), allocator)).iterator(), Long.MAX_VALUE);
+             ArrowRows got = new ArrowRows(
+                     List.of(ArrowExport.reader(actualReader, ScanOptions.all(), allocator)).iterator(), Long.MAX_VALUE)) {
+            assertThat(got.schema().getFields()).as("the Arrow schema of %s", actual.getFileName())
+                    .isEqualTo(want.schema().getFields());
+            return assertSameRows(got, want);
+        }
+    }
+
     /// Row by row, failing on the first row that differs with the column named, rather than
     /// AssertJ's dump of every row.
     ///
