@@ -10,6 +10,7 @@ import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.Chunk;
+import io.github.dfa1.vortex.writer.encode.ListViewData;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -316,6 +317,28 @@ class VortexWriterTest {
         try (VortexReader reader = VortexReader.open(file)) {
             assertThat(reader.layout().rowCount()).isEqualTo(3);
             assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_NULL);
+        }
+    }
+
+    @Test
+    void writeChunk_listViewData_writesAListViewWithoutAnOverride(@TempDir Path tmp) throws IOException {
+        // Given: list-view storage for a list column, with no vortex.listview column encoding; it used
+        // to reach the vortex.list encoder and fail its cast. Rust keeps an imported list view one.
+        var schema = new DType.Struct(List.of(ColumnName.of("l")), List.of(new DType.List(DTypes.I32, false)), false);
+        Path file = tmp.resolve("listview.vtx");
+        // views [0, 2) and [1, 3) overlap, which only a list view holds
+        Object lists = new ListViewData(new int[]{10, 20, 30}, new int[]{0, 1}, new int[]{2, 2}, 2);
+
+        // When
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var sut = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
+            sut.writeChunk(Map.of(ColumnName.of("l"), lists));
+        }
+
+        // Then
+        try (VortexReader reader = VortexReader.open(file)) {
+            assertThat(reader.layout().rowCount()).isEqualTo(2);
+            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_LISTVIEW);
         }
     }
 
