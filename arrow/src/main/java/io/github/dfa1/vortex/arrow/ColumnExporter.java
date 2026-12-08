@@ -16,6 +16,8 @@ import io.github.dfa1.vortex.reader.decode.SegmentBroadcast;
 import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BaseFixedWidthVector;
+import org.apache.arrow.vector.BaseLargeVariableWidthVector;
+import org.apache.arrow.vector.BaseVariableWidthVector;
 import org.apache.arrow.vector.BaseVariableWidthViewVector;
 import org.apache.arrow.vector.BitVector;
 import org.apache.arrow.vector.BitVectorHelper;
@@ -26,6 +28,9 @@ import org.apache.arrow.vector.FixedSizeBinaryVector;
 import org.apache.arrow.vector.NullVector;
 import org.apache.arrow.vector.UuidVector;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
+import org.apache.arrow.vector.complex.LargeListVector;
+import org.apache.arrow.vector.complex.LargeListViewVector;
+import org.apache.arrow.vector.complex.ListViewVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
 import org.apache.arrow.vector.complex.StructVector;
@@ -72,9 +77,15 @@ final class ColumnExporter {
                 case UuidVector v -> fixedSizeBinary(v.getUnderlyingVector(), parts, n, scratch);
                 case BaseFixedWidthVector v -> fixedWidth(v, parts, n, scratch);
                 case BaseVariableWidthViewVector v -> ViewExporter.export(v, parts, n, allocator, scratch);
+                case BaseVariableWidthVector v -> BytesExporter.export(v, parts, n, allocator, scratch);
+                case BaseLargeVariableWidthVector v -> BytesExporter.export(v, parts, n, allocator, scratch);
                 // before the list case: a map is a list of its entries
-                case MapVector v -> NestedExporter.list(v, mapEntries(parts, n, scratch), n, allocator, scratch);
-                case ListVector v -> NestedExporter.list(v, parts, n, allocator, scratch);
+                case MapVector v -> NestedExporter.list(v, v.getDataVector(), mapEntries(parts, n, scratch), n,
+                        allocator, scratch);
+                case ListVector v -> NestedExporter.list(v, v.getDataVector(), parts, n, allocator, scratch);
+                case LargeListVector v -> NestedExporter.list(v, v.getDataVector(), parts, n, allocator, scratch);
+                case ListViewVector v -> NestedExporter.list(v, v.getDataVector(), parts, n, allocator, scratch);
+                case LargeListViewVector v -> NestedExporter.list(v, v.getDataVector(), parts, n, allocator, scratch);
                 case FixedSizeListVector v -> NestedExporter.fixedSizeList(v, parts, n, allocator, scratch);
                 case StructVector v -> NestedExporter.struct(v, parts, n, allocator, scratch);
                 default -> throw new IllegalArgumentException("no Arrow export for " + field + " yet");

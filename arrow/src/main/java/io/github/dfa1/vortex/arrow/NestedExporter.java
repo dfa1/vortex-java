@@ -20,7 +20,7 @@ import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.ValueVector;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
-import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.complex.StructVector;
 import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -39,12 +39,16 @@ import java.util.List;
 final class NestedExporter {
 
     private static final ValueLayout.OfInt ARROW_INT = ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfLong ARROW_LONG = ValueLayout.JAVA_LONG_UNALIGNED;
 
     private NestedExporter() {
     }
 
-    static void list(ListVector vector, MaskedArray.Unwrapped parts, int n, BufferAllocator allocator,
-                     SegmentAllocator scratch) {
+    /// A list into an Arrow `List`, `LargeList`, `ListView` or `LargeListView` (`vector`, whose
+    /// elements are `data`), as Rust's `to_arrow_list` and `to_arrow_list_view`: the rows packed,
+    /// as offsets of 32 or 64 bits, and sizes for a view.
+    static void list(FieldVector vector, ValueVector data, MaskedArray.Unwrapped parts, int n,
+                     BufferAllocator allocator, SegmentAllocator scratch) {
         Array elements;
         long[] offsets = new long[n + 1];
         switch (parts.inner()) {
@@ -82,21 +86,39 @@ final class NestedExporter {
         // show up large in a profile
         Array used = Array.limited(elements, offsets[n]);
         Field elementField = vector.getField().getChildren().getFirst();
-        List<ArrowBuf> buffers = new ArrayList<>(2);
+        ArrowType type = vector.getField().getType();
+        boolean large = type instanceof ArrowType.LargeList || type instanceof ArrowType.LargeListView;
+        boolean view = type instanceof ArrowType.ListView || type instanceof ArrowType.LargeListView;
+        if (!large && offsets[n] > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("list offset " + offsets[n] + " does not fit Arrow's 32-bit offsets;"
+                    + " export to LargeList or LargeListView");
+        }
+        List<ArrowBuf> buffers = new ArrayList<>(3);
         try {
             ArrowBuf validity = validity(parts, n, allocator, scratch);
             buffers.add(validity);
-            ArrowBuf offsetBuf = allocator.buffer((n + 1L) * Integer.BYTES);
+            long width = large ? Long.BYTES : Integer.BYTES;
+            long count = view ? n : n + 1L;
+            ArrowBuf offsetBuf = allocator.buffer(count * width);
             buffers.add(offsetBuf);
-            MemorySegment offsetSeg = ColumnExporter.segment(offsetBuf, (n + 1L) * Integer.BYTES);
-            for (int i = 0; i <= n; i++) {
-                offsetSeg.setAtIndex(ARROW_INT, i, (int) offsets[i]);
+            MemorySegment offsetSeg = ColumnExporter.segment(offsetBuf, count * width);
+            MemorySegment sizeSeg = null;
+            if (view) {
+                ArrowBuf sizeBuf = allocator.buffer(n * width);
+                buffers.add(sizeBuf);
+                sizeSeg = ColumnExporter.segment(sizeBuf, n * width);
+            }
+            for (int i = 0; i < count; i++) {
+                setOffset(offsetSeg, i, offsets[i], large);
+                if (sizeSeg != null) {
+                    setOffset(sizeSeg, i, offsets[i + 1] - offsets[i], large);
+                }
             }
             vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)), buffers);
         } finally {
             buffers.forEach(ArrowBuf::close);
         }
-        moveChild(elementField, used, vector.getDataVector(), allocator, scratch);
+        moveChild(elementField, used, data, allocator, scratch);
     }
 
     /// The elements of a list view's rows, packed: rows in ascending order without overlap, as a
@@ -220,8 +242,13 @@ final class NestedExporter {
         if (last > elements) {
             throw new VortexException("list offset " + last + " is past the " + elements + " elements");
         }
-        if (last > Integer.MAX_VALUE) {
-            throw new VortexException("list offset " + last + " does not fit Arrow's 32-bit List offsets");
+    }
+
+    private static void setOffset(MemorySegment out, long i, long value, boolean large) {
+        if (large) {
+            out.setAtIndex(ARROW_LONG, i, value);
+        } else {
+            out.setAtIndex(ARROW_INT, i, (int) value);
         }
     }
 

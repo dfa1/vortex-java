@@ -114,7 +114,7 @@ final class ViewExporter {
 
     /// Rejects views that do not fit: fewer than `n` of them, a negative length, or a long value
     /// whose buffer index or byte range falls outside the data buffers.
-    private static void checkViews(VarBinViewArray src, int n) {
+    static void checkViews(VarBinViewArray src, int n) {
         MemorySegment views = src.views();
         if (views.byteSize() < (long) n * VIEW_SIZE) {
             throw new VortexException("varbin views segment of " + views.byteSize() + " bytes holds fewer than "
