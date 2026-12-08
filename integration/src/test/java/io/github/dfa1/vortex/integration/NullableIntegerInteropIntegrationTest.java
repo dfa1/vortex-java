@@ -7,7 +7,6 @@ import dev.vortex.api.Partition;
 import dev.vortex.api.Scan;
 import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
-import dev.vortex.api.VortexWriter;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
@@ -15,9 +14,6 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import io.github.dfa1.vortex.writer.encode.NullableData;
-import org.apache.arrow.c.ArrowArray;
-import org.apache.arrow.c.ArrowSchema;
-import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.FieldVector;
@@ -52,8 +48,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// charges the validity to the schemes it samples, so it picks what Rust picks, and the dict
 /// layout takes Rust's probe instead of a cardinality rule.
 ///
-/// Each column goes through vortex-jni and vortex-java, and the two files must hold the same
-/// encoding tree, data and zone stats table alike. Each shape steers the cascade to a different
+/// Each column goes as one Arrow batch through vortex-jni and vortex-java ([WriteParityOracle]), and
+/// the two files must hold the same data and encoding tree, zone stats table alike. Each shape steers the cascade to a different
 /// winner.
 class NullableIntegerInteropIntegrationTest {
 
@@ -115,17 +111,16 @@ class NullableIntegerInteropIntegrationTest {
     @MethodSource("shapes")
     void javaWritesTheEncodingTreeJniWrites(String name, PType ptype, IntToLongFunction values, IntPredicate isNull,
                                             @TempDir Path tmp) throws Exception {
-        // Given
-        Path jniFile = tmp.resolve("jni.vortex");
-        Path javaFile = tmp.resolve("java.vortex");
-        writeWithJni(jniFile, ptype, values, isNull);
-        List<String> expected = EncodingTrees.of(jniFile);
+        // Given: one Arrow batch, the input of both writers
+        try (VectorSchemaRoot batch = batch(ptype, values, isNull)) {
 
-        // When
-        writeWithJava(javaFile, ptype, values, isNull, WriteOptions.defaults());
+            // When
+            WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, List.of(batch),
+                    WriteOptions.defaults());
 
-        // Then
-        assertThat(EncodingTrees.of(javaFile)).isEqualTo(expected);
+            // Then
+            WriteParityOracle.assertSameWrite(result);
+        }
     }
 
     @ParameterizedTest(name = "{0}")
@@ -179,32 +174,24 @@ class NullableIntegerInteropIntegrationTest {
         return Expression.literal(value);
     }
 
-    private static void writeWithJni(Path path, PType ptype, IntToLongFunction values, IntPredicate isNull)
-            throws Exception {
+    private static VectorSchemaRoot batch(PType ptype, IntToLongFunction values, IntPredicate isNull) {
         Schema schema = new Schema(List.of(Field.nullable("v", new ArrowType.Int(ptype.bits(), true))));
-        try (VortexWriter writer = VortexWriter.builder(SESSION, path.toAbsolutePath().toUri().toString(), schema,
-                ALLOCATOR).build();
-             VectorSchemaRoot root = VectorSchemaRoot.create(schema, ALLOCATOR)) {
-            FieldVector vector = root.getVector("v");
-            vector.setInitialCapacity(ROWS);
-            vector.allocateNew();
-            for (int i = 0; i < ROWS; i++) {
-                if (isNull.test(i)) {
-                    vector.setNull(i);
-                } else if (ptype == PType.I32) {
-                    ((IntVector) vector).setSafe(i, (int) values.applyAsLong(i));
-                } else {
-                    ((BigIntVector) vector).setSafe(i, values.applyAsLong(i));
-                }
-            }
-            vector.setValueCount(ROWS);
-            root.setRowCount(ROWS);
-            try (ArrowArray array = ArrowArray.allocateNew(ALLOCATOR);
-                 ArrowSchema arrowSchema = ArrowSchema.allocateNew(ALLOCATOR)) {
-                Data.exportVectorSchemaRoot(ALLOCATOR, root, null, array, arrowSchema);
-                writer.writeBatch(array.memoryAddress(), arrowSchema.memoryAddress());
+        VectorSchemaRoot root = VectorSchemaRoot.create(schema, ALLOCATOR);
+        FieldVector vector = root.getVector("v");
+        vector.setInitialCapacity(ROWS);
+        vector.allocateNew();
+        for (int i = 0; i < ROWS; i++) {
+            if (isNull.test(i)) {
+                vector.setNull(i);
+            } else if (ptype == PType.I32) {
+                ((IntVector) vector).setSafe(i, (int) values.applyAsLong(i));
+            } else {
+                ((BigIntVector) vector).setSafe(i, values.applyAsLong(i));
             }
         }
+        vector.setValueCount(ROWS);
+        root.setRowCount(ROWS);
+        return root;
     }
 
     private static void writeWithJava(Path path, PType ptype, IntToLongFunction values, IntPredicate isNull,
