@@ -44,6 +44,7 @@ public final class CascadingCompressor {
     private static final EncodingEncoder CANONICAL_DECIMAL = new DecimalEncodingEncoder();
     private static final EncodingEncoder CANONICAL_EXTENSION = new ExtEncodingEncoder();
     private static final EncodingEncoder CANONICAL_NULL = new NullEncodingEncoder();
+    private static final EncodingEncoder LIST_VIEW = new ListViewEncodingEncoder();
 
     private final List<EncodingEncoder> encodings;
 
@@ -484,6 +485,10 @@ public final class CascadingCompressor {
             }
             if (data instanceof NullableData(ListData list, boolean[] validity)) {
                 return encodeList(listDtype, list, validity, ctx);
+            }
+            // a list view stays one, as Rust keeps an imported ListViewArray
+            if (data instanceof ListViewData || data instanceof NullableData(ListViewData _, boolean[] _)) {
+                return spliceResult(LIST_VIEW, dtype, data, ctx);
             }
         }
 
