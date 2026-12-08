@@ -66,8 +66,9 @@ writer  — VortexWriter, WriteSummary, WriteRegistry, WriteOptions, ColumnEncod
           extension encoders
 csv, parquet, jdbc — import/export between Vortex files and CSV, Parquet, and JDBC sources
           (`jdbc` is the JDBC *import*; it is not the `jdbc:vortex:` driver)
-arrow   — Vortex→Apache Arrow export (`ArrowExport`: schema, one chunk, or a scan as an `ArrowReader`),
-          Rust `vortex-arrow`'s default mapping; depends on `reader` + `arrow-vector`, and Arrow needs
+arrow   — Vortex↔Apache Arrow: `ArrowExport` (schema, one chunk, or a scan as an `ArrowReader`) and
+          `ArrowImport` (batches or a stream through `VortexWriter`), Rust `vortex-arrow`'s mappings;
+          depends on `reader` + `writer` + `arrow-vector`, and Arrow needs
           `--add-opens java.base/java.nio=ALL-UNNAMED`. Never build ADBC on the JDBC driver (#729)
 calcite — Apache Calcite SQL adapter over `.vortex` files (`VortexCalcite`, `VortexSchemaFactory`)
           with projection, filter, aggregate, sort and group push-down
@@ -514,8 +515,13 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
   keeping its own `readJava`/`readJni` pair with its own normalization of `Text`, nulls and ordering.
   vortex-jni stays the oracle; Arrow is only the format both sides meet in. It covers the dtypes the
   export maps, which is every dtype but `DType.Union` (Rust exports none either) and a shredded
-  variant; such a column keeps reading through the per-row array API. Write-parity checks compare files, not
-  reads (`EncodingTrees`, file sizes, zone and file statistics) and stay as they are.
+  variant; such a column keeps reading through the per-row array API.
+- **Comparing two writes of the same data goes through `WriteParityOracle`** (`integration`, #840): one
+  set of Arrow batches is written by vortex-jni and by vortex-java through `ArrowImport`, then the two
+  files must hold the same data (`ArrowOracle`) and the same `EncodingTrees`, so a test builds its input
+  once instead of as Java arrays and Arrow vectors that drift apart. `assertSameData` checks only the
+  data, for input whose trees are known to diverge. Checks on file sizes, zone and file statistics
+  still compare the files directly.
 - JUnit 5 + Mockito (BDDMockito) + AssertJ. Class under test named `sut`. Every test has
   `// Given` / `// When` / `// Then`. BDDMockito only: `given(mock.m()).willReturn(v)` /
   `then(...)` (static-import only `given`/`then`, never `willReturn`/`willThrow`).

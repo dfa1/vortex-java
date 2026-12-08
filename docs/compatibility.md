@@ -78,7 +78,7 @@ Separate from the Vector API, found while comparing against the Rust source:
 - The zoned float `Sum` skips `NaN`, as Rust's `skip_nans()` binding does; an all-`NaN` zone sums to `0.0`
   ([#523](https://github.com/dfa1/vortex-java/issues/523)).
 
-## Arrow export
+## Arrow export and import
 
 `vortex-arrow`'s `ArrowExport` follows Rust `vortex-arrow`'s default export (`ArrowSession::to_arrow_field`,
 pinned tag): `Utf8`/`Binary` become `Utf8View`/`BinaryView`, and a dictionary column becomes views,
@@ -95,6 +95,21 @@ and the other extensions as the Arrow plugins of vortex-jni's session export the
 `arrow.uuid`, `geoarrow.*` with the CRS as GeoArrow JSON), else as their storage carrying the Vortex id.
 `Union` throws `IllegalArgumentException`, as Rust's `to_data_type_naive` bails, and so does a
 shredded variant.
+
+`ArrowImport` follows Rust's import (`from_arrow_data_type`, the import plugins of vortex-jni's
+session, `ext_metadata`): the Arrow layouts of one Vortex type import as that type, a list view stays a
+list view, extensions through the same plugins (a dictionary-encoded field keeps its extension name, a
+well-known id with no metadata takes empty metadata, metadata is base64 only under
+`vortex:extension:metadata:encoding`, and a named temporal id must agree with its Arrow type), a
+non-nullable leaf's nulls as zeros (`import_leaf`) and a non-nullable container's rows as they are
+(`level_validity`). Two deliberate differences:
+a dictionary or run-end encoded column is expanded to its values, where Rust keeps a `DictArray` or
+run-end array for the compressor to start from, and `arrow.parquet.variant` is refused, since
+vortex-java does not write `vortex.parquet.variant`. `WriteParityOracle` writes the same Arrow batches
+with vortex-jni and through `ArrowImport` and compares data and encoding trees
+(`ArrowImportInteropIntegrationTest`); the columns whose trees still differ are listed there. File
+sizes differ by about 900 bytes: Rust's footer lists every encoding the session can write, sorted,
+where vortex-java's lists those the file uses.
 
 `vortex.duration` (Rust 0.96, `I64` counting a unit finer than days) reads and writes
 (`DurationInteropIntegrationTest`, over a fixture Rust writes under `unstable2026.10.0`, since
