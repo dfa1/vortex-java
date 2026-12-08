@@ -303,6 +303,49 @@ class CascadingCompressorTest {
             assertThat(large.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
         }
 
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                // 4 runs of 1000: 500 bitmap bytes / (4 * 8.125)
+                "runs of 1000, 1000, 0, vortex.runend",
+                // 40 flips in 4000 rows: 500 / (40 * 4 + 2)
+                "one in 100 true, 0, 100, vortex.sparse",
+                // every other row: neither estimate beats the bitmap
+                "alternating, 1, 0, vortex.bool"
+        })
+        void boolColumn_takesRustsBoolScheme(String name, int run, int every, String expected) {
+            // Given: a non-null bool column; Rust's run-end and sparse schemes match it (#828),
+            // where vortex-java kept every bool column a plain bitmap
+            boolean[] bools = new boolean[4_000];
+            for (int i = 0; i < bools.length; i++) {
+                bools[i] = run > 0 ? (i / run) % 2 == 1 : i % every == 0;
+            }
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(DTypes.BOOL, bools,
+                    EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.loadAll()));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.parse(expected));
+        }
+
+        @Test
+        void boolColumn_staysABitmapWhenTheCandidateSetHasNoRunEnd() {
+            // Given: long runs, but a candidate set without vortex.runend, as a ColumnEncoding or a
+            // custom encoder list makes it; emitting it would break the caller's read registry
+            boolean[] bools = new boolean[4_000];
+            for (int i = 0; i < bools.length; i++) {
+                bools[i] = (i / 1_000) % 2 == 1;
+            }
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(DTypes.BOOL, bools, ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_BOOL);
+        }
+
         @Test
         void nullableIntegerValidity_isABoolChildCarryingTheValidCount() {
             // Given

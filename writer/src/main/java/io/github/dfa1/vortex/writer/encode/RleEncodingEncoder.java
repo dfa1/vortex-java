@@ -1,7 +1,6 @@
 package io.github.dfa1.vortex.writer.encode;
 
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
@@ -12,7 +11,6 @@ import io.github.dfa1.vortex.core.proto.ProtoRLEMetadata;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -56,50 +54,6 @@ public final class RleEncodingEncoder implements EncodingEncoder {
         // every primitive, floats included (Rust's FloatRLEScheme): runs compare raw bits, so -0.0,
         // +0.0 and NaN payloads stay distinct and the encoding is lossless
         return dtype instanceof DType.Primitive;
-    }
-
-    /// Encodes a boolean array as `fastlanes.rle`: the same FastLanes 1024-row chunked
-    /// layout as the numeric path (see [#encode]), with a `vortex.bool`-encoded values pool
-    /// (at most 2 distinct values per chunk for a two-valued domain) instead of a ptype-width
-    /// primitive one. Complements [RunEndEncodingEncoder#encodeBool] (plain run-ends); callers
-    /// compare against alternatives and keep whichever is smallest.
-    ///
-    /// @param validity per-row boolean array; must contain at least one `true` and one `false`
-    /// @param ctx      encode context
-    /// @return the encoded `fastlanes.rle` result
-    static EncodeResult encodeBool(boolean[] validity, EncodeContext ctx) {
-        int n = validity.length;
-        long[] longs = new long[n];
-        for (int i = 0; i < n; i++) {
-            longs[i] = validity[i] ? 1L : 0L;
-        }
-        Runs runs = runs(longs);
-        boolean[] valuesArr = new boolean[runs.valuesCount()];
-        for (int i = 0; i < valuesArr.length; i++) {
-            valuesArr[i] = runs.values()[i] != 0L;
-        }
-        EncodeResult valuesResult = new BoolEncodingEncoder().encode(DTypes.BOOL, valuesArr, ctx);
-        MemorySegment indicesSeg = toIndicesSeg(runs.indices(), runs.paddedLen(), ctx.arena());
-        MemorySegment offsetsSeg = fromLongsU64(runs.offsets(), runs.numChunks(), ctx.arena());
-
-        PType indicesPtype = PType.U16;
-        PType offsetsPtype = PType.U64;
-        byte[] metaBytes = runs.metadata();
-
-        int indicesBufIdx = valuesResult.buffers().size();
-        EncodeNode indicesNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, indicesBufIdx);
-        EncodeNode offsetsNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, indicesBufIdx + 1);
-
-        List<EncodedBuffer> buffers = new ArrayList<>(valuesResult.encodedBuffers());
-        buffers.add(EncodedBuffer.of(indicesSeg, indicesPtype));
-        buffers.add(EncodedBuffer.of(offsetsSeg, offsetsPtype));
-
-        EncodeNode root = new EncodeNode(
-                EncodingId.FASTLANES_RLE,
-                MemorySegment.ofArray(metaBytes),
-                new EncodeNode[]{valuesResult.rootNode(), indicesNode, offsetsNode},
-                new int[0]);
-        return new EncodeResult(root, List.copyOf(buffers), null, null);
     }
 
     @Override

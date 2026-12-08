@@ -2,7 +2,6 @@ package io.github.dfa1.vortex.writer.encode;
 
 import io.github.dfa1.vortex.core.compute.PrimitiveArrays;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
@@ -29,18 +28,6 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
     /// Every encoding but `vortex.primitive`, so a child stays canonical.
     private static final Set<EncodingId> ALL_BUT_PRIMITIVE =
             Set.copyOf(EnumSet.complementOf(EnumSet.of(EncodingId.WellKnown.VORTEX_PRIMITIVE)));
-
-    /// Candidates for compressing a boolean mask's patch-index array ([#encodeBool]) — a sorted,
-    /// often-regular sequence (e.g. a periodic null pattern), so `vortex.sequence`/`fastlanes.delta`
-    /// are tried first. Deliberately separate from [io.github.dfa1.vortex.writer.VortexWriter]'s
-    /// general per-column cascade codec list, which excludes both: adding them there would change
-    /// selection for every dense Primitive column, not just this narrow index-compression case.
-    private static final List<EncodingEncoder> INDEX_CASCADE_CANDIDATES = List.of(
-            new SequenceEncodingEncoder(),
-            new DeltaEncodingEncoder(),
-            new FrameOfReferenceEncodingEncoder(),
-            new BitpackedEncodingEncoder(),
-            new PrimitiveEncodingEncoder());
 
     /// Creates the encoder.
     public SparseEncodingEncoder() {
@@ -250,67 +237,6 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         return new CascadeStep(partialRoot, List.of(EncodedBuffer.bytes(fillBuf)), List.of(idxSlot, valSlot), ZoneMapStats.minOf(stats), ZoneMapStats.maxOf(stats), true);
     }
 
-    /// Encodes a boolean mask as `vortex.sparse`: fill = the majority value, patches = the minority
-    /// positions. Unlike the numeric path (fill = most frequent value, `expectedRatio`-gated) this always
-    /// builds the result — a two-valued domain has no "wrong" fill to guess, and the patch index
-    /// array is run through the full [CascadingCompressor] so a clustered or regular null pattern
-    /// (e.g. `fastlanes.delta` on a periodic run of nulls) can beat a raw 1-bit/row bitmap. Callers
-    /// compare the returned size against a raw bitmap and keep whichever is smaller.
-    ///
-    /// @param validity per-row boolean array; must contain at least one `true` and one `false`
-    ///                 (an all-same array is cheaper as `vortex.constant` — see [ConstantEncodingEncoder])
-    /// @param ctx      encode context
-    /// @return the encoded `vortex.sparse` result
-    static EncodeResult encodeBool(boolean[] validity, EncodeContext ctx) {
-        int n = validity.length;
-        int trueCount = 0;
-        for (boolean b : validity) {
-            if (b) {
-                trueCount++;
-            }
-        }
-        boolean fillValue = trueCount * 2 >= n;
-        int numPatches = fillValue ? n - trueCount : trueCount;
-        int[] patchIdx = new int[numPatches];
-        int p = 0;
-        for (int i = 0; i < n; i++) {
-            if (validity[i] != fillValue) {
-                patchIdx[p++] = i;
-            }
-        }
-        boolean[] patchVals = new boolean[numPatches];
-        Arrays.fill(patchVals, !fillValue);
-
-        PType idxPtype = PType.narrowestUnsigned(n);
-        Object idxArr = PrimitiveArrays.fromIntsArray(patchIdx, idxPtype, EncodingId.VORTEX_SPARSE);
-
-        ProtoScalarValue fillScalar = ProtoScalarValue.ofBoolValue(fillValue);
-        byte[] fillBytes = fillScalar.encode();
-        MemorySegment fillBuf = ctx.arena().allocate(fillBytes.length);
-        MemorySegment.copy(MemorySegment.ofArray(fillBytes), 0, fillBuf, 0, fillBytes.length);
-
-        DType idxDtype = new DType.Primitive(idxPtype, false);
-        EncodeResult idxResult = new CascadingCompressor(INDEX_CASCADE_CANDIDATES).encode(idxDtype, idxArr, ctx);
-        EncodeResult valResult = new BoolEncodingEncoder().encode(DTypes.BOOL, patchVals, ctx);
-
-        List<EncodedBuffer> buffers = new ArrayList<>();
-        buffers.add(EncodedBuffer.bytes(fillBuf));
-        buffers.addAll(idxResult.encodedBuffers());
-        int valOffset = 1 + idxResult.buffers().size();
-        buffers.addAll(valResult.encodedBuffers());
-
-        EncodeNode idxNode = EncodeNode.remapBufferIndices(idxResult.rootNode(), 1);
-        EncodeNode valNode = EncodeNode.remapBufferIndices(valResult.rootNode(), valOffset);
-
-        ProtoPatchesMetadata patchesMeta = new ProtoPatchesMetadata(
-                numPatches, 0L, io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(idxPtype.ordinal()),
-                null, null, null);
-        byte[] metaBytes = new ProtoSparseMetadata(patchesMeta).encode();
-
-        EncodeNode root = new EncodeNode(EncodingId.VORTEX_SPARSE, MemorySegment.ofArray(metaBytes),
-                new EncodeNode[]{idxNode, valNode}, new int[]{0});
-        return new EncodeResult(root, List.copyOf(buffers), null, null);
-    }
     @Override
     public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
         if (!(dtype instanceof DType.Primitive p)) {

@@ -92,9 +92,9 @@ final class SegmentEncoder {
     // cascade) skips ineligible candidates and gracefully falls back, rather than the guard only
     // discovering a violation after the fact. checkEdition still checks editionAllowed
     // directly as a backstop for paths that select an encoding without consulting excluded at all
-    // (e.g. a forced encodingOverride, or MaskedEncodingEncoder#encodeValidity's own top-level
-    // Sparse/RunEnd/Rle/Bool choice, which are all core-family and so never actually trip this in
-    // practice - see adr/0023-vortex-editions-adoption.md).
+    // (e.g. a forced encodingOverride, or BitmapCompressor's run-end/sparse choice for a validity
+    // bitmap, which are core-family and so never actually trip this in practice - see
+    // adr/0023-vortex-editions-adoption.md).
     private final Set<EncodingId> editionAllowed;
     private final Set<EncodingId> editionExcluded;
     // WriteOptions.columnEncodings resolved to the encoder each overridden column is written with.
@@ -450,8 +450,7 @@ final class SegmentEncoder {
         }
         Set<EncodingId> excluded = new LinkedHashSet<>();
         // Every well-known id, not only the encoders listed here: an encoder can carry its own private
-        // candidate list (Sparse's bool patch-index cascade offers fastlanes.delta), and those
-        // candidates must be filtered by the same edition policy.
+        // candidate list, and those candidates must be filtered by the same edition policy.
         for (EncodingId.WellKnown id : WELL_KNOWN_IDS) {
             if (!allowed.contains(id)) {
                 excluded.add(id);

@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.DoubleSupplier;
@@ -533,16 +534,35 @@ public final class CascadingCompressor {
         return competeAndEncode(dtype, input, ctx, sampleSize -> canonicalBytes(dtype, data, sampleSize, ctx.sampleSeed()));
     }
 
-    /// A bool array stays `vortex.bool` unless it is one value and that is smaller as a
-    /// `vortex.constant`: Rust's `ConstantScheme` only wins when the constant is smaller than the packed
-    /// bits, which it is from 17 rows (3 bytes) on. A zone table's three flags, or a few rows, stay bool.
+    /// A bool array is a `vortex.constant` when it is one value and that is smaller: Rust's
+    /// constant check only wins when the constant is smaller than the packed bits, which it is from
+    /// 17 rows (3 bytes) on, so a zone table's three flags, or a few rows, stay bool. Otherwise
+    /// Rust's bool schemes compete, run-end and sparse by their estimates, as for a validity bitmap
+    /// (#828: `choose_and_compress` keeps the winner only when smaller, as `compress_bitmap` does).
     private EncodeResult encodeBool(boolean[] bools, EncodeContext ctx) {
         boolean constantPays = (bools.length + 7) / 8 > CONSTANT_BOOL_BYTES;
         if (constantPays && !ctx.sample() && !ctx.excluded().contains(EncodingId.VORTEX_CONSTANT)
                 && SimdOperationsSupport.preferred().allEqual(bools)) {
             return new ConstantEncodingEncoder().encode(DTypes.BOOL, bools, ctx);
         }
-        return CANONICAL_BOOL.encode(DTypes.BOOL, bools, ctx);
+        if (ctx.allowedCascading() <= 0 || !boolSchemesAllowed(ctx)) {
+            return CANONICAL_BOOL.encode(DTypes.BOOL, bools, ctx);
+        }
+        return BitmapCompressor.compress(bools, ctx);
+    }
+
+    /// Whether the candidate set allows Rust's bool schemes: Rust's builder drops a scheme whose
+    /// output is not allowed, and a [io.github.dfa1.vortex.writer.ColumnEncoding] or a custom
+    /// encoder list is the whole candidate set. Run-end and sparse (whose patch values are a
+    /// constant) are offered together, as the default set always has both.
+    private static boolean boolSchemesAllowed(EncodeContext ctx) {
+        Map<EncodingId, EncodingEncoder> encoders = ctx.registry().encoderMap();
+        for (EncodingId id : List.of(EncodingId.VORTEX_RUNEND, EncodingId.VORTEX_SPARSE, EncodingId.VORTEX_CONSTANT)) {
+            if (!encoders.containsKey(id) || ctx.excluded().contains(id)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// Rust's `choose_and_compress` for a text array with nulls, before any scheme: an all-null

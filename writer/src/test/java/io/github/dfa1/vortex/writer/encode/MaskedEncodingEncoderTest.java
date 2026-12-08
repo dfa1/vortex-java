@@ -24,6 +24,7 @@ import io.github.dfa1.vortex.reader.array.LongArray;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -293,17 +294,25 @@ class MaskedEncodingEncoderTest {
     }
 
 
-    @Test
-    void withCascade_periodicNulls_prefersSparseOverRawBitmap() {
-        // Given — 2000 rows, every 10th null: a clustered/regular pattern (mirrors the real
-        // low-cardinality-Utf8 benchmark) whose patch-index gaps compress far below a raw bitmap
-        // once cascaded (e.g. fastlanes.delta on a near-constant stride).
+    @ParameterizedTest(name = "every {0}th row null, runs of {1}")
+    @CsvSource({
+            // 1 in 10 null: sparse prices each at 4 bytes (250 / 802) and 400 runs at 8.125
+            // (250 / 3250), so Rust keeps the bitmap; Java's old actual-bytes rule took sparse
+            "10, 1, vortex.bool",
+            // 1 in 100 null: 250 bitmap bytes / (20 * 4 + 2) beats one, run-end does not
+            "100, 1, vortex.sparse",
+            // 4 runs of 500: 250 / (4 * 8.125) wins, the 1000 exceptions price sparse out
+            "1, 500, vortex.runend"
+    })
+    void withCascade_picksTheValidityEncodingRustEstimates(int nullEvery, int runLength, String expected) {
+        // Given: 2000 rows; with runs of 500, alternating valid and null runs, else every
+        // `nullEvery`th row null (#828: Rust's bool schemes, by its estimates, not actual bytes)
         int n = 2_000;
         int[] values = new int[n];
         boolean[] validity = new boolean[n];
         for (int i = 0; i < n; i++) {
             values[i] = i;
-            validity[i] = i % 10 != 0;
+            validity[i] = runLength > 1 ? (i / runLength) % 2 == 0 : i % nullEvery != 0;
         }
         DType i32Nullable = new DType.Primitive(PType.I32, true);
         NullableData data = new NullableData(values, validity);
@@ -312,15 +321,34 @@ class MaskedEncodingEncoderTest {
         // When
         EncodeResult result = SUT.encode(i32Nullable, data, cascadeCtx);
 
-        // Then — the validity child picked vortex.sparse over a raw bitmap
-        assertThat(result.rootNode().children()[1].encodingId()).isEqualTo(EncodingId.VORTEX_SPARSE);
-
-        // And every value and null position round-trips exactly
+        // Then
+        assertThat(result.rootNode().children()[1].encodingId()).isEqualTo(EncodingId.parse(expected));
         Array decoded = DECODER.decode(DecodeTestHelper.toDecodeContext(result, (long) n, i32Nullable, ReadRegistry.loadAll()));
         MaskedArray masked = (MaskedArray) decoded;
         for (int i = 0; i < n; i++) {
-            assertThat(masked.isValid(i)).as("row %d", i).isEqualTo(i % 10 != 0);
+            assertThat(masked.isValid(i)).as("row %d", i).isEqualTo(validity[i]);
         }
+    }
+
+    @Test
+    void nullableBool_keepsItsValuesABitmap() {
+        // Given: long runs a non-null bool column would take as run-end; Rust's bool schemes match
+        // a non-null bool only, so a nullable one keeps its values a plain vortex.bool (#828)
+        int n = 4_000;
+        boolean[] values = new boolean[n];
+        boolean[] validity = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            values[i] = (i / 1_000) % 2 == 1;
+            validity[i] = i % 97 != 0;
+        }
+        DType boolNullable = DTypes.BOOL.asNullable();
+        EncodeContext cascadeCtx = EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.loadAll());
+
+        // When
+        EncodeResult result = SUT.encode(boolNullable, new NullableData(values, validity), cascadeCtx);
+
+        // Then
+        assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_BOOL);
     }
 
     @Test

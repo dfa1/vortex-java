@@ -121,6 +121,10 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
     /// cascade depth, falls back to the fixed first-match encoder. Either way [MaskedEncodingEncoder]
     /// never selects itself: its [#accepts] returns `false`, so the compressor cannot recurse into it.
     private static EncodeResult encodeValues(DType nonNullable, Object values, EncodeContext ctx) {
+        if (nonNullable instanceof DType.Bool) {
+            // Rust's bool schemes match a non-null bool only: a nullable one stays vortex.bool
+            return new BoolEncodingEncoder().encode(nonNullable, values, ctx);
+        }
         if (ctx.allowedCascading() > 0) {
             // The NullableData Utf8/Binary carrier keeps null elements at null positions in the
             // String[]/byte[][] (validity masks them). Dict/FSST/Zstd call getBytes()/read the row
@@ -137,16 +141,11 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
 
     /// Encodes a masked column's validity bitmap.
     ///
-    /// Every row sharing the same validity (the whole chunk all-valid or all-invalid) is
-    /// `vortex.constant` ([ConstantEncodingEncoder]) — a common case that otherwise costs a full
-    /// `n/8`-byte bitmap for no information. Otherwise, with cascade depth available, also tries
-    /// `vortex.sparse` ([SparseEncodingEncoder#encodeBool] — wins on a dominant value with
-    /// scattered rare flips, its patch-index array compressed further), `vortex.runend`
-    /// ([RunEndEncodingEncoder#encodeBool] — wins on long clustered runs of valid/invalid rows,
-    /// regardless of which value dominates), and `fastlanes.rle`
-    /// ([RleEncodingEncoder#encodeBool] — the same clustered-run shape as run-end, FastLanes'
-    /// vectorized chunked layout instead), keeping whichever candidate is smallest. Without
-    /// cascade depth, or when none wins, falls back to a raw `vortex.bool` bitmap.
+    /// The validity child of a masked array, a nullable struct or a nullable list. Every row
+    /// sharing the same validity is `vortex.constant` ([ConstantEncodingEncoder]); otherwise the
+    /// bitmap is compressed as Rust compresses it ([BitmapCompressor]: run-end or sparse by Rust's
+    /// estimates, kept only when smaller than the bitmap, #828), or left a plain `vortex.bool`
+    /// when the write does not compress.
     ///
     /// @param validity per-row validity bitmap
     /// @param ctx      the encode context
@@ -155,23 +154,10 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
         if (SimdOperationsSupport.preferred().allEqual(validity)) {
             return new ConstantEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         }
-        EncodeResult best = new BoolEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         if (ctx.allowedCascading() <= 0) {
-            return best;
+            return new BoolEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         }
-        EncodeResult sparse = SparseEncodingEncoder.encodeBool(validity, ctx);
-        if (totalBytes(sparse) < totalBytes(best)) {
-            best = sparse;
-        }
-        EncodeResult runEnd = RunEndEncodingEncoder.encodeBool(validity, ctx);
-        if (totalBytes(runEnd) < totalBytes(best)) {
-            best = runEnd;
-        }
-        EncodeResult rle = RleEncodingEncoder.encodeBool(validity, ctx);
-        if (totalBytes(rle) < totalBytes(best)) {
-            best = rle;
-        }
-        return best;
+        return BitmapCompressor.compress(validity, ctx);
     }
 
     /// Whether a chunk with `validity` is written as [#nullConstant()]: Rust's compressor turns
