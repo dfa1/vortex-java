@@ -43,6 +43,7 @@ public final class CascadingCompressor {
     private static final EncodingEncoder CANONICAL_VARBIN = new VarBinEncodingEncoder();
     private static final EncodingEncoder CANONICAL_DECIMAL = new DecimalEncodingEncoder();
     private static final EncodingEncoder CANONICAL_EXTENSION = new ExtEncodingEncoder();
+    private static final EncodingEncoder CANONICAL_NULL = new NullEncodingEncoder();
 
     private final List<EncodingEncoder> encodings;
 
@@ -1271,6 +1272,8 @@ public final class CascadingCompressor {
             case DType.Utf8 _, DType.Binary _ -> CANONICAL_VARBINVIEW;
             case DType.Decimal _ -> CANONICAL_DECIMAL;
             case DType.Extension _ -> CANONICAL_EXTENSION;
+            // Rust's canonical null array, which every write of a null column ends up as
+            case DType.Null _ -> CANONICAL_NULL;
             default -> throw new UnsupportedOperationException("no encoder for dtype: " + dtype);
         };
     }
