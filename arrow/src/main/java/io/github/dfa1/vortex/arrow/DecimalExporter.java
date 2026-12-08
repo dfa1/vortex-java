@@ -37,48 +37,41 @@ final class DecimalExporter {
         if (n > 0) {
             MemorySegment data = ColumnExporter.segment(vector.getDataBuffer(), (long) n * width);
             data.fill((byte) 0); // null rows stay zero
-            if (((DType.Decimal) src.dtype()).precision() <= MAX_LONG_PRECISION) {
-                writeLongs(src, validity, n, data, width);
-            } else {
-                writeBigIntegers(src, validity, n, data, width);
+            boolean fitsLong = ((DType.Decimal) src.dtype()).precision() <= MAX_LONG_PRECISION;
+            for (int i = 0; i < n; i++) {
+                if (validity == null || validity.getBoolean(i)) {
+                    write(src, i, fitsLong, data, (long) i * width, width);
+                }
             }
         }
         ColumnExporter.validity(validity, vector.getValidityBuffer(), n, scratch);
         vector.setValueCount(n);
     }
 
-    private static void writeLongs(DecimalArray src, BoolArray validity, int n, MemorySegment data, int width) {
-        for (int i = 0; i < n; i++) {
-            if (validity != null && !validity.getBoolean(i)) {
-                continue;
-            }
+    /// Writes row `i`'s unscaled value at `at` as a `width`-byte little-endian integer, sign-extended.
+    private static void write(DecimalArray src, int i, boolean fitsLong, MemorySegment data, long at, int width) {
+        int written;
+        boolean negative;
+        if (fitsLong) {
             long value = src.getUnscaledLong(i);
-            long at = (long) i * width;
             data.set(VortexFormat.LE_LONG, at, value);
-            if (value < 0) {
-                data.asSlice(at + Long.BYTES, width - Long.BYTES).fill((byte) 0xFF);
-            }
-        }
-    }
-
-    private static void writeBigIntegers(DecimalArray src, BoolArray validity, int n, MemorySegment data, int width) {
-        for (int i = 0; i < n; i++) {
-            if (validity != null && !validity.getBoolean(i)) {
-                continue;
-            }
+            written = Long.BYTES;
+            negative = value < 0;
+        } else {
             BigInteger value = src.getDecimal(i).unscaledValue();
             byte[] bigEndian = value.toByteArray();
             if (bigEndian.length > width) {
                 throw new VortexException("decimal value " + value + " at row " + i + " does not fit an Arrow "
                         + width * 8 + "-bit decimal");
             }
-            long at = (long) i * width;
             for (int b = 0; b < bigEndian.length; b++) {
                 data.set(ValueLayout.JAVA_BYTE, at + b, bigEndian[bigEndian.length - 1 - b]);
             }
-            if (value.signum() < 0) {
-                data.asSlice(at + bigEndian.length, width - bigEndian.length).fill((byte) 0xFF);
-            }
+            written = bigEndian.length;
+            negative = value.signum() < 0;
+        }
+        if (negative) {
+            data.asSlice(at + written, width - written).fill((byte) 0xFF);
         }
     }
 }

@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.arrow;
 
+import io.github.dfa1.vortex.core.io.IoBounds;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.ExtensionId;
@@ -272,7 +273,7 @@ public final class ArrowExport {
             throw e;
         }
         VectorSchemaRoot root = new VectorSchemaRoot(vectors);
-        root.setRowCount(Math.toIntExact(chunk.rowCount()));
+        root.setRowCount(IoBounds.toIntSize(chunk.rowCount()));
         return root;
     }
 
@@ -425,30 +426,25 @@ public final class ArrowExport {
             };
         }
         if (ExtensionId.VORTEX_TIME.equals(dtype.extensionId()) && dtype.metadata() instanceof TimeUnitMetadata(TimeUnit unit)) {
-            return switch (unit) {
-                case Seconds -> new ArrowType.Time(org.apache.arrow.vector.types.TimeUnit.SECOND, 32);
-                case Milliseconds -> new ArrowType.Time(org.apache.arrow.vector.types.TimeUnit.MILLISECOND, 32);
-                case Microseconds -> new ArrowType.Time(org.apache.arrow.vector.types.TimeUnit.MICROSECOND, 64);
-                case Nanoseconds -> new ArrowType.Time(org.apache.arrow.vector.types.TimeUnit.NANOSECOND, 64);
-                case Days -> throw new IllegalArgumentException("vortex.time has no time unit " + unit);
-            };
+            int bitWidth = unit == TimeUnit.Seconds || unit == TimeUnit.Milliseconds ? 32 : 64;
+            return new ArrowType.Time(arrowUnit(dtype.extensionId(), unit), bitWidth);
         }
         if (ExtensionId.VORTEX_DURATION.equals(dtype.extensionId()) && dtype.metadata() instanceof TimeUnitMetadata(TimeUnit unit)) {
-            return new ArrowType.Duration(arrowUnit(unit));
+            return new ArrowType.Duration(arrowUnit(dtype.extensionId(), unit));
         }
         if (ExtensionId.VORTEX_TIMESTAMP.equals(dtype.extensionId()) && dtype.metadata() instanceof TimestampMetadata ts) {
-            return new ArrowType.Timestamp(arrowUnit(ts.unit()), ts.timezone());
+            return new ArrowType.Timestamp(arrowUnit(dtype.extensionId(), ts.unit()), ts.timezone());
         }
         throw new IllegalArgumentException("no Arrow export for extension " + dtype.extensionId() + " yet");
     }
 
-    private static org.apache.arrow.vector.types.TimeUnit arrowUnit(TimeUnit unit) {
+    private static org.apache.arrow.vector.types.TimeUnit arrowUnit(ExtensionId extension, TimeUnit unit) {
         return switch (unit) {
             case Seconds -> org.apache.arrow.vector.types.TimeUnit.SECOND;
             case Milliseconds -> org.apache.arrow.vector.types.TimeUnit.MILLISECOND;
             case Microseconds -> org.apache.arrow.vector.types.TimeUnit.MICROSECOND;
             case Nanoseconds -> org.apache.arrow.vector.types.TimeUnit.NANOSECOND;
-            case Days -> throw new IllegalArgumentException("no Arrow time unit for " + unit);
+            case Days -> throw new IllegalArgumentException(extension + " has no time unit " + unit);
         };
     }
 }

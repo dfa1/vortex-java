@@ -16,19 +16,16 @@ import org.apache.arrow.memory.ArrowBuf;
 import io.github.dfa1.vortex.reader.array.Mask;
 import io.github.dfa1.vortex.reader.array.SelectedArrays;
 import org.apache.arrow.memory.BufferAllocator;
-import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.ValueVector;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.complex.StructVector;
-import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 import org.apache.arrow.vector.types.pojo.Field;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
-import java.util.ArrayList;
 import java.util.List;
 
 /// Exports list, fixed-size list and struct columns: the column's own buffers (validity, list
@@ -93,12 +90,9 @@ final class NestedExporter {
             throw new IllegalArgumentException("list offset " + offsets[n] + " does not fit Arrow's 32-bit offsets;"
                     + " export to LargeList or LargeListView");
         }
-        List<ArrowBuf> buffers = new ArrayList<>(3);
-        try {
-            ArrowBuf validity = validity(parts, n, allocator, scratch);
-            buffers.add(validity);
-            long width = large ? Long.BYTES : Integer.BYTES;
-            long count = view ? n : n + 1L;
+        long width = large ? Long.BYTES : Integer.BYTES;
+        long count = view ? n : n + 1L;
+        ColumnExporter.load(vector, parts.validity(), n, allocator, scratch, buffers -> {
             ArrowBuf offsetBuf = allocator.buffer(count * width);
             buffers.add(offsetBuf);
             MemorySegment offsetSeg = ColumnExporter.segment(offsetBuf, count * width);
@@ -114,10 +108,7 @@ final class NestedExporter {
                     setOffset(sizeSeg, i, offsets[i + 1] - offsets[i], large);
                 }
             }
-            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)), buffers);
-        } finally {
-            buffers.forEach(ArrowBuf::close);
-        }
+        });
         moveChild(elementField, used, data, allocator, scratch);
     }
 
@@ -165,11 +156,8 @@ final class NestedExporter {
                     + " as an Arrow fixed-size list");
         }
         long needed = (long) n * list.fixedSize();
-        if (list.elements().length() < needed) {
-            throw new VortexException("fixed-size list of " + n + " rows of " + list.fixedSize()
-                    + " has only " + list.elements().length() + " elements");
-        }
-        loadValidity(vector, parts, n, allocator, scratch);
+        requireLength("fixed-size list elements", list.elements(), needed);
+        loadValidity(vector, parts.validity(), n, allocator, scratch);
         moveChild(vector.getField().getChildren().getFirst(), Array.limited(list.elements(), needed),
                 vector.getDataVector(), allocator, scratch);
     }
@@ -183,7 +171,7 @@ final class NestedExporter {
         // the struct's own nulls (#825), and an outer mask's when one wraps the struct (a constant
         // or sparse column of structs)
         BoolArray validity = ColumnExporter.and(parts.validity(), struct.validity(), n, scratch);
-        loadValidity(vector, new MaskedArray.Unwrapped(struct, validity), n, allocator, scratch);
+        loadValidity(vector, validity, n, allocator, scratch);
         List<Field> fields = vector.getField().getChildren();
         for (int i = 0; i < fields.size(); i++) {
             requireLength("struct field " + fields.get(i).getName(), struct.field(i), n);
@@ -201,24 +189,9 @@ final class NestedExporter {
         }
     }
 
-    private static void loadValidity(FieldVector vector, MaskedArray.Unwrapped parts, int n,
-                                     BufferAllocator allocator, SegmentAllocator scratch) {
-        try (ArrowBuf validity = validity(parts, n, allocator, scratch)) {
-            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)),
-                    List.of(validity));
-        }
-    }
-
-    private static ArrowBuf validity(MaskedArray.Unwrapped parts, int n, BufferAllocator allocator,
+    private static void loadValidity(FieldVector vector, BoolArray validity, int n, BufferAllocator allocator,
                                      SegmentAllocator scratch) {
-        ArrowBuf validity = allocator.buffer(ColumnExporter.validityBytes(n));
-        try {
-            ColumnExporter.validity(parts.validity(), validity, n, scratch);
-        } catch (RuntimeException e) {
-            validity.close();
-            throw e;
-        }
-        return validity;
+        ColumnExporter.load(vector, validity, n, allocator, scratch, _ -> { });
     }
 
     private static void requireLength(String what, Array array, long rows) {
