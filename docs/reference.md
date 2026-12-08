@@ -737,8 +737,10 @@ GeoArrow's list child names (`vertices`, `rings`, …) and the CRS as GeoArrow's
 other extension exports its storage with `ARROW:extension:name` the Vortex id and its metadata in
 base64, as Rust's `to_arrow_storage_field`. `Map` exports as an Arrow `Map` of a non-null `entries`
 struct, `Variant` as `arrow.parquet.variant` (a struct of `metadata` and `value` binaries).
-A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Union`, which Rust
-does not export either, and a shredded variant throw `IllegalArgumentException`.
+A dictionary string column becomes views, never an Arrow dictionary, as in Rust. A shredded variant
+is unshredded into `metadata` and `value`, as Rust exports it (typed values of bool, signed integers,
+floats, strings, binaries, objects and lists). `Union`, which Rust does not export either, throws
+`IllegalArgumentException`.
 
 A target schema (#842, Rust's export to a target field) picks other layouts: a string or binary
 column as `Utf8`, `LargeUtf8`, `Binary` or `LargeBinary` (written straight from the Vortex offsets and

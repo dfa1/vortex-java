@@ -252,7 +252,7 @@ final class NestedExporter {
         }
     }
 
-    private static long integerAt(Array integers, long i) {
+    static long integerAt(Array integers, long i) {
         boolean unsigned = integers.dtype().isUnsigned();
         return switch (integers) {
             case LongArray a -> a.getLong(i);

@@ -116,11 +116,17 @@ final class ColumnExporter {
     private static MaskedArray.Unwrapped variantStorage(VariantArray variant, BoolArray validity, int n,
                                                        SegmentAllocator scratch) {
         MaskedArray.Unwrapped core = unwrapAll(variant.coreStorage(), n, scratch);
-        if (variant.shredded() != null || !(core.inner() instanceof StructArray struct)
+        if (!(core.inner() instanceof StructArray struct)
                 || !((DType.Struct) struct.dtype()).fieldNames().equals(VARIANT_FIELDS)) {
-            throw new IllegalArgumentException("no Arrow export yet for a shredded variant");
+            throw new IllegalArgumentException("no Arrow export yet for a variant whose Parquet storage carries "
+                    + core.inner().dtype());
         }
-        return new MaskedArray.Unwrapped(struct, and(validity, core.validity(), n, scratch));
+        BoolArray rows = and(validity, core.validity(), n, scratch);
+        if (variant.shredded() != null) {
+            // Rust unshreds into the default {metadata, value} field (#843)
+            struct = VariantUnshredder.unshred(variant, struct, rows, n, scratch);
+        }
+        return new MaskedArray.Unwrapped(struct, rows);
     }
 
     /// A map's entries list, with the map's own nulls: the entries carry them, as a mask over the

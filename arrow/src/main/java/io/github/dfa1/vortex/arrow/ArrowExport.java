@@ -67,7 +67,8 @@ import java.util.Set;
 /// `to_arrow_storage_field` for the rest. Strings export as views, as Rust does by default: a
 /// dictionary column becomes one 16-byte view per row gathered from its values' views. The
 /// overloads taking a target [Schema] export to other layouts and to Arrow dictionaries instead,
-/// as Rust's export to a target field does. A `Union`, which Rust does not export either, and a shredded variant are rejected with an
+/// as Rust's export to a target field does. A shredded variant is unshredded into its `value`
+/// binaries, as Rust exports it. A `Union`, which Rust does not export either, is rejected with an
 /// [IllegalArgumentException].
 ///
 /// Values are copied out of the Vortex chunk into buffers of the caller's [BufferAllocator], so the
