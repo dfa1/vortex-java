@@ -38,7 +38,7 @@ only the built-in decoders in `reader`; no encoder class is loaded.
 |------|------------|-------------|
 | `DType::Union` (`fbs.DType.Type.Union = 12`) | Rust 0.71.0 | ⚠️ Read: `DType.Union` (Rust's shape rules) and the `vortex.union` sparse union array (`UnionArray`). Not written: `vortex.union` is in no Rust edition. No interop test: vortex-jni's Arrow bridge rejects unions, so no Rust producer exists. |
 | `vortex.onpair` experimental string encoding | Rust 0.74.0 | ✅ Read and written. In `core2026.08.1`, so default cascading writes offer it, as Rust's default compressor does; the trained dictionary is valid for Rust but not byte-identical to Rust's (Rust's sampling RNG is not portable). |
-| `vortex.variant` arbitrary nested objects | Rust (`vortex.parquet.variant`) | ⚠️ Java reads `vortex.parquet.variant`, the Apache Variant binary encoding vortex-jni's default writer uses for Arrow `arrow.parquet.variant` columns, as a struct of per-row `metadata`/`value` binaries; it does not interpret the Variant binary itself. Java writes variant columns of **typed scalar** values only (constant / chunked-of-constants core, optional shredded child), via `vortex.variant`; writing `vortex.parquet.variant` is not implemented ([ADR 0014](../adr/0014-variant-encoding-strategy.md)). |
+| `vortex.variant` arbitrary nested objects | Rust (`vortex.parquet.variant`) | ⚠️ Java reads `vortex.parquet.variant`, the Apache Variant binary encoding vortex-jni's default writer uses for Arrow `arrow.parquet.variant` columns, as a struct of per-row `metadata`/`value` binaries; reading does not interpret the Variant binary itself, while the Arrow export of a shredded variant parses and rebuilds it (#843). Java writes variant columns of **typed scalar** values only (constant / chunked-of-constants core, optional shredded child), via `vortex.variant`; writing `vortex.parquet.variant` is not implemented ([ADR 0014](../adr/0014-variant-encoding-strategy.md)). |
 | Arrow extension array import affecting Variant shape | Rust 0.74.0 (#8125) | Untested against the currently pinned v0.88.0 fixtures; #8125 not yet re-verified. |
 | `vortex.dict` **layout** over a values pool that is neither VarBin-, primitive- nor decimal-shaped (e.g. a dict layout over a whole `vortex.uuid`, whose storage is `FixedSizeList(U8, 16)`) | Not written by Rust: its dict layout admits only `Primitive \| Decimal \| Utf8 \| Binary` (`dict_layout_supported`, Decimal since 0.95); a uuid's dictionary is an array-level one over its bytes | ⚠️ Unreachable from Rust- or Java-written files. Every type vortex-jni writes reads back exactly, dict-encoded or not (`DictAllTypesInteropIntegrationTest`, which also fails if a Rust bump starts dict-encoding another type). A foreign file with such a pool fails with `VortexException("unsupported dict values shape: …")`. |
 | Duplicate struct field names | Rust writer rejects ("StructLayout must have unique field names"); Rust reader tolerates foreign files (first-match access) | ⚠️ Deliberate divergence: the `DType.Struct` constructor rejects duplicate names at every nesting level with `VortexException("duplicate field name")`, where Rust's in-memory `StructFields` tolerates them. So Java can neither build such a schema to write nor read such a file — the name-keyed `Chunk` API cannot represent both columns, and silent column loss is worse than a loud failure on a file the reference writer refuses to produce. |
@@ -103,8 +103,17 @@ its rows, as a filter leaves it, is packed as Rust rebuilds it), `FixedSizeList`
 validity, so a present struct of null fields stays present), `Map`, `Variant` (`arrow.parquet.variant`),
 and the other extensions as the Arrow plugins of vortex-jni's session export them (`arrow.json`,
 `arrow.uuid`, `geoarrow.*` with the CRS as GeoArrow JSON), else as their storage carrying the Vortex id.
-`Union` throws `IllegalArgumentException`, as Rust's `to_data_type_naive` bails, and so does a
-shredded variant.
+`Union` throws `IllegalArgumentException`, as Rust's `to_data_type_naive` bails. A shredded variant
+is unshredded into that `{metadata, value}` struct, as Rust exports it (#843): each row's typed value
+is folded back into its Parquet Variant `value` binary with arrow-rs's `unshred_variant` rules
+(parquet-variant-compute 60.2.0: a row's residual copied as is, a field's or list element's rebuilt,
+shredded object fields first and the header sorted by name, short strings up to 63 bytes), byte for
+byte what vortex-jni exports (`ArrowExportShreddedVariantInteropIntegrationTest`). Typed values of
+bool, the signed integers, floats, strings, binaries, objects and lists are unshredded; a decimal,
+date, time, timestamp or uuid typed value, which Rust also unshreds, throws `IllegalArgumentException`
+for now. Rust validates every value in full (`Variant::try_new_with_metadata`); vortex-java checks the
+structure it walks (bounds, nesting to 128 levels, metadata version and UTF-8 keys), so a row residual
+it copies as it is and whose inner bytes are malformed exports where vortex-jni errors.
 
 `ArrowImport` follows Rust's import (`from_arrow_data_type`, the import plugins of vortex-jni's
 session, `ext_metadata`): the Arrow layouts of one Vortex type import as that type, a list view stays a

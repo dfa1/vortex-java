@@ -515,8 +515,8 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
   streams agree, schema and rows alike, so a test states the scan once as a `ScanOptions` instead of
   keeping its own `readJava`/`readJni` pair with its own normalization of `Text`, nulls and ordering.
   vortex-jni stays the oracle; Arrow is only the format both sides meet in. It covers the dtypes the
-  export maps, which is every dtype but `DType.Union` (Rust exports none either) and a shredded
-  variant; such a column keeps reading through the per-row array API.
+  export maps, which is every dtype but `DType.Union` (Rust exports none either); such a column keeps
+  reading through the per-row array API.
 - **Comparing two writes of the same data goes through `WriteParityOracle`** (`integration`, #840): one
   set of Arrow batches is written by vortex-jni and by vortex-java through `ArrowImport`, then the two
   files must hold the same data (`ArrowOracle`) and the same `EncodingTrees`, so a test builds its input

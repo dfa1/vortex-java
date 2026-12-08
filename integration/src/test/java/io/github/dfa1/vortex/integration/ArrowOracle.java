@@ -66,7 +66,7 @@ import static org.assertj.core.api.Assertions.fail;
 /// on `Double.equals`.
 ///
 /// The export covers the dtypes [ArrowExport] maps, which is every dtype but a union (Rust exports
-/// none either) and a shredded variant. A column outside it fails at the `ArrowExport.reader` call,
+/// none either). A column outside it fails at the `ArrowExport.reader` call,
 /// loudly; such a test keeps reading through the per-row array API.
 final class ArrowOracle {
 
