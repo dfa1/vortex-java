@@ -723,6 +723,8 @@ chunk and the reader, and the caller closes them. Arrow itself needs
 | `static field(String name, DType)`                             | Arrow field, nullable when the dtype is                         |
 | `static export(Chunk, BufferAllocator)`                        | One chunk as a `VectorSchemaRoot`; the chunk stays open         |
 | `static reader(VortexReader, ScanOptions, BufferAllocator)`    | A scan as an `ArrowReader`, one batch per chunk; projection, row range, filter and limit run on the encoded data first |
+| `static export(Chunk, Schema target, BufferAllocator, MapDictionaryProvider)` | One chunk to the caller's Arrow types, matched by field name; a dictionary field's dictionary goes into the provider |
+| `static reader(VortexReader, ScanOptions, Schema target, BufferAllocator)` | A scan to the caller's Arrow types; a dictionary field gets a new dictionary every batch |
 
 Types follow Rust `vortex-arrow`'s default export: `Null`, `Bool`, the integers as `Int(bits,
 signed)`, `F16`/`F32`/`F64` as `FloatingPoint`, `Decimal` as `Decimal128` up to precision 38 and
@@ -737,6 +739,16 @@ base64, as Rust's `to_arrow_storage_field`. `Map` exports as an Arrow `Map` of a
 struct, `Variant` as `arrow.parquet.variant` (a struct of `metadata` and `value` binaries).
 A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Union`, which Rust
 does not export either, and a shredded variant throw `IllegalArgumentException`.
+
+A target schema (#842, Rust's export to a target field) picks other layouts: a string or binary
+column as `Utf8`, `LargeUtf8`, `Binary` or `LargeBinary` (written straight from the Vortex offsets and
+bytes), a list as `LargeList`, `ListView` or `LargeListView`, a struct, fixed-size list or map child
+by child, an extension as a field that imports back as it, or as its storage under a field whose
+`ARROW:extension:name` is its Vortex id. A top-level field with a `DictionaryEncoding` (Arrow Java's
+message format: the values' type, plus the encoding) exports a Vortex dictionary column's codes and
+values as they are, and hashes any other column. A target that does not describe its column's type,
+a primitive, decimal or temporal cast, and a dictionary below the top level throw
+`IllegalArgumentException`.
 
 ### `ArrowImport` (`io.github.dfa1.vortex.arrow.ArrowImport`)
 

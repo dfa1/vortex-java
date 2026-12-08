@@ -21,9 +21,12 @@ import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.compute.Predicate;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.BaseIntVector;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.Text;
@@ -123,6 +126,36 @@ final class ArrowOracle {
                 // Then: the same rows
                 return assertSameRows(java, jni);
             }
+        }
+    }
+
+    /// Asserts vortex-java's export to a caller's `target` schema (#842) reads `file` as vortex-jni's
+    /// own Arrow output does: the same rows, value by value, a dictionary-encoded column through its
+    /// dictionary. vortex-jni has no target export, so its default output is the reference, and only
+    /// targets that keep a value's plain form (a string a string, a list a list) compare.
+    ///
+    /// @param file    the Vortex file both readers open
+    /// @param options the scan to run on both
+    /// @param target  vortex-java's target, one field per projected column
+    /// @return how many rows both scans returned
+    /// @throws IOException if either scan fails
+    static long assertSameReadAs(Path file, ScanOptions options, Schema target) throws IOException {
+        try (VortexReader reader = VortexReader.open(file);
+             BufferAllocator allocator = new RootAllocator();
+             Scan jniScan = jniScan(file, options, (DType.Struct) reader.dtype());
+             ArrowRows java = new ArrowRows(
+                     List.of(ArrowExport.reader(reader, options, target, allocator)).iterator(), Long.MAX_VALUE);
+             ArrowRows jni = new ArrowRows(jniPartitions(jniScan), Long.MAX_VALUE)) {
+            List<ArrowType> types = new ArrayList<>();
+            for (Field field : java.schema().getFields()) {
+                types.add(field.getDictionary() == null ? field.getType() : field.getDictionary().getIndexType());
+            }
+            List<ArrowType> expected = new ArrayList<>();
+            for (Field field : target.getFields()) {
+                expected.add(field.getDictionary() == null ? field.getType() : field.getDictionary().getIndexType());
+            }
+            assertThat(types).as("the Arrow types vortex-java exports").isEqualTo(expected);
+            return assertSameRows(java, jni);
         }
     }
 
@@ -409,10 +442,17 @@ final class ArrowOracle {
         /// The next row, in the schema's field order. Call only after [#hasNext()].
         ///
         /// @return the row's values
-        List<Object> next() {
+        List<Object> next() throws IOException {
             List<Object> row = new ArrayList<>(vectors.length);
             for (FieldVector vector : vectors) {
-                row.add(value(vector, index));
+                DictionaryEncoding encoding = vector.getField().getDictionary();
+                if (encoding == null || vector.isNull(index)) {
+                    row.add(value(vector, index));
+                } else {
+                    // a dictionary-encoded column reads as the value its index points at
+                    FieldVector values = reader.getDictionaryVectors().get(encoding.getId()).getVector();
+                    row.add(value(values, Math.toIntExact(((BaseIntVector) vector).getValueAsLong(index))));
+                }
             }
             index++;
             produced++;

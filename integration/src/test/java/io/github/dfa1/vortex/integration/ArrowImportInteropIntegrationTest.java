@@ -101,7 +101,7 @@ class ArrowImportInteropIntegrationTest {
     private static final List<String> DIVERGING = List.of("bool", "utf8_view", "bin", "date64", "time_ms",
             "time_us", "ts", "list", "list_view", "null", "large_list", "fsl", "map");
 
-    private static final Schema SCHEMA = new Schema(List.of(
+    static final Schema SCHEMA = new Schema(List.of(
             Field.notNullable("id", new ArrowType.Int(64, true)),
             Field.nullable("i8", new ArrowType.Int(8, true)),
             Field.nullable("i16", new ArrowType.Int(16, true)),
@@ -299,7 +299,7 @@ class ArrowImportInteropIntegrationTest {
         }
     }
 
-    private static List<VectorSchemaRoot> batches(Schema schema) {
+    static List<VectorSchemaRoot> batches(Schema schema) {
         List<VectorSchemaRoot> batches = new ArrayList<>(BATCHES);
         for (int b = 0; b < BATCHES; b++) {
             VectorSchemaRoot root = VectorSchemaRoot.create(schema, ALLOCATOR);

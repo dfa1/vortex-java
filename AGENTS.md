@@ -66,7 +66,8 @@ writer  — VortexWriter, WriteSummary, WriteRegistry, WriteOptions, ColumnEncod
           extension encoders
 csv, parquet, jdbc — import/export between Vortex files and CSV, Parquet, and JDBC sources
           (`jdbc` is the JDBC *import*; it is not the `jdbc:vortex:` driver)
-arrow   — Vortex↔Apache Arrow: `ArrowExport` (schema, one chunk, or a scan as an `ArrowReader`) and
+arrow   — Vortex↔Apache Arrow: `ArrowExport` (schema, one chunk, or a scan as an `ArrowReader`, to the
+          default types or a caller's target schema) and
           `ArrowImport` (batches or a stream through `VortexWriter`), Rust `vortex-arrow`'s mappings;
           depends on `reader` + `writer` + `arrow-vector`, and Arrow needs
           `--add-opens java.base/java.nio=ALL-UNNAMED`. Never build ADBC on the JDBC driver (#729)

@@ -15,6 +15,7 @@ import io.github.dfa1.vortex.reader.VortexReader;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.dictionary.DictionaryProvider;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.extension.UuidType;
 import org.apache.arrow.vector.types.DateUnit;
@@ -31,8 +32,10 @@ import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /// Exports Vortex data as Apache Arrow vectors, with the Rust reference's default mapping
 /// (`vortex-arrow`'s `ArrowSession::to_arrow_field`):
@@ -61,9 +64,10 @@ import java.util.Map;
 /// | `Variant` | `arrow.parquet.variant`: a struct of `metadata` and `value` `BinaryView`s |
 ///
 /// Extensions follow the Arrow plugins vortex-jni's session registers, and Rust's
-/// `to_arrow_storage_field` for the rest. Strings export as views, as Rust does, never as
-/// dictionaries: a dictionary column becomes one 16-byte view per row gathered from its values'
-/// views. A `Union`, which Rust does not export either, and a shredded variant are rejected with an
+/// `to_arrow_storage_field` for the rest. Strings export as views, as Rust does by default: a
+/// dictionary column becomes one 16-byte view per row gathered from its values' views. The
+/// overloads taking a target [Schema] export to other layouts and to Arrow dictionaries instead,
+/// as Rust's export to a target field does. A `Union`, which Rust does not export either, and a shredded variant are rejected with an
 /// [IllegalArgumentException].
 ///
 /// Values are copied out of the Vortex chunk into buffers of the caller's [BufferAllocator], so the
@@ -271,6 +275,63 @@ public final class ArrowExport {
         return root;
     }
 
+    /// Copies a decoded chunk into Arrow vectors of the caller's `target` schema, as Rust's export
+    /// to a target field (`execute_arrow`). The target names, by name, an Arrow type for each column
+    /// that describes the column's type:
+    ///
+    /// - a string or binary column to `Utf8`, `LargeUtf8`, `Binary`, `LargeBinary` or its view type;
+    /// - a list to `List`, `LargeList`, `ListView` or `LargeListView`;
+    /// - a struct, fixed-size list or map to the same container, child by child;
+    /// - an extension to a field that imports back as it (its default field, or `arrow.json` over
+    ///   `LargeUtf8`, say), or to its storage under a field whose `ARROW:extension:name` is its
+    ///   Vortex id;
+    /// - a top-level column to a dictionary-encoded field (Arrow Java's message format: the field
+    ///   has the values' type and children, and a [org.apache.arrow.vector.types.pojo.DictionaryEncoding]).
+    ///   A Vortex dictionary column hands over its codes and values; any other column is hashed.
+    ///
+    /// Every other column exports to its default type only.
+    ///
+    /// @param chunk        the chunk to export; it stays open and owned by the caller
+    /// @param target       one field per column, named as the column
+    /// @param allocator    the allocator for the Arrow buffers
+    /// @param dictionaries receives the dictionary of each dictionary-encoded field under its id,
+    ///                     replacing and closing the one there before; the caller closes it
+    /// @return a root holding the chunk's rows, a dictionary-encoded column as its indices; the
+    ///         caller closes it
+    /// @throws IllegalArgumentException if a column has no field in `target`, or a field does not
+    ///                                  describe its column's type
+    public static VectorSchemaRoot export(Chunk chunk, Schema target, BufferAllocator allocator,
+                                          DictionaryProvider.MapDictionaryProvider dictionaries) {
+        requireDistinctDictionaries(target);
+        List<FieldVector> vectors = new ArrayList<>(chunk.columns().size());
+        try (Arena scratch = Arena.ofConfined()) {
+            for (Map.Entry<ColumnName, Chunk.Column> column : chunk.columns().entrySet()) {
+                // throws IllegalArgumentException naming the column when the target has no such field
+                Field field = target.findField(column.getKey().value());
+                vectors.add(TargetExporter.export(field, column.getValue().dtype(), column.getValue().array(),
+                        allocator, scratch, dictionaries));
+            }
+        } catch (RuntimeException e) {
+            vectors.forEach(FieldVector::close);
+            throw e;
+        }
+        VectorSchemaRoot root = new VectorSchemaRoot(vectors);
+        root.setRowCount(Math.toIntExact(chunk.rowCount()));
+        return root;
+    }
+
+    /// Each dictionary-encoded field must have a dictionary id of its own: the export builds one
+    /// dictionary per column, so two columns under one id would overwrite each other's.
+    static void requireDistinctDictionaries(Schema target) {
+        Set<Long> ids = new HashSet<>();
+        for (Field field : target.getFields()) {
+            if (field.getDictionary() != null && !ids.add(field.getDictionary().getId())) {
+                throw new IllegalArgumentException("target fields share dictionary id "
+                        + field.getDictionary().getId() + "; give each dictionary-encoded field its own");
+            }
+        }
+    }
+
     /// Scans a file into an Arrow stream, one batch per chunk the scan yields. Projection, filter
     /// and row limit come from `options` and run on the encoded data, before anything reaches
     /// Arrow. Closing the stream closes the scan, not the reader.
@@ -282,7 +343,32 @@ public final class ArrowExport {
     /// @throws IllegalArgumentException if a projected column's dtype has no Arrow export
     public static ArrowReader reader(VortexReader reader, ScanOptions options, BufferAllocator allocator) {
         Schema schema = projectedSchema((DType.Struct) reader.dtype(), options.columns());
-        return new ScanArrowReader(reader.scan(options), schema, allocator);
+        return new ScanArrowReader(reader.scan(options), schema, false, allocator);
+    }
+
+    /// Scans a file into an Arrow stream of the caller's `target` schema, as
+    /// [#export(Chunk, Schema, BufferAllocator, DictionaryProvider.MapDictionaryProvider)] exports
+    /// each chunk. A dictionary-encoded field gets a new dictionary with every batch, which the
+    /// stream's [ArrowReader#getDictionaryVectors()] holds until the next one: Arrow IPC's
+    /// dictionary replacement, so a consumer that keeps a dictionary across batches must copy it.
+    ///
+    /// @param reader    the open file
+    /// @param options   the scan to run
+    /// @param target    one field per projected column, named as the column
+    /// @param allocator the allocator for the Arrow buffers
+    /// @return the Arrow stream; the caller closes it
+    /// @throws IllegalArgumentException if `target` does not name the projected columns; a field that
+    ///                                  does not describe its column fails the batch
+    public static ArrowReader reader(VortexReader reader, ScanOptions options, Schema target,
+                                     BufferAllocator allocator) {
+        Schema projected = projectedSchema((DType.Struct) reader.dtype(), options.columns());
+        List<String> want = projected.getFields().stream().map(Field::getName).sorted().toList();
+        List<String> got = target.getFields().stream().map(Field::getName).sorted().toList();
+        if (!want.equals(got)) {
+            throw new IllegalArgumentException("target schema names " + got + ", the scan projects " + want);
+        }
+        requireDistinctDictionaries(target);
+        return new ScanArrowReader(reader.scan(options), target, true, allocator);
     }
 
     private static Schema projectedSchema(DType.Struct dtype, List<ColumnName> columns) {

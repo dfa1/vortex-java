@@ -19,7 +19,9 @@ import org.apache.arrow.vector.dictionary.DictionaryEncoder;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
+import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
+import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.Text;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -40,6 +42,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +56,10 @@ import java.util.concurrent.TimeUnit;
 ///   consumer that needs `Utf8` (no view support) does without a target export.
 /// - [#dictionaryByCaller] — the default export, then `sym` hashed into an Arrow dictionary and
 ///   encoded: what a consumer that wants a dictionary does without a target export.
+/// - [#utf8Target] — `ArrowExport.reader` with a `Utf8` target: offsets and bytes straight from the
+///   Vortex buffers.
+/// - [#dictionaryTarget] — `ArrowExport.reader` with a dictionary target for `sym`: the codes and
+///   values of Vortex's dictionary handed over, nothing hashed.
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
@@ -156,6 +163,56 @@ public class ArrowTargetExportBenchmark {
             }
         }
         return sum;
+    }
+
+    /// The target export to `Utf8`.
+    ///
+    /// @return a checksum over all value lengths
+    /// @throws IOException if the file cannot be read
+    @Benchmark
+    public long utf8Target() throws IOException {
+        long sum = 0L;
+        Schema target = new Schema(List.of(utf8(SYM), utf8(URL)));
+        try (VortexReader reader = VortexReader.open(file);
+             ArrowReader arrow = ArrowExport.reader(reader, ScanOptions.columns(SYM, URL), target, allocator)) {
+            VectorSchemaRoot root = arrow.getVectorSchemaRoot();
+            while (arrow.loadNextBatch()) {
+                VarCharVector sym = (VarCharVector) root.getVector(0);
+                VarCharVector url = (VarCharVector) root.getVector(1);
+                for (int i = 0; i < root.getRowCount(); i++) {
+                    sum += sym.getValueLength(i) + url.getValueLength(i);
+                }
+            }
+        }
+        return sum;
+    }
+
+    /// The target export of `sym` to a dictionary, `url` as views.
+    ///
+    /// @return a checksum over all indices and `url` lengths
+    /// @throws IOException if the file cannot be read
+    @Benchmark
+    public long dictionaryTarget() throws IOException {
+        long sum = 0L;
+        Schema target = new Schema(List.of(
+                new Field(SYM.value(), new FieldType(false, ArrowType.Utf8View.INSTANCE, encoding()), null),
+                new Field(URL.value(), FieldType.notNullable(ArrowType.Utf8View.INSTANCE), null)));
+        try (VortexReader reader = VortexReader.open(file);
+             ArrowReader arrow = ArrowExport.reader(reader, ScanOptions.columns(SYM, URL), target, allocator)) {
+            VectorSchemaRoot root = arrow.getVectorSchemaRoot();
+            while (arrow.loadNextBatch()) {
+                BaseIntVector indices = (BaseIntVector) root.getVector(0);
+                ViewVarCharVector url = (ViewVarCharVector) root.getVector(1);
+                for (int i = 0; i < root.getRowCount(); i++) {
+                    sum += indices.getValueAsLong(i) + url.getValueLength(i);
+                }
+            }
+        }
+        return sum;
+    }
+
+    private static Field utf8(ColumnName column) {
+        return new Field(column.value(), FieldType.notNullable(ArrowType.Utf8.INSTANCE), null);
     }
 
     static DictionaryEncoding encoding() {

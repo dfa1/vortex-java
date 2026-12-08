@@ -82,7 +82,17 @@ Separate from the Vector API, found while comparing against the Rust source:
 
 `vortex-arrow`'s `ArrowExport` follows Rust `vortex-arrow`'s default export (`ArrowSession::to_arrow_field`,
 pinned tag): `Utf8`/`Binary` become `Utf8View`/`BinaryView`, and a dictionary column becomes views,
-since Rust exports an Arrow dictionary only when the caller's target field asks for one. Schema and
+since Rust exports an Arrow dictionary only when the caller's target field asks for one. With a target
+schema (`execute_arrow` with a target field, #842) it exports strings and binaries to any offset or view
+layout (a binary to a string checked to be UTF-8 where valid), lists to `LargeList`/`ListView`/`LargeListView`,
+containers child by child, an extension to a field that imports back as it or to its storage under a
+field naming its Vortex id (Rust's `ensure_field_keeps_extension`), and a top-level column to an Arrow
+dictionary: a Vortex dictionary hands over its codes and values, as Rust's `to_dictionary` does, any
+other column is hashed. Not yet: primitive, decimal and temporal casts, a dictionary below the top
+level, and Rust's join of a chunked column's dictionaries without hashing. A stream with a dictionary
+target replaces the dictionary every batch (Arrow IPC's dictionary replacement), as each Vortex chunk
+has its own. Checked against vortex-jni's default output value by value
+(`ArrowTargetExportInteropIntegrationTest`), since vortex-jni has no target export. Schema and
 rows match vortex-jni's Arrow output for full, filtered, row-range and limited scans
 (`ArrowOracle`, `ArrowExportInteropIntegrationTest`, `ArrowExportNestedExtensionsInteropIntegrationTest`).
 Exported: `Null`, `Bool`, every primitive, `Decimal` (`Decimal128` up to precision 38, else
