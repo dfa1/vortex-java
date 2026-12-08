@@ -1,6 +1,7 @@
 package io.github.dfa1.vortex.arrow;
 
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.io.IoBounds;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
@@ -10,8 +11,6 @@ import io.github.dfa1.vortex.reader.array.VarBinViewArray;
 import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BaseVariableWidthViewVector;
-import org.apache.arrow.vector.BitVectorHelper;
-import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
@@ -32,6 +31,8 @@ final class ViewExporter {
     private static final int VIEW_SIZE = 16;
     private static final int MAX_INLINED_SIZE = 12;
     private static final int PREFIX_SIZE = 4;
+    // a view is copied as two longs: cheaper than a 16-byte MemorySegment.copy per row
+    private static final ValueLayout.OfLong VIEW_HALF = ValueLayout.JAVA_LONG_UNALIGNED;
 
     private ViewExporter() {
     }
@@ -41,19 +42,11 @@ final class ViewExporter {
         if (!(parts.inner() instanceof VarBinArray src)) {
             throw new VortexException("cannot export " + parts.inner().getClass().getSimpleName() + " as Arrow views");
         }
-        List<ArrowBuf> buffers = new ArrayList<>();
-        try {
-            ArrowBuf validity = allocator.buffer(ColumnExporter.validityBytes(n));
-            buffers.add(validity);
-            ColumnExporter.validity(parts.validity(), validity, n, scratch);
+        ColumnExporter.load(vector, parts.validity(), n, allocator, scratch, buffers -> {
             ArrowBuf views = allocator.buffer((long) n * VIEW_SIZE);
             buffers.add(views);
             buffers.addAll(writeViews(src, n, ColumnExporter.segment(views, (long) n * VIEW_SIZE), allocator, scratch));
-            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)), buffers);
-        } finally {
-            // the vector retained what it keeps
-            buffers.forEach(ArrowBuf::close);
-        }
+        });
     }
 
     /// Fills `views` with `n` views of `src` and returns the data buffers they point into.
@@ -92,7 +85,7 @@ final class ViewExporter {
     private static List<ArrowBuf> gather(VarBinDictArray dict, long start, int n, MemorySegment views,
                                          BufferAllocator allocator, SegmentAllocator scratch) {
         VarBinArray values = dict.values();
-        int valueCount = Math.toIntExact(values.length());
+        int valueCount = IoBounds.toIntSize(values.length());
         MemorySegment valueViews = scratch.allocate((long) valueCount * VIEW_SIZE);
         List<ArrowBuf> data = build(values, valueCount, valueViews, allocator);
         try {
@@ -103,7 +96,10 @@ final class ViewExporter {
                     throw new VortexException("dictionary code " + code + " at row " + (start + i)
                             + " is outside a dictionary of " + valueCount + " values");
                 }
-                MemorySegment.copy(valueViews, code * VIEW_SIZE, views, (long) i * VIEW_SIZE, VIEW_SIZE);
+                long from = code * VIEW_SIZE;
+                long to = (long) i * VIEW_SIZE;
+                views.set(VIEW_HALF, to, valueViews.get(VIEW_HALF, from));
+                views.set(VIEW_HALF, to + Long.BYTES, valueViews.get(VIEW_HALF, from + Long.BYTES));
             }
         } catch (RuntimeException e) {
             data.forEach(ArrowBuf::close);
@@ -152,9 +148,10 @@ final class ViewExporter {
             throw new VortexException("a chunk's string values over 12 bytes total " + longBytes[0]
                     + " bytes; the Arrow export holds at most 2 GiB of them per chunk");
         }
-        ArrowBuf data = allocator.buffer(longBytes[0]);
+        // no data buffer when every value is inlined
+        ArrowBuf data = longBytes[0] == 0 ? null : allocator.buffer(longBytes[0]);
         try {
-            MemorySegment dataSegment = ColumnExporter.segment(data, longBytes[0]);
+            MemorySegment dataSegment = data == null ? null : ColumnExporter.segment(data, longBytes[0]);
             views.fill((byte) 0); // the bytes after a short inline value must be zero
             int offset = 0;
             for (int i = 0; i < n; i++) {
@@ -173,13 +170,11 @@ final class ViewExporter {
                 }
             }
         } catch (RuntimeException e) {
-            data.close();
+            if (data != null) {
+                data.close();
+            }
             throw e;
         }
-        if (longBytes[0] == 0) {
-            data.close();
-            return List.of();
-        }
-        return List.of(data);
+        return data == null ? List.of() : List.of(data);
     }
 }

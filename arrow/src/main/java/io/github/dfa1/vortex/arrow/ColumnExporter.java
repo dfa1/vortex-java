@@ -1,6 +1,8 @@
 package io.github.dfa1.vortex.arrow;
 
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.io.IoBounds;
+import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
@@ -34,12 +36,16 @@ import org.apache.arrow.vector.complex.ListViewVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
 import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 import org.apache.arrow.vector.types.pojo.Field;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
 
 /// Copies one decoded Vortex column into a new Arrow vector.
 ///
@@ -61,7 +67,7 @@ final class ColumnExporter {
     /// @param scratch   allocator for decoded intermediates, freed after the export
     /// @return the vector; the caller closes it
     static FieldVector export(Field field, Array array, BufferAllocator allocator, SegmentAllocator scratch) {
-        int n = Math.toIntExact(array.length());
+        int n = IoBounds.toIntSize(array.length());
         MaskedArray.Unwrapped parts = unwrapAll(array, n, scratch);
         FieldVector vector = field.createVector(allocator);
         try {
@@ -154,7 +160,12 @@ final class ColumnExporter {
             throw new VortexException("validity bitmap shorter than its " + n + " rows");
         }
         MemorySegment out = scratch.allocate(bytes);
-        for (long i = 0; i < bytes; i++) {
+        long words = bytes & ~(Long.BYTES - 1L);
+        for (long i = 0; i < words; i += Long.BYTES) {
+            out.set(ValueLayout.JAVA_LONG_UNALIGNED, i,
+                    left.get(ValueLayout.JAVA_LONG_UNALIGNED, i) & right.get(ValueLayout.JAVA_LONG_UNALIGNED, i));
+        }
+        for (long i = words; i < bytes; i++) {
             out.set(ValueLayout.JAVA_BYTE, i,
                     (byte) (left.get(ValueLayout.JAVA_BYTE, i) & right.get(ValueLayout.JAVA_BYTE, i)));
         }
@@ -168,6 +179,23 @@ final class ColumnExporter {
             dst.setOne(0L, bytes);
         } else {
             copy(validity.materialize(scratch), dst, bytes);
+        }
+    }
+
+    /// Loads a vector's own buffers: a validity buffer for `validity`, then whatever `rest` appends
+    /// (list offsets, views and their data). The vector retains what it keeps; every buffer is
+    /// closed here, on success or failure.
+    static void load(FieldVector vector, BoolArray validity, int n, BufferAllocator allocator,
+                     SegmentAllocator scratch, Consumer<List<ArrowBuf>> rest) {
+        List<ArrowBuf> buffers = new ArrayList<>();
+        try {
+            ArrowBuf validityBuf = allocator.buffer(validityBytes(n));
+            buffers.add(validityBuf);
+            validity(validity, validityBuf, n, scratch);
+            rest.accept(buffers);
+            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validityBuf, n)), buffers);
+        } finally {
+            buffers.forEach(ArrowBuf::close);
         }
     }
 
