@@ -366,27 +366,44 @@ final class VariantUnshredder {
     private record Field(int id, String name, int start, int end) {
     }
 
-    /// The fields of the object at `at`, after [#size] has checked it lies within the bytes, so its
-    /// count is bounded by them.
+    /// The header of the object or array at `at`: where its ids, offsets and data start and where
+    /// it ends, every position checked to lie within the bytes, so its count is bounded by them.
+    private record Container(int count, int idSize, int offsetSize, int ids, int offsets, int data, int end) {
+
+        static Container parse(byte[] value, int at) {
+            boolean object = basicType(value, at) == 2;
+            int type = (value[at] & 0xFF) >>> 2;
+            int offsetSize = (type & 0x3) + 1;
+            int idSize = object ? ((type >>> 2) & 0x3) + 1 : 0;
+            int countSize = ((type >>> (object ? 4 : 2)) & 0x1) == 1 ? 4 : 1;
+            long count = read(value, at + 1, countSize);
+            long ids = at + 1L + countSize;
+            long offsets = ids + count * idSize;
+            long data = offsets + (count + 1) * offsetSize;
+            requireWithin(value, at, data - at);
+            long size = data - at + read(value, (int) (data - offsetSize), offsetSize);
+            requireWithin(value, at, size);
+            return new Container((int) count, idSize, offsetSize, (int) ids, (int) offsets, (int) data,
+                    (int) (at + size));
+        }
+
+        long offset(int k, byte[] value) {
+            return data + read(value, offsets + k * offsetSize, offsetSize);
+        }
+    }
+
+    /// The fields of the object at `at`.
     private static List<Field> fields(byte[] value, int at, Metadata metadata) {
-        int end = at + size(value, at);
-        int header = (value[at] & 0xFF) >>> 2;
-        int offsetSize = (header & 0x3) + 1;
-        int idSize = ((header >>> 2) & 0x3) + 1;
-        boolean large = ((header >>> 4) & 0x1) == 1;
-        int count = (int) read(value, at + 1, large ? 4 : 1);
-        int ids = at + 1 + (large ? 4 : 1);
-        int offsets = ids + count * idSize;
-        int data = offsets + (count + 1) * offsetSize;
-        List<Field> out = new ArrayList<>(count);
-        for (int f = 0; f < count; f++) {
-            int id = (int) read(value, ids + f * idSize, idSize);
-            long start = data + read(value, offsets + f * offsetSize, offsetSize);
-            if (start >= end) {
+        Container object = Container.parse(value, at);
+        List<Field> out = new ArrayList<>(object.count());
+        for (int f = 0; f < object.count(); f++) {
+            int id = (int) read(value, object.ids() + f * object.idSize(), object.idSize());
+            long start = object.offset(f, value);
+            if (start >= object.end()) {
                 throw new VortexException("Variant object field " + f + " starts past its object");
             }
             int fieldEnd = (int) start + size(value, (int) start);
-            if (fieldEnd > end) {
+            if (fieldEnd > object.end()) {
                 throw new VortexException("Variant object field " + f + " runs past its object");
             }
             out.add(new Field(id, metadata.name(id), (int) start, fieldEnd));
@@ -394,20 +411,14 @@ final class VariantUnshredder {
         return out;
     }
 
-    /// The `[start, end)` of each element of the array at `at`, after [#size] has checked it.
+    /// The `[start, end)` of each element of the array at `at`.
     private static List<int[]> elements(byte[] value, int at) {
-        int end = at + size(value, at);
-        int header = (value[at] & 0xFF) >>> 2;
-        int offsetSize = (header & 0x3) + 1;
-        boolean large = ((header >>> 2) & 0x1) == 1;
-        int count = (int) read(value, at + 1, large ? 4 : 1);
-        int offsets = at + 1 + (large ? 4 : 1);
-        int data = offsets + (count + 1) * offsetSize;
-        List<int[]> out = new ArrayList<>(count);
-        for (int e = 0; e < count; e++) {
-            long start = data + read(value, offsets + e * offsetSize, offsetSize);
-            long stop = data + read(value, offsets + (e + 1) * offsetSize, offsetSize);
-            if (start > stop || start >= end || stop > end) {
+        Container array = Container.parse(value, at);
+        List<int[]> out = new ArrayList<>(array.count());
+        for (int e = 0; e < array.count(); e++) {
+            long start = array.offset(e, value);
+            long stop = array.offset(e + 1, value);
+            if (start > stop || start >= array.end() || stop > array.end()) {
                 throw new VortexException("Variant array element " + e + " is outside its array");
             }
             out.add(new int[]{(int) start, (int) stop});
@@ -418,39 +429,22 @@ final class VariantUnshredder {
     /// The byte size of the encoded value at `at`, checked to lie within `value`.
     private static int size(byte[] value, int at) {
         int basic = basicType(value, at);
+        if (basic >= 2) {
+            return Container.parse(value, at).end() - at;
+        }
         int type = (value[at] & 0xFF) >>> 2;
-        long size = switch (basic) {
-            case 0 -> 1 + switch (type) {
-                case 0, 1, 2 -> 0L;
-                case 3 -> 1L;
-                case 4 -> 2L;
-                case 5, 11, 14 -> 4L;
-                case 6, 7, 12, 13, 17, 18, 19 -> 8L;
-                case 8 -> 5L;
-                case 9 -> 9L;
-                case 10 -> 17L;
-                case 20 -> 16L;
-                case 15, 16 -> 4 + read(value, at + 1, 4);
-                default -> throw new VortexException("unknown Variant primitive type " + type);
-            };
-            case 1 -> 1L + type;
-            case 2 -> {
-                int offsetSize = (type & 0x3) + 1;
-                int idSize = ((type >>> 2) & 0x3) + 1;
-                boolean large = ((type >>> 4) & 0x1) == 1;
-                long count = read(value, at + 1, large ? 4 : 1);
-                long header = 1L + (large ? 4 : 1) + count * idSize + (count + 1) * offsetSize;
-                requireWithin(value, at, header);
-                yield header + read(value, (int) (at + header - offsetSize), offsetSize);
-            }
-            default -> {
-                int offsetSize = (type & 0x3) + 1;
-                boolean large = ((type >>> 2) & 0x1) == 1;
-                long count = read(value, at + 1, large ? 4 : 1);
-                long header = 1L + (large ? 4 : 1) + (count + 1) * offsetSize;
-                requireWithin(value, at, header);
-                yield header + read(value, (int) (at + header - offsetSize), offsetSize);
-            }
+        long size = basic == 1 ? 1L + type : 1 + switch (type) {
+            case 0, 1, 2 -> 0L;
+            case 3 -> 1L;
+            case 4 -> 2L;
+            case 5, 11, 14 -> 4L;
+            case 6, 7, 12, 13, 17, 18, 19 -> 8L;
+            case 8 -> 5L;
+            case 9 -> 9L;
+            case 10 -> 17L;
+            case 20 -> 16L;
+            case 15, 16 -> 4 + read(value, at + 1, 4);
+            default -> throw new VortexException("unknown Variant primitive type " + type);
         };
         requireWithin(value, at, size);
         return (int) size;
