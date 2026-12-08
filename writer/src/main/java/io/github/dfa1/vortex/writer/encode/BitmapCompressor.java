@@ -40,8 +40,10 @@ final class BitmapCompressor {
     static EncodeResult compress(boolean[] validity, EncodeContext ctx) {
         EncodeResult bitmap = new BoolEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         int n = validity.length;
-        // ponytail: all false stays a bitmap; Rust makes it a constant, which no validity reaching
-        // here has been (all nulls is a null constant). All true is [#isAllValid(boolean[])].
+        // ponytail: all equal stays a bitmap. A validity reaching here never is (all nulls is a null
+        // constant, all valid [#isAllValid(boolean[])]); a bool column is when it has 16 rows or
+        // fewer, where Rust keeps the bitmap too, or on a sample or with vortex.constant excluded,
+        // where Rust would still try run-end: handle that if a sample's estimate ever matters.
         if (n == 0 || SimdOperationsSupport.preferred().allEqual(validity)) {
             return bitmap;
         }
