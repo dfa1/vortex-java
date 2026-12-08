@@ -28,8 +28,8 @@ import java.util.List;
 /// view per row.
 final class ViewExporter {
 
-    private static final int VIEW_SIZE = 16;
-    private static final int MAX_INLINED_SIZE = 12;
+    static final int VIEW_SIZE = 16;
+    static final int MAX_INLINED_SIZE = 12;
     private static final int PREFIX_SIZE = 4;
     // a view is copied as two longs: cheaper than a 16-byte MemorySegment.copy per row
     private static final ValueLayout.OfLong VIEW_HALF = ValueLayout.JAVA_LONG_UNALIGNED;

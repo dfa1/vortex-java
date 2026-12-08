@@ -26,12 +26,10 @@ import io.github.dfa1.vortex.reader.array.VarBinSlicedArray;
 import io.github.dfa1.vortex.reader.decode.SegmentBroadcast;
 import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
-import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.dictionary.Dictionary;
 import org.apache.arrow.vector.dictionary.DictionaryEncoder;
 import org.apache.arrow.vector.dictionary.DictionaryProvider;
-import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -269,21 +267,25 @@ final class TargetExporter {
             return null;
         }
         long bytes = (long) n * width;
-        try (ArrowBuf validity = allocator.buffer(ColumnExporter.validityBytes(n));
-             ArrowBuf data = allocator.buffer(bytes)) {
-            ColumnExporter.validity(parts.validity(), validity, n, scratch);
-            MemorySegment out = ColumnExporter.segment(data, bytes);
-            if (dict.ptype().byteSize() == width) {
-                // in range, so the bits are the same read signed or unsigned
-                MemorySegment.copy(codes, 0, out, 0, bytes);
-            } else {
-                narrow(wide, out, width, n);
-            }
-            FieldVector vector = new FieldType(target.isNullable(), index, encoding)
-                    .createNewSingleVector(target.getName(), allocator, null);
-            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)),
-                    List.of(validity, data));
+        MemorySegment checkedCodes = codes;
+        FieldVector vector = new FieldType(target.isNullable(), index, encoding)
+                .createNewSingleVector(target.getName(), allocator, null);
+        try {
+            ColumnExporter.load(vector, parts.validity(), n, allocator, scratch, buffers -> {
+                ArrowBuf data = allocator.buffer(bytes);
+                buffers.add(data);
+                MemorySegment out = ColumnExporter.segment(data, bytes);
+                if (dict.ptype().byteSize() == width) {
+                    // in range, so the bits are the same read signed or unsigned
+                    MemorySegment.copy(checkedCodes, 0, out, 0, bytes);
+                } else {
+                    narrow(wide, out, width, n);
+                }
+            });
             return vector;
+        } catch (RuntimeException e) {
+            vector.close();
+            throw e;
         }
     }
 

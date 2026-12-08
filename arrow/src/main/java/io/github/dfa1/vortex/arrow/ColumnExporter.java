@@ -8,7 +8,6 @@ import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.array.MapArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.MaterializedBoolArray;
@@ -44,7 +43,6 @@ import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
 import java.util.List;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Consumer;
 
 /// Copies one decoded Vortex column into a new Arrow vector.

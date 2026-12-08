@@ -16,7 +16,6 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BaseLargeVariableWidthVector;
 import org.apache.arrow.vector.BitVectorHelper;
 import org.apache.arrow.vector.FieldVector;
-import org.apache.arrow.vector.ipc.message.ArrowFieldNode;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 
 import java.lang.foreign.MemorySegment;
@@ -25,17 +24,12 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 
 /// Copies a string or binary column into an Arrow `Utf8`, `LargeUtf8`, `Binary` or `LargeBinary`
 /// vector, as Rust's `to_arrow_byte_array`: an offsets-backed column's bytes in one copy and its
 /// offsets rebased in one pass, an FSST column decoded in one call, a dictionary's values gathered
 /// row by row from its pool.
 final class BytesExporter {
-
-    private static final int VIEW_SIZE = 16;
-    private static final int MAX_INLINED_SIZE = 12;
 
     private BytesExporter() {
     }
@@ -48,11 +42,8 @@ final class BytesExporter {
         }
         boolean large = vector instanceof BaseLargeVariableWidthVector;
         int width = large ? Long.BYTES : Integer.BYTES;
-        List<ArrowBuf> buffers = new ArrayList<>(3);
-        try {
-            ArrowBuf validity = allocator.buffer(ColumnExporter.validityBytes(n));
-            buffers.add(validity);
-            ColumnExporter.validity(parts.validity(), validity, n, scratch);
+        ColumnExporter.load(vector, parts.validity(), n, allocator, scratch, buffers -> {
+            ArrowBuf validity = buffers.getFirst();
             ArrowBuf offsets = allocator.buffer((n + 1L) * width);
             buffers.add(offsets);
             MemorySegment out = ColumnExporter.segment(offsets, (n + 1L) * width);
@@ -72,11 +63,7 @@ final class BytesExporter {
             if (isString(vector.getField().getType()) && src.dtype() instanceof DType.Binary) {
                 requireUtf8(validity, out, data, n, large);
             }
-            vector.loadFieldBuffers(new ArrowFieldNode(n, BitVectorHelper.getNullCount(validity, n)), buffers);
-        } finally {
-            // the vector retained what it keeps
-            buffers.forEach(ArrowBuf::close);
-        }
+        });
     }
 
     /// The bytes the rows span, copied at once, and the offsets shifted to start at zero.
@@ -178,7 +165,7 @@ final class BytesExporter {
         long total = 0;
         for (int i = 0; i < n; i++) {
             setOffset(out, i, total, large);
-            total += views.get(VortexFormat.LE_INT, (long) i * VIEW_SIZE);
+            total += views.get(VortexFormat.LE_INT, (long) i * ViewExporter.VIEW_SIZE);
         }
         setOffset(out, n, total, large);
         requireFits(total, large);
@@ -186,9 +173,9 @@ final class BytesExporter {
         MemorySegment dst = ColumnExporter.segment(data, total);
         long at = 0;
         for (int i = 0; i < n; i++) {
-            long view = (long) i * VIEW_SIZE;
+            long view = (long) i * ViewExporter.VIEW_SIZE;
             int size = views.get(VortexFormat.LE_INT, view);
-            if (size <= MAX_INLINED_SIZE) {
+            if (size <= ViewExporter.MAX_INLINED_SIZE) {
                 MemorySegment.copy(views, view + 4, dst, at, size);
             } else {
                 int buffer = views.get(VortexFormat.LE_INT, view + 8);
