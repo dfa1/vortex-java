@@ -707,7 +707,7 @@ JDBC has no cheap way to know the row count ahead of a `SELECT COUNT(*)`.
 
 ---
 
-## Arrow export
+## Arrow export and import
 
 ### `ArrowExport` (`io.github.dfa1.vortex.arrow.ArrowExport`)
 
@@ -737,6 +737,35 @@ base64, as Rust's `to_arrow_storage_field`. `Map` exports as an Arrow `Map` of a
 struct, `Variant` as `arrow.parquet.variant` (a struct of `metadata` and `value` binaries).
 A dictionary string column becomes views, never an Arrow dictionary, as in Rust. `Union`, which Rust
 does not export either, and a shredded variant throw `IllegalArgumentException`.
+
+### `ArrowImport` (`io.github.dfa1.vortex.arrow.ArrowImport`)
+
+The inverse: writes Arrow data through `VortexWriter` (so the module also depends on `vortex-writer`),
+with Rust `vortex-arrow`'s import mapping. Values are copied out of the Arrow buffers, so the vectors
+may be closed or reused once a call returns.
+
+| Method                                                                   | Notes                                                          |
+|--------------------------------------------------------------------------|-----------------------------------------------------------------|
+| `static dtype(Schema)`                                                   | Vortex struct dtype of an Arrow schema, nullability from each field |
+| `static dtype(Schema, DictionaryProvider)`                               | The same, a dictionary-encoded field typed as its values        |
+| `static write(VortexWriter, VectorSchemaRoot)`                           | One batch as one `writeChunk`, as vortex-jni's `writeBatch`; the writer's schema is `dtype(batch.getSchema())` |
+| `static write(VortexWriter, VectorSchemaRoot, DictionaryProvider)`       | The same, decoding dictionary-encoded columns                   |
+| `static write(ArrowReader, WritableByteChannel, WriteOptions)`           | A whole stream as one file: schema from the stream (also its dictionary provider), every batch, then `finish()`; returns the `WriteSummary` |
+
+Types follow Rust's `from_arrow_data_type`: every Arrow layout of one Vortex type imports as that type
+(`Utf8`/`LargeUtf8`/`Utf8View` as `Utf8`, `Binary`/`LargeBinary`/`BinaryView` as `Binary`,
+`List`/`LargeList`/`ListView`/`LargeListView` as `List`, a list view written as `vortex.listview`, `Decimal` of any width as `Decimal`), `Date`/`Time`/`Timestamp`/`Duration`
+as `vortex.date`/`vortex.time`/`vortex.timestamp`/`vortex.duration` (a duration needs the
+`unstable2026.10.0` edition), `FixedSizeList`, `Struct` and `Map` as themselves, and a dictionary or
+run-end encoded column as its values, expanded. The plugins run first: `arrow.uuid` as `vortex.uuid`,
+`arrow.json` as `vortex.json`, `geoarrow.*` as `vortex.st.*` with the CRS (a PROJJSON object kept as its
+JSON text), and a field naming a well-known Vortex id with base64 metadata (what `ArrowExport` writes)
+as that extension (no metadata as empty, base64 only under `vortex:extension:metadata:encoding`);
+any other extension, an Arrow Java `ExtensionType` included, imports as its storage. A non-nullable
+leaf with nulls imports zeros there, as Rust's `import_leaf`; a non-nullable container keeps its rows.
+A failed stream leaves the file unfinished, without its trailer. `Union`,
+`Interval`, a `FixedSizeBinary` that is not a uuid and `arrow.parquet.variant` throw
+`IllegalArgumentException`.
 
 ---
 

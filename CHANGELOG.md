@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ScanOptions.withRowRange(ScanRowRange.of(begin, end))` reads only the rows in that range, decoding no chunk outside it, as Rust's `ScanBuilder::with_row_range`. ([#830](https://github.com/dfa1/vortex-java/issues/830))
 - New `vortex-arrow` module exports scans as Apache Arrow vectors with Rust's default type mapping. ([#729](https://github.com/dfa1/vortex-java/issues/729))
+- `ArrowImport` writes Arrow batches or a whole Arrow stream as a Vortex file, with Rust's import mapping. ([#840](https://github.com/dfa1/vortex-java/issues/840))
 - `VortexReader.open(path, arena)`, `ScanOptions.withArena(arena)` and `VortexReader.decodeChunk(index, columns, arena)` put the file mapping and decoded buffers in an arena the caller owns, so every segment a read materializes stays valid, from any thread when the arena is shared, until the caller closes it. ([#769](https://github.com/dfa1/vortex-java/issues/769))
 
 ### Changed
