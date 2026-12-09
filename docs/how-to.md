@@ -780,6 +780,99 @@ FROM read_csv('data.csv', header = true);          -- and the same over read_vor
 
 ---
 
+## Exchange data with Apache Arrow
+
+`vortex-arrow` turns a scan into an Arrow stream and an Arrow stream into a Vortex file, with the type
+mapping of Rust's `vortex-arrow` (full tables in [reference.md](reference.md#arrow-export-and-import)).
+Add it next to an Arrow allocation manager, which the module leaves to you:
+
+```xml
+<dependency>
+  <groupId>io.github.dfa1.vortex</groupId>
+  <artifactId>vortex-arrow</artifactId>
+</dependency>
+<dependency>
+  <groupId>org.apache.arrow</groupId>
+  <artifactId>arrow-memory-unsafe</artifactId>   <!-- or arrow-memory-netty -->
+</dependency>
+```
+
+Arrow itself needs `--add-opens java.base/java.nio=ALL-UNNAMED` on the JVM command line.
+
+Scan a file into Arrow batches. Projection, filter, row range and limit come from the `ScanOptions`
+and run on the encoded data before anything is copied into Arrow; each batch is one scan chunk:
+
+```java
+import io.github.dfa1.vortex.arrow.ArrowExport;
+import io.github.dfa1.vortex.arrow.ArrowImport;
+import io.github.dfa1.vortex.writer.WriteSummary;
+import org.apache.arrow.memory.BufferAllocator;
+import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.ipc.ArrowStreamReader;
+import org.apache.arrow.vector.ipc.ArrowStreamWriter;
+import org.apache.arrow.vector.types.FloatingPointPrecision;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.Schema;
+
+import java.io.OutputStream;
+import java.nio.file.Files;
+
+try (BufferAllocator allocator = new RootAllocator();
+     VortexReader file = VortexReader.open(Path.of("trades.vortex"));
+     ArrowReader stream = ArrowExport.reader(file,
+             ScanOptions.columns(ColumnName.of("symbol"), ColumnName.of("price")), allocator)) {
+    while (stream.loadNextBatch()) {
+        VectorSchemaRoot batch = stream.getVectorSchemaRoot();
+        System.out.print(batch.contentToTSVString());
+    }
+}
+```
+
+Strings come out as `Utf8View`, as Rust exports them. When a consumer wants other Arrow types, pass a
+target schema, one field per column, named as the column: here `Utf8` instead of views, written into
+an Arrow IPC stream:
+
+```java
+Schema target = new Schema(List.of(
+        Field.notNullable("symbol", ArrowType.Utf8.INSTANCE),
+        Field.notNullable("price", new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE))));
+try (BufferAllocator allocator = new RootAllocator();
+     VortexReader file = VortexReader.open(Path.of("trades.vortex"));
+     ArrowReader stream = ArrowExport.reader(file, ScanOptions.all(), target, allocator);
+     OutputStream out = Files.newOutputStream(Path.of("trades.arrows"));
+     ArrowStreamWriter ipc = new ArrowStreamWriter(stream.getVectorSchemaRoot(), null, out)) {
+    ipc.start();
+    while (stream.loadNextBatch()) {
+        ipc.writeBatch();
+    }
+    ipc.end();
+}
+```
+
+A target field with a `DictionaryEncoding` exports a dictionary column's codes and values as they are,
+into the stream's dictionary provider.
+
+The other way, write a whole Arrow stream as one Vortex file, one chunk per batch:
+
+```java
+try (BufferAllocator allocator = new RootAllocator();
+     ArrowReader stream = new ArrowStreamReader(Files.newInputStream(Path.of("trades.arrows")), allocator);
+     FileChannel out = FileChannel.open(Path.of("copy.vortex"),
+             StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+    WriteSummary summary = ArrowImport.write(stream, out, WriteOptions.defaults());
+}
+```
+
+Every Arrow layout of one type imports as that type (`Utf8`, `LargeUtf8` and `Utf8View` as `Utf8`),
+dictionary and run-end encoded columns as their values, and `arrow.uuid`, `arrow.json` and
+`geoarrow.*` as the matching Vortex extensions. To write batches into a writer you already hold, use
+`ArrowImport.write(writer, batch)` with a writer created for `ArrowImport.dtype(batch.getSchema())`.
+
+---
+
 ## Export to CSV
 
 **CLI:**

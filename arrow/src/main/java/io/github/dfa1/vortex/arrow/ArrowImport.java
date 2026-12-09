@@ -63,8 +63,17 @@ import java.util.Map;
 /// `arrow.parquet.variant` are rejected with an [IllegalArgumentException].
 ///
 /// A non-nullable leaf whose vector still holds nulls imports a zero at those rows, as Rust's
-/// `import_leaf` does; a non-nullable container keeps its rows as they are (`level_validity`). Values are copied out of the Arrow buffers, so the vectors may be closed or
-/// reused as soon as a call returns.
+/// `import_leaf` does; a non-nullable container keeps its rows as they are (`level_validity`).
+/// Values are copied out of the Arrow buffers, so the vectors may be closed or reused as soon as a
+/// call returns. An Arrow IPC stream as one Vortex file:
+///
+/// ```java
+/// try (BufferAllocator allocator = new RootAllocator();
+///      ArrowReader stream = new ArrowStreamReader(Files.newInputStream(Path.of("trades.arrows")), allocator);
+///      FileChannel out = FileChannel.open(Path.of("trades.vortex"), CREATE, WRITE)) {
+///     WriteSummary summary = ArrowImport.write(stream, out, WriteOptions.defaults());
+/// }
+/// ```
 public final class ArrowImport {
 
     private static final String EXTENSION_NAME = "ARROW:extension:name";

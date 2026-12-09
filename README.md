@@ -111,6 +111,26 @@ The tool must run on JDK 25 or later. Setup steps for IntelliJ and DBeaver, URL 
 troubleshooting are in the
 [how-to](docs/how-to.md#query-vortex-files-from-an-sql-tool-intellij-dbeaver).
 
+### Exchange data with Apache Arrow
+
+`vortex-arrow` scans a file into an Arrow stream (`ArrowExport.reader`) and writes an Arrow stream as a
+Vortex file (`ArrowImport.write`), with the type mapping of Rust's `vortex-arrow`, so Arrow-based
+engines and tools can read and produce Vortex from the JVM:
+
+```java
+try (BufferAllocator allocator = new RootAllocator();
+     VortexReader file = VortexReader.open(Path.of("trades.vortex"));
+     ArrowReader stream = ArrowExport.reader(file, ScanOptions.all(), allocator)) {
+    while (stream.loadNextBatch()) {
+        VectorSchemaRoot batch = stream.getVectorSchemaRoot();
+        // hand the batch to any Arrow consumer
+    }
+}
+```
+
+Dependencies, target schemas and the import side are in the
+[how-to](docs/how-to.md#exchange-data-with-apache-arrow).
+
 For more examples — projection, filtering, custom encodings, and the CLI — see
 the [tutorial](docs/tutorial.md).
 

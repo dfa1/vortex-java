@@ -73,7 +73,21 @@ import java.util.Set;
 /// [IllegalArgumentException].
 ///
 /// Values are copied out of the Vortex chunk into buffers of the caller's [BufferAllocator], so the
-/// Arrow vectors outlive the chunk and the reader; the caller closes them.
+/// Arrow vectors outlive the chunk and the reader; the caller closes them. A scan as an Arrow stream:
+///
+/// ```java
+/// try (BufferAllocator allocator = new RootAllocator();
+///      VortexReader file = VortexReader.open(Path.of("trades.vortex"));
+///      ArrowReader stream = ArrowExport.reader(file, ScanOptions.all(), allocator)) {
+///     while (stream.loadNextBatch()) {
+///         VectorSchemaRoot batch = stream.getVectorSchemaRoot();
+///     }
+/// }
+/// ```
+///
+/// Arrow needs an allocation manager on the class path (`arrow-memory-unsafe` or
+/// `arrow-memory-netty`, which this module leaves to the caller) and
+/// `--add-opens java.base/java.nio=ALL-UNNAMED`.
 public final class ArrowExport {
 
     private static final String LIST_ITEM = "item";
@@ -334,8 +348,8 @@ public final class ArrowExport {
         }
     }
 
-    /// Scans a file into an Arrow stream, one batch per chunk the scan yields. Projection, filter
-    /// and row limit come from `options` and run on the encoded data, before anything reaches
+    /// Scans a file into an Arrow stream, one batch per chunk the scan yields. Projection, filter,
+    /// row range and limit come from `options` and run on the encoded data, before anything reaches
     /// Arrow. Closing the stream closes the scan, not the reader.
     ///
     /// @param reader    the open file
