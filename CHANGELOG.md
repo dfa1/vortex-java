@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-09
+
 ### Added
-- `ScanOptions.withRowRange(ScanRowRange.of(begin, end))` reads only the rows in that range, decoding no chunk outside it, as Rust's `ScanBuilder::with_row_range`. ([#830](https://github.com/dfa1/vortex-java/issues/830))
 - New `vortex-arrow` module exports scans as Apache Arrow vectors with Rust's default type mapping. ([#729](https://github.com/dfa1/vortex-java/issues/729))
 - `ArrowImport` writes Arrow batches or a whole Arrow stream as a Vortex file, with Rust's import mapping. ([#840](https://github.com/dfa1/vortex-java/issues/840))
 - `ArrowExport` exports a shredded variant column, unshredded into Parquet Variant binaries byte for byte as Rust does, where it used to throw. ([#843](https://github.com/dfa1/vortex-java/issues/843))
 - `ArrowExport` exports to a target schema the caller chooses, such as `Utf8` instead of views or an Arrow dictionary built from the Vortex dictionary's codes, as Rust does. ([#842](https://github.com/dfa1/vortex-java/issues/842))
+- `ScanOptions.withRowRange(ScanRowRange.of(begin, end))` reads only the rows in that range, decoding no chunk outside it, as Rust's `ScanBuilder::with_row_range`. ([#830](https://github.com/dfa1/vortex-java/issues/830))
 - `VortexReader.open(path, arena)`, `ScanOptions.withArena(arena)` and `VortexReader.decodeChunk(index, columns, arena)` put the file mapping and decoded buffers in an arena the caller owns, so every segment a read materializes stays valid, from any thread when the arena is shared, until the caller closes it. ([#769](https://github.com/dfa1/vortex-java/issues/769))
 
 ### Changed
@@ -30,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A field of a nullable struct holds its type's zero, not its value, at the rows the struct hides, as vortex 0.96 writes it. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Every dictionary keeps delta and zigzag off its codes and run-end and RLE off its values, as vortex does. ([#809](https://github.com/dfa1/vortex-java/issues/809))
+
 ### Fixed
 - An all-null chunk of a uuid, json or other extension over non-primitive storage reads as its storage with every row null, as vortex reads it, where it read as a `NullArray` that `ArrowExport` refused. ([#866](https://github.com/dfa1/vortex-java/pull/866))
 - A binary array of one value is a `vortex.constant`, as vortex writes it, such as a binary column's zone-table bounds. ([#850](https://github.com/dfa1/vortex-java/issues/850))
