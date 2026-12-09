@@ -368,11 +368,14 @@ public final class CascadingCompressor {
     /// @return the [EncodeResult] produced by the winning encoding
     public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
         // A column without nulls has no validity to store, as Rust imports an Arrow array whose
-        // null count is zero (`Validity::AllValid`). Deeper down a NullableData keeps its bitmap
-        // even when every bit is set, as a filtered or sampled Rust array does.
+        // null count is zero (`Validity::AllValid`), at every level of a nested one: a struct, list,
+        // map or fixed-size list writes no validity child then (#857); struct fields and list
+        // elements reach here too. Only an array a scheme hands a child slot (encodeWithCtx), or a
+        // sample, keeps its bitmap when every bit is set, as a filtered or sampled Rust array does.
         // An extension's storage is that array too.
         if (isUnmaskedText(dtype, data)
-                || (keepsValidity(dtype) || dtype instanceof DType.Extension || dtype instanceof DType.Decimal)
+                || (keepsValidity(dtype) || dtype instanceof DType.Extension || dtype instanceof DType.Decimal
+                    || isNested(dtype))
                 && data instanceof NullableData nullable && nullable.nullCount() == 0) {
             return encodeWithCtx(dtype, ((NullableData) data).values(), ctx);
         }
@@ -381,6 +384,13 @@ public final class CascadingCompressor {
 
     private EncodeResult encodeWithCtx(DType dtype, Object data, EncodeContext ctx) {
         return encodeWithCtx(dtype, data, ctx, true);
+    }
+
+    /// Whether `dtype` is a struct, list, map or fixed-size list: an array whose validity is a child
+    /// of its own, dropped when every row is valid.
+    private static boolean isNested(DType dtype) {
+        return dtype instanceof DType.Struct || dtype instanceof DType.List || dtype instanceof DType.Map
+                || dtype instanceof DType.FixedSizeList;
     }
 
     /// @param traced whether to record a `Compress` event; `false` for the retry of an array whose

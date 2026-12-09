@@ -1327,6 +1327,60 @@ class CascadingCompressorTest {
             assertThat(registry.decode(decodeCtx).length()).isEqualTo(rows);
         }
 
+        /// #857: Rust imports an array without a null as all valid and writes no validity child for
+        /// it, for a struct, list, map or fixed-size list as for a primitive.
+        static Stream<Arguments> nestedWithoutANull() {
+            DType.Map map = new DType.Map(new DType.Utf8(false), DTypes.I64, false, true);
+            return Stream.of(
+                    Arguments.of(new DType.Struct(List.of(ColumnName.of("a")), List.of(DTypes.I64), true),
+                            new StructData(List.of(new long[]{1, 2, 3})), EncodingId.VORTEX_STRUCT, 1),
+                    Arguments.of(new DType.List(DTypes.I64, true),
+                            new ListData(new long[]{1, 2, 3}, new long[]{0, 1, 3, 3}, 3), EncodingId.VORTEX_LIST, 2),
+                    Arguments.of(map, new ListViewData(new StructData(List.of(new String[]{"a", "b", "c"},
+                            new long[]{1, 2, 3})), new int[]{0, 1, 2}, new int[]{1, 1, 1}, 3), EncodingId.VORTEX_MAP, 1),
+                    Arguments.of(new DType.FixedSizeList(DTypes.I64, 2, true),
+                            new FixedSizeListData(new long[]{1, 2, 3, 4, 5, 6}, 3), EncodingId.VORTEX_FIXED_SIZE_LIST, 1));
+        }
+
+        @ParameterizedTest(name = "{2}")
+        @MethodSource("nestedWithoutANull")
+        void nullableNestedValueWithoutANull_hasNoValidityChild(DType dtype, Object data, EncodingId root,
+                                                                int children) {
+            // Given
+            List<EncodingEncoder> codecs = new ArrayList<>(ALL_CODECS);
+            codecs.add(new FixedSizeListEncodingEncoder());
+            CascadingCompressor sut = new CascadingCompressor(codecs);
+
+            // When
+            EncodeResult result = sut.encode(dtype, new NullableData(data, new boolean[]{true, true, true}), ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(root);
+            assertThat(result.rootNode().children()).hasSize(children);
+            if (root.equals(EncodingId.VORTEX_MAP)) {
+                // the map's validity lives in its entries list view: elements, offsets, sizes only
+                assertThat(result.rootNode().children()[0].children()).hasSize(3);
+            }
+        }
+
+        @Test
+        void structFieldWithoutANull_hasNoValidityChild() {
+            // Given — one level down: a nullable list field of a struct, all its rows valid
+            DType.List field = new DType.List(DTypes.I64, true);
+            DType.Struct dtype = new DType.Struct(List.of(ColumnName.of("l")), List.of(field), false);
+            ListData list = new ListData(new long[]{1, 2, 3}, new long[]{0, 1, 3, 3}, 3);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(dtype,
+                    new StructData(List.of(new NullableData(list, new boolean[]{true, true, true}))), ctx(3));
+
+            // Then
+            EncodeNode listNode = result.rootNode().children()[0];
+            assertThat(listNode.encodingId()).isEqualTo(EncodingId.VORTEX_LIST);
+            assertThat(listNode.children()).hasSize(2);
+        }
+
         @Test
         void nullableListViewReferencingNoElement_isWrittenAsAList() {
             // Given — two elements no row references: Rust's compact trims them, and
