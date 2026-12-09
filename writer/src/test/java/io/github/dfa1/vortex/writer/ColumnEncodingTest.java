@@ -48,7 +48,7 @@ class ColumnEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(vf.footer().arraySpecs()).contains(EncodingId.VORTEX_ALP)
+            assertThat(UsedEncodings.of(vf)).contains(EncodingId.VORTEX_ALP)
                     .isSubsetOf(EncodingId.VORTEX_ALP, EncodingId.FASTLANES_FOR, EncodingId.FASTLANES_BITPACKED,
                             EncodingId.VORTEX_PRIMITIVE, EncodingId.VORTEX_STRUCT);
             assertThat(readDoubles(vf)).isEqualTo(prices);
@@ -71,7 +71,7 @@ class ColumnEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(vf.footer().arraySpecs()).contains(EncodingId.VORTEX_ALP, EncodingId.VORTEX_MASKED);
+            assertThat(UsedEncodings.of(vf)).contains(EncodingId.VORTEX_ALP, EncodingId.VORTEX_MASKED);
             try (var iter = vf.scan(ScanOptions.all()); Chunk chunk = iter.next()) {
                 assertThat(chunk.rowCount()).isEqualTo(values.length);
             }
@@ -93,7 +93,7 @@ class ColumnEncodingTest {
 
         // Then
         try (var vf = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(vf.footer().arraySpecs()).doesNotContain(EncodingId.VORTEX_DICT);
+            assertThat(UsedEncodings.of(vf)).doesNotContain(EncodingId.VORTEX_DICT);
             assertThat(vf.layout().children().getFirst().toString()).doesNotContain("vortex.dict");
             List<Long> result = new ArrayList<>();
             try (var iter = vf.scan(ScanOptions.all())) {

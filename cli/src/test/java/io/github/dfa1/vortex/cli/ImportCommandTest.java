@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.cli;
 
+import io.github.dfa1.vortex.inspect.VortexInspector;
+import io.github.dfa1.vortex.reader.VortexReader;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -134,13 +136,12 @@ class ImportCommandTest {
             CliTestSupport.Captured withoutFlag = capture(() ->
                     ImportCommand.run(new String[]{"import", csv.toString(), plain.toString()}));
 
-            // Then — the encoding ids are spelled out in the footer's array specs; the default never uses them
+            // Then — the default never uses them (the footer lists every allowed id since #853, so
+            // the used ones come from the inspector)
             assertThat(withCompact.status()).isEqualTo(ExitStatus.OK);
             assertThat(withoutFlag.status()).isEqualTo(ExitStatus.OK);
-            assertThat(Files.readString(compact, StandardCharsets.ISO_8859_1))
-                    .contains("vortex.pco").contains("vortex.zstd");
-            assertThat(Files.readString(plain, StandardCharsets.ISO_8859_1))
-                    .doesNotContain("vortex.pco").doesNotContain("vortex.zstd");
+            assertThat(usedEncodings(compact)).contains("vortex.pco").contains("vortex.zstd");
+            assertThat(usedEncodings(plain)).doesNotContain("vortex.pco").doesNotContain("vortex.zstd");
         }
 
         @Test
@@ -258,6 +259,16 @@ class ImportCommandTest {
             assertThat(result).isEqualTo(file);
             assertThat(file.toFile()).canRead();
             assertThat(file.toFile()).canWrite();
+        }
+    }
+
+    /// The inspector's "Used encodings" line: the ids the file's segments reference.
+    private static String usedEncodings(Path file) throws IOException {
+        try (VortexReader reader = VortexReader.open(file)) {
+            return VortexInspector.inspect(reader).lines()
+                    .filter(line -> line.startsWith("Used encodings:"))
+                    .findFirst()
+                    .orElseThrow();
         }
     }
 }

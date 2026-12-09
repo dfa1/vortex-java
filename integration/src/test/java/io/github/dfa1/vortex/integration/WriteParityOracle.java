@@ -6,6 +6,7 @@ import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.arrow.ArrowImport;
 import io.github.dfa1.vortex.reader.ScanOptions;
+import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import org.apache.arrow.c.ArrowArray;
 import org.apache.arrow.c.ArrowSchema;
@@ -73,7 +74,8 @@ final class WriteParityOracle {
         return new WrittenFiles(jni, java, Files.size(jni), Files.size(java));
     }
 
-    /// Asserts the two files agree: the data, then the encoding tree of every flat.
+    /// Asserts the two files agree: the data, the encoding tree of every flat, then the footer's
+    /// encoding list (#853).
     ///
     /// @param files the two files [#write] wrote
     /// @throws IOException if a read fails
@@ -81,6 +83,23 @@ final class WriteParityOracle {
         assertSameData(files);
         assertThat(EncodingTrees.of(files.java())).as("encoding trees: vortex-java vs vortex-jni")
                 .isEqualTo(EncodingTrees.of(files.jni()));
+        try (VortexReader java = VortexReader.open(files.java()); VortexReader jni = VortexReader.open(files.jni())) {
+            assertThat(java.footer().arraySpecs()).as("footer encoding list: vortex-java vs vortex-jni")
+                .isEqualTo(jni.footer().arraySpecs());
+        }
+    }
+
+    /// Asserts every segment of the two files has the same offset, length and alignment: the
+    /// segments are laid out byte for byte as vortex-jni lays them out, the leading magic, each
+    /// segment's alignment and its FlatBuffer included (#853).
+    ///
+    /// @param files the two files [#write] wrote
+    /// @throws IOException if a read fails
+    static void assertSameSegments(WrittenFiles files) throws IOException {
+        try (VortexReader java = VortexReader.open(files.java()); VortexReader jni = VortexReader.open(files.jni())) {
+            assertThat(java.footer().segmentSpecs()).as("segment specs: vortex-java vs vortex-jni")
+                .isEqualTo(jni.footer().segmentSpecs());
+        }
     }
 
     /// Asserts the two files hold the same data, and that vortex-jni reads vortex-java's file as

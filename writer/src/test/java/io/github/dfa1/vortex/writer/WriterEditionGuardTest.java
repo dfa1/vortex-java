@@ -115,7 +115,7 @@ class WriterEditionGuardTest {
 
         // Then
         try (var vf = VortexReader.open(file)) {
-            assertThat(vf.footer().arraySpecs()).isNotEmpty().doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+            assertThat(UsedEncodings.of(vf)).isNotEmpty().doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
         }
     }
 
@@ -135,7 +135,7 @@ class WriterEditionGuardTest {
 
         // Then
         try (var vf = VortexReader.open(file)) {
-            assertThat(vf.footer().arraySpecs()).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+            assertThat(UsedEncodings.of(vf)).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
             assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
@@ -158,7 +158,7 @@ class WriterEditionGuardTest {
 
         // Then
         try (var vf = VortexReader.open(file)) {
-            assertThat(vf.footer().arraySpecs()).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+            assertThat(UsedEncodings.of(vf)).contains(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
             assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
         }
     }
@@ -197,7 +197,7 @@ class WriterEditionGuardTest {
 
         // Then
         try (var vf = VortexReader.open(file)) {
-            assertThat(vf.footer().arraySpecs()).isNotEmpty().doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+            assertThat(UsedEncodings.of(vf)).isNotEmpty().doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
         }
     }
 

@@ -53,6 +53,8 @@ final class SegmentSink {
 
     /// Largest slice of a segment written at once: a ByteBuffer holds at most 2 GiB.
     private static final long MAX_WRITE_SLICE = 1L << 30;
+    /// Rust's `FlatBuffer::alignment()`: an array's FlatBuffer starts on a multiple of it.
+    private static final int FLATBUFFER_ALIGNMENT = 8;
 
     // ponytail: fixed in-flight window bounds memory to ~2 chunks per core; make it a WriteOptions
     // knob if a caller needs a tighter memory bound or a deeper pipeline.
@@ -76,6 +78,11 @@ final class SegmentSink {
         this.segs = new ArrayList<>();
         this.segColumns = new ArrayList<>();
         this.encodingIdx = new LinkedHashMap<>();
+        // Rust's new_array_context seeds the footer's encoding list with every id the writer may
+        // emit, sorted, so the indices do not depend on which encodings a file happens to use (#853)
+        for (EncodingId id : encoder.arraySpecSeed()) {
+            encodingIdx.put(id, encodingIdx.size());
+        }
         this.pending = new ArrayDeque<>();
         this.bytesWritten = 0;
         this.submittedSegments = 0;
@@ -137,6 +144,7 @@ final class SegmentSink {
     long finish(LayoutId zonedLayout, ByteBuffer dtype, ByteBuffer layout, List<FileStatsAccumulator> fileStats)
             throws IOException {
         drain(0);
+        writeMagicOnce();
         ByteBuffer footerBuf = buildFooter(zonedLayout);
         long footerOff = bytesWritten;
         write(footerBuf);
@@ -245,21 +253,27 @@ final class SegmentSink {
     /// Appends one encoded segment to the channel: the ordered, I/O half of a segment write.
     private void writeEncoded(EncodedSegment encoded) throws IOException {
         EncodeResult result = encoded.result();
+        writeMagicOnce();
         // Register all encoding IDs found in the node tree
         registerEncodingIds(result.rootNode());
 
-        // Align segment start to 64 bytes so each buffer is Arrow-compatible
-        long prePad = (64 - bytesWritten % 64) % 64;
+        // Rust's ArrayParts serialization: the segment starts on the largest alignment of its
+        // buffers and its FlatBuffer, which the segment spec records
+        List<EncodedBuffer> buffers = result.encodedBuffers();
+        int alignment = FLATBUFFER_ALIGNMENT;
+        for (EncodedBuffer buffer : buffers) {
+            alignment = Math.max(alignment, buffer.alignment());
+        }
+        long prePad = (alignment - bytesWritten % alignment) % alignment;
         if (prePad > 0) {
             writePadding((int) prePad);
         }
 
         long offset = bytesWritten;
-        List<EncodedBuffer> buffers = result.encodedBuffers();
         int[] paddings = bufferPaddings(buffers);
         ByteBuffer fbBuf = buildArrayFlatBuffer(result, paddings);
 
-        // Segment format: [padding, buffer]... [FlatBuffer Array bytes] [4-byte LE u32 = fbLen]
+        // Segment format: [padding, buffer]... [padding] [FlatBuffer Array bytes] [4-byte LE u32 = fbLen]
         int fbLen = fbBuf.remaining();
         for (int i = 0; i < buffers.size(); i++) {
             if (paddings[i] > 0) {
@@ -267,13 +281,21 @@ final class SegmentSink {
             }
             write(buffers.get(i).data());
         }
+        long fbPad = (FLATBUFFER_ALIGNMENT - (bytesWritten - offset) % FLATBUFFER_ALIGNMENT) % FLATBUFFER_ALIGNMENT;
+        if (fbPad > 0) {
+            writePadding((int) fbPad);
+        }
         write(fbBuf);
-        var sizeBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(fbLen);
-        sizeBuf.flip();
-        channel.write(sizeBuf);
-        bytesWritten += 4;
+        write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, fbLen));
 
-        segs.add(new SegRef(offset, bytesWritten - offset, encoded.stats()));
+        segs.add(new SegRef(offset, bytesWritten - offset, encoded.stats(), alignment));
+    }
+
+    /// Rust's writer starts the file with the magic bytes, so the first segment follows them.
+    private void writeMagicOnce() throws IOException {
+        if (bytesWritten == 0) {
+            write(VortexFormat.MAGIC.asByteBuffer());
+        }
     }
 
     private void registerEncodingIds(EncodeNode node) {
@@ -315,8 +337,8 @@ final class SegmentSink {
     }
 
     /// Zero bytes to write before each buffer so it starts on a multiple of its own alignment. The
-    /// segment starts 64-byte aligned (more than any element needs), so offsets relative to the
-    /// segment start are enough.
+    /// segment starts on the largest buffer alignment, so offsets relative to the segment start are
+    /// enough.
     private static int[] bufferPaddings(List<EncodedBuffer> buffers) {
         int[] paddings = new int[buffers.size()];
         long position = 0;
@@ -381,42 +403,47 @@ final class SegmentSink {
         if (stats.sum() != null) {
             sumVec = FbsArrayStats.createSumVector(fbb, stats.sum().encode());
         }
-        // forceDefaults only while building ArrayStats, so a scalar equal to its default is still
-        // serialized; reset immediately so the Array/ArrayNode tables keep their normal layout
-        fbb.forceDefaults(true);
+        // In the order Rust's generated ArrayStats::create adds the fields, so the table lays out
+        // as Rust's does (#853). Every present stat is written even when it equals its default
+        // (Rust's push_slot_always), so forceDefaults holds while they are added; a precision is
+        // a plain slot, written only when it is Exact.
         FbsArrayStats.startFbsArrayStats(fbb);
-        if (stats.min() != null) {
-            FbsArrayStats.addMin(fbb, minVec);
-            FbsArrayStats.addMinPrecision(fbb, precision(minExact));
-        }
-        if (stats.max() != null) {
-            FbsArrayStats.addMax(fbb, maxVec);
-            FbsArrayStats.addMaxPrecision(fbb, precision(maxExact));
-        }
-        if (stats.sum() != null) {
-            FbsArrayStats.addSum(fbb, sumVec);
-        }
-        if (stats.isSorted() != null) {
-            FbsArrayStats.addIsSorted(fbb, stats.isSorted());
-        }
-        if (stats.isStrictSorted() != null) {
-            FbsArrayStats.addIsStrictSorted(fbb, stats.isStrictSorted());
-        }
-        if (stats.isConstant() != null) {
-            FbsArrayStats.addIsConstant(fbb, stats.isConstant());
-        }
-        if (stats.nullCount() != null) {
-            FbsArrayStats.addNullCount(fbb, stats.nullCount());
+        fbb.forceDefaults(true);
+        if (stats.nanCount() != null) {
+            FbsArrayStats.addNanCount(fbb, stats.nanCount());
         }
         if (stats.uncompressedSize() != null) {
             FbsArrayStats.addUncompressedSizeInBytes(fbb, stats.uncompressedSize());
         }
-        if (stats.nanCount() != null) {
-            FbsArrayStats.addNanCount(fbb, stats.nanCount());
+        if (stats.nullCount() != null) {
+            FbsArrayStats.addNullCount(fbb, stats.nullCount());
         }
-        int off = FbsArrayStats.endFbsArrayStats(fbb);
+        if (stats.sum() != null) {
+            FbsArrayStats.addSum(fbb, sumVec);
+        }
+        if (stats.max() != null) {
+            FbsArrayStats.addMax(fbb, maxVec);
+        }
+        if (stats.min() != null) {
+            FbsArrayStats.addMin(fbb, minVec);
+        }
+        if (stats.isConstant() != null) {
+            FbsArrayStats.addIsConstant(fbb, stats.isConstant());
+        }
+        if (stats.isStrictSorted() != null) {
+            FbsArrayStats.addIsStrictSorted(fbb, stats.isStrictSorted());
+        }
+        if (stats.isSorted() != null) {
+            FbsArrayStats.addIsSorted(fbb, stats.isSorted());
+        }
         fbb.forceDefaults(false);
-        return off;
+        if (stats.max() != null) {
+            FbsArrayStats.addMaxPrecision(fbb, precision(maxExact));
+        }
+        if (stats.min() != null) {
+            FbsArrayStats.addMinPrecision(fbb, precision(minExact));
+        }
+        return FbsArrayStats.endFbsArrayStats(fbb);
     }
 
     private static int precision(boolean exact) {
@@ -439,26 +466,31 @@ final class SegmentSink {
         return fbb.dataSegment().asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
     }
 
+    /// One array node, its parts built in the order Rust's `try_write_node` builds them (metadata,
+    /// children, buffer indices, stats), so the FlatBuffer lays out as Rust's does (#853).
     private int buildArrayNodeFlatBuffer(FbsBuilder fbb, EncodeNode node) {
-        // Build children first (FlatBuffers bottom-up: nested objects before parent table)
-        int[] childOffsets = new int[node.children().length];
-        for (int i = 0; i < childOffsets.length; i++) {
-            childOffsets[i] = buildArrayNodeFlatBuffer(fbb, node.children()[i]);
-        }
-        int statsOff = buildStats(fbb, node.stats());
-
         int metaOff = 0;
         if (node.metadata() != null && node.metadata().byteSize() > 0) {
             byte[] metaBytes = node.metadata().toArray(ValueLayout.JAVA_BYTE);
             metaOff = FbsArrayNode.createMetadataVector(fbb, metaBytes);
         }
 
+        // FlatBuffers is bottom-up: the children's tables before their vector and this node
+        int[] childOffsets = new int[node.children().length];
+        for (int i = 0; i < childOffsets.length; i++) {
+            childOffsets[i] = buildArrayNodeFlatBuffer(fbb, node.children()[i]);
+        }
         int childVec = 0;
         if (childOffsets.length > 0) {
             childVec = FbsArrayNode.createChildrenVector(fbb, childOffsets);
         }
 
-        int bufIdxVec = FbsArrayNode.createBuffersVector(fbb, node.bufferIndices());
+        // Rust writes no buffer index vector for a node without buffers
+        int bufIdxVec = 0;
+        if (node.bufferIndices().length > 0) {
+            bufIdxVec = FbsArrayNode.createBuffersVector(fbb, node.bufferIndices());
+        }
+        int statsOff = buildStats(fbb, node.stats());
         int encIdx = encodingIdx.get(node.encodingId());
         return FbsArrayNode.createFbsArrayNode(
                 fbb, encIdx, metaOff, childVec, bufIdxVec, statsOff);
@@ -467,7 +499,7 @@ final class SegmentSink {
     private ByteBuffer buildFooter(LayoutId zonedLayout) {
         var fbb = new FbsBuilder(512);
 
-        // array_specs: all encoding IDs used across all written segments, in registration order
+        // array_specs: the seeded ids (SegmentEncoder#arraySpecSeed), then any other id a segment used
         EncodingId[] encIds = encodingIdx.entrySet().stream()
                                       .sorted(Map.Entry.comparingByValue())
                                       .map(Map.Entry::getKey)
@@ -484,7 +516,8 @@ final class SegmentSink {
         FbsFooter.startSegmentSpecsVector(fbb, segs.size());
         for (int i = segs.size() - 1; i >= 0; i--) {
             SegRef s = segs.get(i);
-            FbsSegmentSpec.createFbsSegmentSpec(fbb, s.offset(), s.len(), 6, 0, 0);
+            FbsSegmentSpec.createFbsSegmentSpec(fbb, s.offset(), s.len(),
+                    Integer.numberOfTrailingZeros(s.alignment()), 0, 0);
         }
         int ssv = fbb.endVector();
 
@@ -516,6 +549,6 @@ final class SegmentSink {
         return fbb.dataSegment().asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
     }
 
-    private record SegRef(long offset, long len, SegmentStats stats) {
+    private record SegRef(long offset, long len, SegmentStats stats, int alignment) {
     }
 }
