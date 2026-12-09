@@ -1104,9 +1104,11 @@ class CascadingCompressorTest {
 
         @ParameterizedTest(name = "{0} rows")
         @ValueSource(ints = {10, 1_000})
-        void nullableBoolWithoutANull_hasNoValidity(int rows) {
-            // Given — all valid and all true: Rust's all-valid array is a bare constant once the
-            // constant is smaller (from 17 rows), else a vortex.bool, and never carries a bitmap
+        void nullableBoolBitmapWithoutANull_isDroppedFromSeventeenRows(int rows) {
+            // Given — all valid and all true. The writer drops a batch's validity without a null
+            // where it enters, so a bitmap here is Rust's, cut from a batch with nulls elsewhere:
+            // from 17 rows it compresses to constant(true), which Rust reads as all valid, and the
+            // values are a bare constant; below, the bitmap is kept (#856)
             boolean[] values = new boolean[rows];
             boolean[] validity = new boolean[rows];
             Arrays.fill(values, true);
@@ -1119,7 +1121,7 @@ class CascadingCompressorTest {
             // Then
             EncodeNode root = result.rootNode();
             assertThat(root.encodingId()).isEqualTo(rows > 16 ? EncodingId.VORTEX_CONSTANT : EncodingId.VORTEX_BOOL);
-            assertThat(root.children()).isEmpty();
+            assertThat(root.children()).hasSize(rows > 16 ? 0 : 1);
         }
 
         @Test

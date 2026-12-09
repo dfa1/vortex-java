@@ -41,7 +41,7 @@ final class BitmapCompressor {
         EncodeResult bitmap = new BoolEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         int n = validity.length;
         // ponytail: all equal stays a bitmap. A validity reaching here never is (all nulls is a null
-        // constant, all valid [#isAllValid(boolean[])]); a bool column is when it has 16 rows or
+        // constant, all valid [#isAllValid(boolean[], EncodeContext)]); a bool column is when it has 16 rows or
         // fewer, where Rust keeps the bitmap too, or on a sample or with vortex.constant excluded,
         // where Rust would still try run-end: handle that if a sample's estimate ever matters.
         if (n == 0 || SimdOperationsSupport.preferred().allEqual(validity)) {
@@ -83,11 +83,14 @@ final class BitmapCompressor {
     /// `constant(true)` once that is smaller (from 17 rows on, as [CascadingCompressor] keeps
     /// bool arrays), and `child_to_validity` reads a true constant as all valid, which has no
     /// child. The patch values of a sparse with a null fill are one such array: every row valid.
+    /// With `vortex.constant` excluded Rust's `resolve_all_valid_bitmap` keeps the bitmap.
     ///
     /// @param validity per-row validity
+    /// @param ctx      the encode context, whose exclusions say whether a constant is allowed
     /// @return `true` when the array gets no validity child
-    static boolean isAllValid(boolean[] validity) {
-        return (validity.length + 7) / 8 > CascadingCompressor.CONSTANT_BOOL_BYTES && allTrue(validity);
+    static boolean isAllValid(boolean[] validity, EncodeContext ctx) {
+        return (validity.length + 7) / 8 > CascadingCompressor.CONSTANT_BOOL_BYTES
+                && !ctx.excluded().contains(EncodingId.VORTEX_CONSTANT) && allTrue(validity);
     }
 
     /// Whether every row is valid, as Rust's `Mask::AllTrue`.

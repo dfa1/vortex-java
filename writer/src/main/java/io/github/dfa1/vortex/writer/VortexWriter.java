@@ -301,7 +301,9 @@ public final class VortexWriter implements Closeable {
             if (data == null) {
                 throw new IllegalArgumentException("missing column: " + colName);
             }
-            adapted.put(colName, ChunkImpl.validateAndAdapt(colName.value(), schema.fieldTypes().get(i), data));
+            // Rust's import decides a batch's validity once: no null is all valid, no child (#856, #857)
+            adapted.put(colName, NullableData.withoutAllValid(
+                    ChunkImpl.validateAndAdapt(colName.value(), schema.fieldTypes().get(i), data)));
         }
 
         // Pre-validate row counts so a length mismatch is rejected with a clear error
@@ -344,7 +346,8 @@ public final class VortexWriter implements Closeable {
                     throw new VortexException("column '" + colName + "': no extension encoder registered for "
                             + extDtype.extensionId() + "; register one or pass the storage array");
                 }
-                data = impl.encodeAll(extDtype, coll);
+                // converted after the batch's validity was resolved, so resolved here (#856, #857)
+                data = NullableData.withoutAllValid(impl.encodeAll(extDtype, coll));
                 adapted.put(colName, data);
             }
 

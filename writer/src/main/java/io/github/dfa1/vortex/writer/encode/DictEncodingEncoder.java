@@ -319,7 +319,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
                 .encode(new DType.Primitive(codePType, false), buildCodesArray(keys, valueMap, codePType),
                         childCtx.withExcluded(CODES_EXCLUDED));
         EncodeResult values = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
-                .encode(dtype, new NullableData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype)));
+                .encode(dtype, poolData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype)));
 
         // is_nullable_codes must be explicit: when it is absent Rust takes the codes' nullability
         // from the (nullable) dtype and would read these non-nullable codes as nullable.
@@ -734,5 +734,16 @@ public final class DictEncodingEncoder implements EncodingEncoder {
                 return validity == null || validity[i];
             }
         }
+    }
+
+    /// The values pool: with a null entry the pool carries its validity; without one it is plain,
+    /// as Rust's dict builder resolves an all-true validity to `Validity::AllValid` (#856).
+    private static Object poolData(Object pool, boolean[] poolValidity) {
+        for (boolean valid : poolValidity) {
+            if (!valid) {
+                return new NullableData(pool, poolValidity);
+            }
+        }
+        return pool;
     }
 }

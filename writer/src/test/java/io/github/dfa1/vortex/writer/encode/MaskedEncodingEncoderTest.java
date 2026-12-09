@@ -36,6 +36,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -200,24 +201,52 @@ class MaskedEncodingEncoderTest {
                 .hasMessageContaining("expected 1 or 2 children");
     }
 
-    @Test
-    void allValidColumn_encodesValidityAsConstant() {
-        // Given
+    @ParameterizedTest(name = "{0} rows -> {1}")
+    @CsvSource({"3, vortex.bool", "17, vortex.constant"})
+    void allValidBitmap_isAConstantOnlyFromSeventeenRows(int rows, String expected) {
+        // Given — an all-valid bitmap: a constant only when smaller, from 17 rows, as Rust's
+        // compress_as_constant keeps it (#856); 3 rows stay a 1-byte bitmap
         DType i32Nullable = new DType.Primitive(PType.I32, true);
-        NullableData data = new NullableData(new int[]{1, 2, 3}, new boolean[]{true, true, true});
+        boolean[] validity = new boolean[rows];
+        Arrays.fill(validity, true);
+        NullableData data = new NullableData(new int[rows], validity);
 
         // When
         EncodeResult result = SUT.encode(i32Nullable, data, EncodeTestHelper.testCtx());
 
-        // Then — the validity child is a vortex.constant scalar, not a raw bitmap
-        assertThat(result.rootNode().children()[1].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        // Then
+        assertThat(result.rootNode().children()[1].encodingId()).isEqualTo(EncodingId.parse(expected));
 
-        // And it still round-trips to an all-valid MaskedArray
-        Array decoded = DECODER.decode(DecodeTestHelper.toDecodeContext(result, 3L, i32Nullable, REGISTRY_WITH_CONSTANT));
-        MaskedArray masked = (MaskedArray) decoded;
-        assertThat(masked.isValid(0)).isTrue();
-        assertThat(masked.isValid(1)).isTrue();
-        assertThat(masked.isValid(2)).isTrue();
+        // And it round-trips to an all-valid MaskedArray
+        MaskedArray masked = (MaskedArray) DECODER.decode(
+                DecodeTestHelper.toDecodeContext(result, rows, i32Nullable, REGISTRY_WITH_CONSTANT));
+        assertThat(masked.isValid(rows - 1)).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0} rows all {1}, constant excluded: {2} -> {3}")
+    @CsvSource({
+            // Rust's AllInvalid is a constant at any length; a short all-valid bitmap stays one
+            "10, false, false, vortex.constant",
+            "10, true, false, vortex.bool",
+            "17, true, false, vortex.constant",
+            // with vortex.constant excluded Rust writes the bitmap (resolve_validity_with_len)
+            "10, false, true, vortex.bool",
+            "100, false, true, vortex.bool",
+            "100, true, true, vortex.bool"})
+    void encodeValidity_appliesRustsConstantRules(int rows, boolean valid, boolean constantExcluded, String expected) {
+        // Given
+        boolean[] validity = new boolean[rows];
+        Arrays.fill(validity, valid);
+        EncodeContext ctx = EncodeTestHelper.testCtx();
+        if (constantExcluded) {
+            ctx = ctx.withExcluded(Set.of(EncodingId.VORTEX_CONSTANT));
+        }
+
+        // When
+        EncodeResult result = MaskedEncodingEncoder.encodeValidity(validity, ctx);
+
+        // Then
+        assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.parse(expected));
     }
 
     @Test

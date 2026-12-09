@@ -89,9 +89,9 @@ public record EncodeResult(
     /// @param validity per-row validity
     /// @param ctx      the encode context
     /// @return a copy of this result with the validity child and its buffers, or this result when
-    ///         Rust drops an all-valid bitmap ([BitmapCompressor#isAllValid(boolean[])])
+    ///         Rust drops an all-valid bitmap ([BitmapCompressor#isAllValid(boolean[], EncodeContext)])
     EncodeResult withValidity(boolean[] validity, EncodeContext ctx) {
-        if (BitmapCompressor.isAllValid(validity)) {
+        if (BitmapCompressor.isAllValid(validity, ctx)) {
             return this;
         }
         return withValidityChild(BitmapCompressor.compress(validity, ctx), validity);

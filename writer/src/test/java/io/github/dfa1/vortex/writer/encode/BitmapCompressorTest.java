@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.Random;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -50,16 +51,24 @@ class BitmapCompressorTest {
 
     /// Rust drops an all-true bitmap once `constant(true)` is smaller: 3 bitmap bytes, from 17
     /// rows. A nullable array the compressor saw with no null then has no validity child.
-    @ParameterizedTest(name = "{0} rows, one null: {1}")
-    @CsvSource({"16, false, false", "17, false, true", "4000, false, true", "4000, true, false"})
-    void anAllValidBitmapIsDroppedOnceAConstantIsSmaller(int rows, boolean oneNull, boolean expected) {
+    @ParameterizedTest(name = "{0} rows, one null: {1}, constant excluded: {2}")
+    @CsvSource({"16, false, false, false", "17, false, false, true", "4000, false, false, true",
+            "4000, true, false, false",
+            // with vortex.constant excluded Rust's resolve_all_valid_bitmap keeps the bitmap
+            "4000, false, true, false"})
+    void anAllValidBitmapIsDroppedOnceAConstantIsSmaller(int rows, boolean oneNull, boolean constantExcluded,
+                                                         boolean expected) {
         // Given
         boolean[] validity = new boolean[rows];
         Arrays.fill(validity, true);
         validity[rows - 1] = !oneNull;
+        EncodeContext ctx = EncodeTestHelper.testCtx();
+        if (constantExcluded) {
+            ctx = ctx.withExcluded(Set.of(EncodingId.VORTEX_CONSTANT));
+        }
 
         // When
-        boolean result = BitmapCompressor.isAllValid(validity);
+        boolean result = BitmapCompressor.isAllValid(validity, ctx);
 
         // Then
         assertThat(result).isEqualTo(expected);

@@ -1,6 +1,7 @@
 package io.github.dfa1.vortex.writer.encode;
 
 import java.util.Arrays;
+import java.util.List;
 
 /// Writer-side carrier for nullable column data: a packed values array paired with a
 /// per-row validity bitmap.
@@ -126,5 +127,52 @@ public record NullableData(Object values, boolean[] validity) {
             }
             default -> throw new IllegalArgumentException("not a primitive array: " + values.getClass());
         };
+    }
+
+    /// `data` with the validity of every array in it that has no null dropped, at every level of a
+    /// nested carrier: Rust's Arrow import gives such an array `Validity::AllValid`, which a slice
+    /// keeps and which writes no validity child (#857), while an array with a null gets a bitmap,
+    /// which a slice keeps as a bitmap even where every one of its rows is valid (#856). Resolving it
+    /// once per batch, where the batch enters the writer, leaves a [NullableData] downstream always
+    /// Rust's bitmap.
+    ///
+    /// @param data a column carrier as the caller passed it
+    /// @return the carrier with every null-free validity dropped
+    public static Object withoutAllValid(Object data) {
+        return switch (data) {
+            case NullableData(var values, var validity) -> {
+                Object inner = withoutAllValid(values);
+                if (BitmapCompressor.allTrue(validity)) {
+                    yield inner;
+                }
+                yield inner == values ? data : new NullableData(inner, validity);
+            }
+            case StructData(var fields) -> {
+                List<Object> resolved = fields.stream().map(NullableData::withoutAllValid).toList();
+                yield sameElements(fields, resolved) ? data : new StructData(resolved);
+            }
+            case ListData(var elements, var offsets, var outerLen) -> {
+                Object inner = withoutAllValid(elements);
+                yield inner == elements ? data : new ListData(inner, offsets, outerLen);
+            }
+            case ListViewData(var elements, var offsets, var sizes, var outerLen) -> {
+                Object inner = withoutAllValid(elements);
+                yield inner == elements ? data : new ListViewData(inner, offsets, sizes, outerLen);
+            }
+            case FixedSizeListData(var elements, var outerLen) -> {
+                Object inner = withoutAllValid(elements);
+                yield inner == elements ? data : new FixedSizeListData(inner, outerLen);
+            }
+            case null, default -> data;
+        };
+    }
+
+    private static boolean sameElements(List<Object> a, List<Object> b) {
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i) != b.get(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 }

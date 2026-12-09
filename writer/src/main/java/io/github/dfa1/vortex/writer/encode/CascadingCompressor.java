@@ -344,18 +344,6 @@ public final class CascadingCompressor {
                 || dtype instanceof DType.Utf8 || dtype instanceof DType.Binary;
     }
 
-    /// Whether `data` is a nullable text column without a null, which has no validity to store: as
-    /// Rust imports a string array whose null count is zero (`Validity::AllValid`), it is written
-    /// as the plain values, never under a `vortex.masked`.
-    ///
-    /// @param dtype the column's dtype
-    /// @param data  the column's carrier
-    /// @return `true` for a [NullableData] of utf8 or binary values with every row valid
-    public static boolean isUnmaskedText(DType dtype, Object data) {
-        return (dtype instanceof DType.Utf8 || dtype instanceof DType.Binary)
-                && data instanceof NullableData nullable && nullable.nullCount() == 0;
-    }
-
     /// Entry point: encode `data` using the best cascading strategy.
     ///
     /// Cascade parameters (depth, sampling, exclusions) are taken from `ctx`.
@@ -367,14 +355,16 @@ public final class CascadingCompressor {
     /// @param ctx   encoding context supplying the arena, encoder map, and cascade parameters
     /// @return the [EncodeResult] produced by the winning encoding
     public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
-        // A column without nulls has no validity to store, as Rust imports an Arrow array whose
-        // null count is zero (`Validity::AllValid`). Deeper down a NullableData keeps its bitmap
-        // even when every bit is set, as a filtered or sampled Rust array does.
-        // An extension's storage is that array too.
-        if (isUnmaskedText(dtype, data)
-                || (keepsValidity(dtype) || dtype instanceof DType.Extension || dtype instanceof DType.Decimal)
-                && data instanceof NullableData nullable && nullable.nullCount() == 0) {
-            return encodeWithCtx(dtype, ((NullableData) data).values(), ctx);
+        // A NullableData is Rust's validity bitmap: the writer drops a batch's validity without a
+        // null where it enters (NullableData#withoutAllValid, Rust's Validity::AllValid). A bitmap
+        // whose rows are all valid, a slice of one with nulls elsewhere, is dropped as Rust's
+        // resolve_validity drops it, once the constant(true) it compresses to is smaller: from 17
+        // rows on (#856). A bool keeps it to the end, out of reach of the bool schemes, which take a
+        // non-nullable array only; an extension's storage is that array too.
+        if (data instanceof NullableData nullable && !(dtype instanceof DType.Bool)
+                && (keepsValidity(dtype) || carriesValidity(dtype) || dtype instanceof DType.Extension)
+                && BitmapCompressor.isAllValid(nullable.validity(), ctx)) {
+            return encodeWithCtx(dtype, nullable.values(), ctx);
         }
         return encodeWithCtx(dtype, data, ctx);
     }
@@ -630,10 +620,14 @@ public final class CascadingCompressor {
         if (!ConstantEncodingEncoder.isConstantText(valid)) {
             return Optional.empty();
         }
-        EncodeResult masked = MaskedEncodingEncoder.masked(new ConstantEncodingEncoder().encode(dtype, valid, ctx),
-                data.validity(), ctx);
-        if (totalBytes(masked) < viewBytes(data, Integer.MAX_VALUE, 0L)) {
-            return Optional.of(masked);
+        // a short all-valid bitmap (#856) is the bare constant, as Rust's compress_constant gives it
+        EncodeResult constant = new ConstantEncodingEncoder().encode(dtype, valid, ctx);
+        EncodeResult result = constant;
+        if (data.nullCount() > 0) {
+            result = MaskedEncodingEncoder.masked(constant, data.validity(), ctx);
+        }
+        if (totalBytes(result) < viewBytes(data, Integer.MAX_VALUE, 0L)) {
+            return Optional.of(result);
         }
         return Optional.of(new VarBinViewEncodingEncoder().encode(dtype, data, ctx));
     }
@@ -665,10 +659,12 @@ public final class CascadingCompressor {
             }
         }
         Optional<EncodeResult> constant = ConstantEncodingEncoder.encodeDecimalIfConstant(dtype, valid);
-        if (constant.isEmpty() || totalBytes(constant.get()) >= (long) decimals.length * dtype.byteWidth()) {
+        // the canonical array's bytes, its bitmap counted, as Rust's compress_as_constant compares them
+        long canonical = (long) decimals.length * dtype.byteWidth() + (validity == null ? 0 : (decimals.length + 7) / 8);
+        if (constant.isEmpty() || totalBytes(constant.get()) >= canonical) {
             return Optional.empty();
         }
-        if (validity == null) {
+        if (validity == null || ((NullableData) data).nullCount() == 0) {
             return constant;
         }
         EncodeResult bool = new BoolEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
@@ -1018,7 +1014,8 @@ public final class CascadingCompressor {
         // no bounds over the values under a null, which are filler: the writer's fallback bounds
         // the valid rows, as the masked path did
         bool = new EncodeResult(bool.rootNode(), bool.encodedBuffers(), null, null);
-        return allValid ? bool : bool.withValidity(validity, ctx);
+        // an all-valid bitmap from 17 rows on is dropped, a shorter one kept, as Rust resolves it
+        return bool.withValidity(validity, ctx);
     }
 
     /// A nullable fixed-size list keeps its validity as its own last child, as Rust's

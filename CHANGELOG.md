@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full scans of run-end and nullable dictionary columns run faster, filling each run at once and combining validity bitmaps a byte at a time; a TPC-DS `store_sales` scan runs about 25% faster. ([#869](https://github.com/dfa1/vortex-java/pull/869))
 
 ### Fixed
+- A nullable column, or a nested value in one, without a null writes no validity child, as Rust imports it all valid. ([#857](https://github.com/dfa1/vortex-java/issues/857))
+- An all-valid validity of 16 rows or fewer, cut from a column with nulls elsewhere, stays a bitmap as Rust keeps it, and an all-null one is no constant with `vortex.constant` excluded. ([#856](https://github.com/dfa1/vortex-java/issues/856))
 - Files start with the `VTXF` magic, list every encoding id the editions allow in their footer, sorted, and align each segment and its metadata as Rust does, so primitive, bool, null and fixed-size-list segments are laid out byte for byte as vortex-jni writes them. ([#853](https://github.com/dfa1/vortex-java/issues/853))
 - A null column is written as one `vortex.constant` chunk as Rust does, instead of zoned, chunked `vortex.null` flats. ([#852](https://github.com/dfa1/vortex-java/issues/852))
 - Fixed-size-list columns compress their elements as Rust does, where they were written plain. ([#855](https://github.com/dfa1/vortex-java/issues/855))
