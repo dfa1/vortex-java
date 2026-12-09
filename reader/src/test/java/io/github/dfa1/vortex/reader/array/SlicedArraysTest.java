@@ -1,4 +1,4 @@
-package io.github.dfa1.vortex.reader;
+package io.github.dfa1.vortex.reader.array;
 
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
@@ -6,41 +6,25 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.reader.array.DecimalArray;
-import io.github.dfa1.vortex.reader.array.DictIntArray;
-import io.github.dfa1.vortex.reader.array.Float16Array;
-import io.github.dfa1.vortex.reader.array.MaterializedFloat16Array;
-import io.github.dfa1.vortex.reader.array.TestArrays;
-import io.github.dfa1.vortex.reader.array.IntArray;
-import io.github.dfa1.vortex.reader.array.LazyConstantDecimalArray;
-import io.github.dfa1.vortex.reader.array.LazyDecimalArray;
-import io.github.dfa1.vortex.reader.array.ListViewArray;
-import io.github.dfa1.vortex.reader.array.LongArray;
-import io.github.dfa1.vortex.reader.array.MapArray;
-import io.github.dfa1.vortex.reader.array.MaterializedByteArray;
-import io.github.dfa1.vortex.reader.array.MaterializedIntArray;
-import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
-import io.github.dfa1.vortex.reader.array.StructArray;
-import io.github.dfa1.vortex.reader.array.UnionArray;
-import io.github.dfa1.vortex.reader.array.VariantArray;
 import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_LONG;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// [ScanIterator#sliceArray] cuts one decoded chunk into the scan windows it spans when columns
+/// [SlicedArrays#slice(Array, long, long, DType)] cuts one decoded chunk into the scan windows it spans when columns
 /// chunk on different boundaries. A type with no case there made the whole scan throw, which is
 /// how every TPC-H compat fixture became unreadable (decimal columns); these pin the cases added
 /// for it. The byte-parts decimal form is covered end to end against vortex-jni by
 /// `RustWritesJavaReadsIntegrationTest#s3_fullScan_decimalColumnMatchesJni`.
-class ScanIteratorSliceTest {
+class SlicedArraysTest {
 
     private static final DType.Decimal DECIMAL = new DType.Decimal((byte) 10, (byte) 2, false);
     private static final DType.List LIST_OF_I64 = new DType.List(DTypes.I64, false);
@@ -52,7 +36,7 @@ class ScanIteratorSliceTest {
         var full = new LazyDecimalArray(DECIMAL, 4, buf, 8);
 
         // When
-        var result = (DecimalArray) ScanIterator.sliceArray(full, 1, 2, DECIMAL);
+        var result = (DecimalArray) SlicedArrays.slice(full, 1, 2, DECIMAL);
 
         // Then
         assertThat(result.length()).isEqualTo(2);
@@ -68,12 +52,99 @@ class ScanIteratorSliceTest {
         var full = DictIntArray.of(DTypes.I32, 5, pool, TestArrays.shorts((short) 2, (short) 0, (short) 1, (short) 1, (short) 0));
 
         // When
-        var result = (DictIntArray) ScanIterator.sliceArray(full, 1, 3, DTypes.I32);
+        var result = (DictIntArray) SlicedArrays.slice(full, 1, 3, DTypes.I32);
 
         // Then
         assertThat(result.values()).isSameAs(pool);
         assertThat(result.codes().segmentIfPresent()).hasValueSatisfying(seg -> assertThat(seg.byteSize()).isEqualTo(6));
         assertThat(result.fold(0, (acc, v) -> acc * 100 + v)).isEqualTo(102020);
+    }
+
+    @Test
+    void longDict_sharesItsPoolAndSlicesItsCodes() {
+        // Given: every primitive dictionary, not only the i32 one, keeps its pool when sliced
+        LongArray pool = new MaterializedLongArray(DTypes.I64, 2, longs(7, 9));
+        var sut = DictLongArray.of(DTypes.I64, 4, pool, TestArrays.shorts((short) 0, (short) 1, (short) 1, (short) 0));
+
+        // When
+        var result = (DictLongArray) SlicedArrays.slice(sut, 1, 2, DTypes.I64);
+
+        // Then
+        assertThat(result.values()).isSameAs(pool);
+        assertThat(result.getLong(0)).isEqualTo(9);
+        assertThat(result.getLong(1)).isEqualTo(9);
+    }
+
+    @Test
+    void sliceOfASlice_windowsTheUnderlyingArray() {
+        // Given: a window of a window reads the array it windows, at the sum of the offsets
+        var base = new MaterializedLongArray(DTypes.I64, 5, longs(1, 2, 3, 4, 5));
+        var sut = SlicedArrays.slice(base, 1, 4, DTypes.I64);
+
+        // When
+        var result = (OffsetLongArray) SlicedArrays.slice(sut, 2, 2, DTypes.I64);
+
+        // Then
+        assertThat(result.inner()).isSameAs(base);
+        assertThat(result.offset()).isEqualTo(3);
+        assertThat(result.getLong(0)).isEqualTo(4);
+        assertThat(result.getLong(1)).isEqualTo(5);
+    }
+
+    @Test
+    void nullableDict_staysAMaskedDictWithItsValidityWindowed() {
+        // Given: a nullable dict column; its values slice with their own dtype and stay a dict
+        LongArray pool = new MaterializedLongArray(DTypes.I64, 2, longs(7, 9));
+        var dict = DictLongArray.of(DTypes.I64, 4, pool, TestArrays.shorts((short) 0, (short) 1, (short) 0, (short) 1));
+        var sut = new MaskedArray(dict, TestArrays.bools(true, false, true, true));
+        var nullableI64 = new DType.Primitive(PType.I64, true);
+
+        // When
+        var result = (MaskedArray) SlicedArrays.slice(sut, 1, 3, nullableI64);
+
+        // Then
+        var values = (DictLongArray) result.inner();
+        assertThat(values.values()).isSameAs(pool);
+        assertThat(values.dtype()).isEqualTo(DTypes.I64);
+        assertThat(result.length()).isEqualTo(3);
+        assertThat(result.isValid(0)).isFalse();
+        assertThat(result.isValid(1)).isTrue();
+        assertThat(result.isValid(2)).isTrue();
+        assertThat(values.getLong(1)).isEqualTo(7);
+        assertThat(values.getLong(2)).isEqualTo(9);
+    }
+
+    @Test
+    void sliceOfABoolSlice_windowsTheUnderlyingArray() {
+        // Given
+        BoolArray base = TestArrays.bools(true, false, false, true, true);
+        var sut = SlicedArrays.slice(base, 1, 4, DTypes.BOOL);
+
+        // When
+        var result = (OffsetBoolArray) SlicedArrays.slice(sut, 2, 2, DTypes.BOOL);
+
+        // Then
+        assertThat(result.inner()).isSameAs(base);
+        assertThat(result.offset()).isEqualTo(3);
+        assertThat(result.getBoolean(0)).isTrue();
+        assertThat(result.getBoolean(1)).isTrue();
+    }
+
+    @Test
+    void sliceOfAStringSlice_windowsTheUnderlyingArray() {
+        // Given
+        MemorySegment bytes = MemorySegment.ofArray("abcde".getBytes(StandardCharsets.UTF_8));
+        VarBinArray base = new VarBinOffsetArray(DTypes.UTF8, 5, bytes, ints(0, 1, 2, 3, 4, 5), PType.I32);
+        var sut = SlicedArrays.slice(base, 1, 4, DTypes.UTF8);
+
+        // When
+        var result = (VarBinSlicedArray) SlicedArrays.slice(sut, 2, 2, DTypes.UTF8);
+
+        // Then
+        assertThat(result.inner()).isSameAs(base);
+        assertThat(result.offset()).isEqualTo(3);
+        assertThat(result.getString(0)).isEqualTo("d");
+        assertThat(result.getString(1)).isEqualTo("e");
     }
 
     @Test
@@ -85,7 +156,7 @@ class ScanIteratorSliceTest {
         var full = new MaterializedFloat16Array(DTypes.F16, 3, buf);
 
         // When
-        var result = (Float16Array) ScanIterator.sliceArray(full, 1, 2, DTypes.F16);
+        var result = (Float16Array) SlicedArrays.slice(full, 1, 2, DTypes.F16);
 
         // Then
         assertThat(result.length()).isEqualTo(2);
@@ -104,7 +175,7 @@ class ScanIteratorSliceTest {
         var full = new StructArray(storage, 4, List.of(new MaterializedLongArray(DTypes.I64, 4, longs(1, 2, 3, 4))), null);
 
         // When
-        var result = (StructArray) ScanIterator.sliceArray(full, 1, 2, dtype);
+        var result = (StructArray) SlicedArrays.slice(full, 1, 2, dtype);
 
         // Then
         assertThat(result.length()).isEqualTo(2);
@@ -120,7 +191,7 @@ class ScanIteratorSliceTest {
                 new StructArray(storage, 4, List.of(new MaterializedLongArray(DTypes.I64, 4, longs(1, 2, 3, 4)))), null);
 
         // When
-        var result = (VariantArray) ScanIterator.sliceArray(full, 1, 2, full.dtype());
+        var result = (VariantArray) SlicedArrays.slice(full, 1, 2, full.dtype());
 
         // Then
         LongArray values = (LongArray) ((StructArray) result.coreStorage()).field(0);
@@ -135,7 +206,7 @@ class ScanIteratorSliceTest {
         var full = new LazyConstantDecimalArray(DECIMAL, 10, new BigDecimal("7.50"), 8);
 
         // When
-        var result = (DecimalArray) ScanIterator.sliceArray(full, 4, 3, DECIMAL);
+        var result = (DecimalArray) SlicedArrays.slice(full, 4, 3, DECIMAL);
 
         // Then
         assertThat(result.length()).isEqualTo(3);
@@ -148,7 +219,7 @@ class ScanIteratorSliceTest {
         ListViewArray full = listView();
 
         // When — the window covering rows 1..2
-        var result = (ListViewArray) ScanIterator.sliceArray(full, 1, 2, LIST_OF_I64);
+        var result = (ListViewArray) SlicedArrays.slice(full, 1, 2, LIST_OF_I64);
 
         // Then — offsets stay absolute into the unchanged elements, so row 0 of the window is [3,4]
         assertThat(result.length()).isEqualTo(2);
@@ -165,7 +236,7 @@ class ScanIteratorSliceTest {
         var full = new MapArray(mapType, 3, listView());
 
         // When
-        var result = (MapArray) ScanIterator.sliceArray(full, 1, 2, mapType);
+        var result = (MapArray) SlicedArrays.slice(full, 1, 2, mapType);
 
         // Then
         assertThat(result.length()).isEqualTo(2);
@@ -185,7 +256,7 @@ class ScanIteratorSliceTest {
                         new MaterializedLongArray(DTypes.I64, 4, longs(20, 21, 22, 23))));
 
         // When
-        var result = (UnionArray) ScanIterator.sliceArray(full, 1, 2, unionType);
+        var result = (UnionArray) SlicedArrays.slice(full, 1, 2, unionType);
 
         // Then — window rows 1..2 are a=11 then b=22
         assertThat(result.length()).isEqualTo(2);

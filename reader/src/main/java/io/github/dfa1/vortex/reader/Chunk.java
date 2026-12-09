@@ -6,6 +6,7 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.Mask;
 import io.github.dfa1.vortex.reader.array.SelectedArrays;
+import io.github.dfa1.vortex.reader.array.SlicedArrays;
 import io.github.dfa1.vortex.reader.extension.ExtensionDecoder;
 
 import java.lang.foreign.Arena;
@@ -113,7 +114,7 @@ public final class Chunk implements AutoCloseable {
         Objects.checkFromIndexSize(offset, length, rowCount);
         IntFunction<Column> sliced = i -> {
             Column column = column(i);
-            return new Column(ScanIterator.sliceArray(column.array(), offset, length, column.dtype()), column.dtype());
+            return new Column(SlicedArrays.slice(column.array(), offset, length, column.dtype()), column.dtype());
         };
         return new Chunk(length, names, positions, sliced, prefetcher, null, registry, _ -> { });
     }

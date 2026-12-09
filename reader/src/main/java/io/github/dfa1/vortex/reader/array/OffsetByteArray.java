@@ -15,7 +15,7 @@ import java.util.function.LongBinaryOperator;
 /// @param inner  underlying byte array
 /// @param offset starting index into `inner`
 public record OffsetByteArray(DType dtype, long length, ByteArray inner, long offset)
-        implements ByteArray {
+        implements ByteArray, OffsetView {
 
     @Override
     public byte getByte(long i) {

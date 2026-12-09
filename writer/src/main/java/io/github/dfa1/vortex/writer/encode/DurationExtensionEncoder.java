@@ -9,7 +9,6 @@ import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.writer.ExtensionEncoder;
 
 import java.time.Duration;
-import java.time.temporal.ChronoUnit;
 import java.util.Collection;
 
 /// Write-side encoder for `vortex.duration` (Rust 0.96): converts `Collection<Duration>` to the
@@ -72,15 +71,11 @@ public final class DurationExtensionEncoder implements ExtensionEncoder {
     /// truncates. [Duration#dividedBy(Duration)] is exact, so a count at the `I64` extremes converts
     /// where `seconds * perSecond + nanos` would overflow on the way.
     private static long count(Duration value, TimeUnit unit) {
-        ChronoUnit chronoUnit = switch (unit) {
-            case Seconds -> ChronoUnit.SECONDS;
-            case Milliseconds -> ChronoUnit.MILLIS;
-            case Microseconds -> ChronoUnit.MICROS;
-            case Nanoseconds -> ChronoUnit.NANOS;
-            case Days -> throw new VortexException("vortex.duration time unit must be finer than days");
-        };
+        if (unit == TimeUnit.Days) {
+            throw new VortexException("vortex.duration time unit must be finer than days");
+        }
         try {
-            return value.dividedBy(chronoUnit.getDuration());
+            return value.dividedBy(unit.chronoUnit().getDuration());
         } catch (ArithmeticException e) {
             throw new VortexException(value + " does not fit an I64 count of " + unit, e);
         }

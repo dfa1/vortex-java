@@ -5,6 +5,7 @@ import io.github.dfa1.vortex.core.io.IoBounds;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DurationDtype;
 import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.TimeUnit;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 
@@ -57,14 +58,7 @@ public final class DurationExtensionDecoder implements ExtensionDecoder<Duration
     ///         primitive
     public Duration decode(DType.Extension ext, Array storage, long i) {
         ExtensionStorage.checkBounds(i, storage.length());
-        long raw = ExtensionStorage.epochInteger(storage, i);
-        return switch (ExtensionStorage.readUnit(ext)) {
-            case Seconds -> Duration.ofSeconds(raw);
-            case Milliseconds -> Duration.ofMillis(raw);
-            case Microseconds -> Duration.of(raw, ChronoUnit.MICROS);
-            case Nanoseconds -> Duration.ofNanos(raw);
-            case Days -> throw new VortexException("vortex.duration time unit must be finer than days");
-        };
+        return Duration.of(ExtensionStorage.epochInteger(storage, i), unit(ext));
     }
 
     /// Decodes every row of `storage` into a list of durations. [MaskedArray] storage yields `null`
@@ -73,19 +67,32 @@ public final class DurationExtensionDecoder implements ExtensionDecoder<Duration
     /// @param ext     declared extension dtype carrying the unit
     /// @param storage `I64` storage array (optionally wrapped in `MaskedArray`)
     /// @return list of decoded durations in row order; `null` entries mark invalid rows
+    /// @throws VortexException if the metadata unit is `Days` or storage isn't an integer
+    ///         primitive, even for a column of no valid rows
     @Override
     public List<Duration> decodeAll(DType.Extension ext, Array storage) {
+        ChronoUnit unit = unit(ext);
         int n = IoBounds.toIntSize(storage.length());
         List<Duration> out = new ArrayList<>(n);
         if (storage instanceof MaskedArray masked) {
+            Array inner = masked.inner();
             for (int i = 0; i < n; i++) {
-                out.add(masked.isValid(i) ? decode(ext, masked.inner(), i) : null);
+                out.add(masked.isValid(i) ? Duration.of(ExtensionStorage.epochInteger(inner, i), unit) : null);
             }
             return out;
         }
         for (int i = 0; i < n; i++) {
-            out.add(decode(ext, storage, i));
+            out.add(Duration.of(ExtensionStorage.epochInteger(storage, i), unit));
         }
         return out;
+    }
+
+    /// The unit `ext` counts in, read once per column rather than per row.
+    private static ChronoUnit unit(DType.Extension ext) {
+        TimeUnit unit = ExtensionStorage.readUnit(ext);
+        if (unit == TimeUnit.Days) {
+            throw new VortexException("vortex.duration time unit must be finer than days");
+        }
+        return unit.chronoUnit();
     }
 }

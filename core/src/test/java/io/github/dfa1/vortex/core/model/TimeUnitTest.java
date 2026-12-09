@@ -6,10 +6,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.temporal.ChronoUnit;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// [TimeUnit#fromTag(byte)] and [TimeUnit#divisor()].
+/// [TimeUnit#fromTag(byte)], [TimeUnit#divisor()] and [TimeUnit#chronoUnit()].
 class TimeUnitTest {
 
     @ParameterizedTest
@@ -60,6 +62,24 @@ class TimeUnitTest {
     void divisor_returnsDivisionsPerSecond(TimeUnit unit, long expected) {
         // When
         long result = unit.divisor();
+
+        // Then
+        assertThat(result).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "Nanoseconds,  NANOS",
+            "Microseconds, MICROS",
+            "Milliseconds, MILLIS",
+            "Seconds,      SECONDS",
+            "Days,         DAYS"
+    })
+    void chronoUnit_isTheSameLength(TimeUnit sut, ChronoUnit expected) {
+        // Given: one unit per row of the table
+
+        // When
+        ChronoUnit result = sut.chronoUnit();
 
         // Then
         assertThat(result).isEqualTo(expected);

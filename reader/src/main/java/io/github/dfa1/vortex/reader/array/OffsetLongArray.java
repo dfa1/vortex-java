@@ -18,7 +18,7 @@ import java.util.Optional;
 /// @param inner  underlying long array (length must be `>= offset + length`)
 /// @param offset starting index into `inner`
 public record OffsetLongArray(DType dtype, long length, LongArray inner, long offset)
-        implements LongArray {
+        implements LongArray, OffsetView {
 
     @Override
     public long getLong(long i) {

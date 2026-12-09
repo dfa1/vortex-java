@@ -15,7 +15,7 @@ import java.util.function.LongBinaryOperator;
 /// @param inner  underlying short array
 /// @param offset starting index into `inner`
 public record OffsetShortArray(DType dtype, long length, ShortArray inner, long offset)
-        implements ShortArray {
+        implements ShortArray, OffsetView {
 
     @Override
     public short getShort(long i) {

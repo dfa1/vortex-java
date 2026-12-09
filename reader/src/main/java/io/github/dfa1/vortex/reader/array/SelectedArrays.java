@@ -9,13 +9,13 @@ import io.github.dfa1.vortex.core.model.PType;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Optional;
 
 /// Row selection: the rows of another array a [Mask] keeps, copied into flat buffers, as Rust's
 /// `filter` does. Leaf arrays become materialized arrays, so the flat fast paths apply to a filtered
 /// column; a dictionary copies only its codes; composite arrays select their children. This is how
-/// a filtered scan returns only the rows that match, as Rust's scan does.
+/// a filtered scan returns only the rows that match, as Rust's scan does. [SlicedArrays] is the
+/// same recursion for a contiguous window.
 public final class SelectedArrays {
 
     /// Rust's `MIN_SLICES_AVERAGE_RUN_LENGTH`: shorter runs copy slower than a per-row gather.
@@ -47,35 +47,18 @@ public final class SelectedArrays {
     // worth it if filtered scans profile hot here
     private static Array select(Array full, Mask.Values mask, long offset, SegmentAllocator arena) {
         int n = mask.trueCount();
+        // A dictionary keeps its value pool and selects its codes, so the compute kernels'
+        // dictionary lanes (code scans, per-entry string tests) still apply to the selection.
+        Optional<Array> rebuilt = RowAlignedArrays.map(full, n, c -> select(c, mask, offset, arena))
+                .or(() -> DictArrays.mapCodes(full, n, c -> codes(c, mask, offset, arena)));
+        if (rebuilt.isPresent()) {
+            return rebuilt.get();
+        }
         return switch (full) {
-            case MaskedArray m -> {
-                BoolArray validity = null;
-                if (m.validity() != null) {
-                    validity = (BoolArray) select(m.validity(), mask, offset, arena);
-                }
-                yield new MaskedArray(select(m.inner(), mask, offset, arena), validity);
-            }
-            case OffsetLongArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetIntArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetShortArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetByteArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetDoubleArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetFloatArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetFloat16Array o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case OffsetBoolArray o -> select(o.inner(), mask, offset + o.offset(), arena);
-            case VarBinSlicedArray s -> select(s.inner(), mask, offset + s.offset(), arena);
-            // A dictionary keeps its value pool and selects its codes, so the compute kernels'
-            // dictionary lanes (code scans, per-entry string tests) still apply to the selection.
+            case OffsetView o -> select(o.inner(), mask, offset + o.offset(), arena);
             case VarBinDictArray d -> new VarBinDictArray(d.dtype(), n, d.bytesSegment(), d.dictValOffsets(),
                     d.dictValOffPType(), copy(d.dictCodesSegs(), d.dictCodesPType().byteSize(), mask, offset, arena),
                     d.dictCodesPType());
-            case DictLongArray d -> DictLongArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictIntArray d -> DictIntArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictShortArray d -> DictShortArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictByteArray d -> DictByteArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictDoubleArray d -> DictDoubleArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictFloatArray d -> DictFloatArray.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
-            case DictFloat16Array d -> DictFloat16Array.of(d.dtype(), n, d.values(), codes(d.codes(), mask, offset, arena));
             case LongArray a -> new MaterializedLongArray(a.dtype(), n, longs(a, mask, offset, arena));
             case IntArray a -> new MaterializedIntArray(a.dtype(), n, ints(a, mask, offset, arena));
             case ShortArray a -> new MaterializedShortArray(a.dtype(), n, shorts(a, mask, offset, arena));
@@ -87,17 +70,6 @@ public final class SelectedArrays {
             case VarBinArray a -> strings(a, mask.indices(), offset, arena);
             case DecimalArray a -> decimals(a, mask.indices(), offset, arena);
             case NullArray a -> new NullArray(a.dtype(), n);
-            case StructArray s -> {
-                List<Array> fields = new ArrayList<>(s.fieldCount());
-                for (int i = 0; i < s.fieldCount(); i++) {
-                    fields.add(select(s.field(i), mask, offset, arena));
-                }
-                BoolArray validity = null;
-                if (s.validity() != null) {
-                    validity = (BoolArray) select(s.validity(), mask, offset, arena);
-                }
-                yield new StructArray((DType.Struct) s.dtype(), n, fields, validity);
-            }
             case FixedSizeListArray a -> {
                 // a row's elements sit at row * fixedSize, so keep those element rows
                 int size = a.fixedSize();
@@ -125,24 +97,6 @@ public final class SelectedArrays {
                         select(a.elements(), elements, offset * size, arena));
             }
             case ListArray a -> listView(a, mask.indices(), offset, arena);
-            case ListViewArray a -> new ListViewArray((DType.List) a.dtype(), n, a.elements(),
-                    select(a.offsets(), mask, offset, arena), select(a.sizes(), mask, offset, arena));
-            case MapArray a -> new MapArray((DType.Map) a.dtype(), n, select(a.entries(), mask, offset, arena));
-            // a variant's children are row-aligned with it
-            case VariantArray a -> {
-                Array shredded = null;
-                if (a.shredded() != null) {
-                    shredded = select(a.shredded(), mask, offset, arena);
-                }
-                yield new VariantArray(a.dtype(), n, select(a.coreStorage(), mask, offset, arena), shredded);
-            }
-            case UnionArray a -> {
-                List<Array> variants = new ArrayList<>(a.variantCount());
-                for (int i = 0; i < a.variantCount(); i++) {
-                    variants.add(select(a.variant(i), mask, offset, arena));
-                }
-                yield new UnionArray((DType.Union) a.dtype(), n, select(a.typeIds(), mask, offset, arena), variants);
-            }
             default -> throw new VortexException(
                     "scan: cannot select rows of " + full.getClass().getSimpleName());
         };

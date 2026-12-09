@@ -5,7 +5,6 @@ import io.github.dfa1.vortex.core.jfr.ChunkFilterEvent;
 import io.github.dfa1.vortex.core.model.ArrayStats;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.LayoutId;
 import io.github.dfa1.vortex.core.io.IoBounds;
 import io.github.dfa1.vortex.core.error.VortexException;
@@ -15,39 +14,20 @@ import io.github.dfa1.vortex.reader.compute.Compute;
 import io.github.dfa1.vortex.reader.compute.Predicate;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
-import io.github.dfa1.vortex.reader.array.OffsetFloat16Array;
 import io.github.dfa1.vortex.reader.array.CanonicalArrays;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DictIntArray;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
-import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.Float16Array;
 import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
-import io.github.dfa1.vortex.reader.array.ListArray;
-import io.github.dfa1.vortex.reader.array.MapArray;
-import io.github.dfa1.vortex.reader.array.ListViewArray;
-import io.github.dfa1.vortex.reader.array.LazyConstantDecimalArray;
-import io.github.dfa1.vortex.reader.array.LazyDecimalArray;
-import io.github.dfa1.vortex.reader.array.LazyDecimalBytePartsArray;
-import io.github.dfa1.vortex.reader.array.WidenedDecimalArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.Mask;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
-import io.github.dfa1.vortex.reader.array.NullArray;
-import io.github.dfa1.vortex.reader.array.OffsetBoolArray;
-import io.github.dfa1.vortex.reader.array.OffsetByteArray;
-import io.github.dfa1.vortex.reader.array.OffsetDoubleArray;
-import io.github.dfa1.vortex.reader.array.OffsetFloatArray;
-import io.github.dfa1.vortex.reader.array.OffsetIntArray;
-import io.github.dfa1.vortex.reader.array.OffsetLongArray;
-import io.github.dfa1.vortex.reader.array.OffsetShortArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
+import io.github.dfa1.vortex.reader.array.SlicedArrays;
 import io.github.dfa1.vortex.reader.array.StructArray;
-import io.github.dfa1.vortex.reader.array.UnionArray;
-import io.github.dfa1.vortex.reader.array.VariantArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
-import io.github.dfa1.vortex.reader.array.VarBinSlicedArray;
 import io.github.dfa1.vortex.reader.layout.Layout;
 import io.github.dfa1.vortex.reader.layout.LayoutDecodeContext;
 import io.github.dfa1.vortex.reader.layout.ZonedStatsSchema;
@@ -1009,10 +989,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
         outputPositions = Chunk.positions(outputNames);
         lastCoveringFlats = new Layout[projectedNames.size()];
-        chunks = buildChunks(columnFlats);
-        if (options.rowRange().isPresent()) {
-            chunks = clip(chunks, options.rowRange().get());
-        }
+        List<ChunkSpec> plan = buildChunks(columnFlats);
+        chunks = options.rowRange().map(range -> clip(plan, range)).orElse(plan);
     }
 
     /// The windows of `plan` inside `range`, a cut one shortened and its slice offsets moved, as
@@ -1024,6 +1002,10 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             long start = Math.max(spec.windowStart(), range.begin());
             long end = Math.min(spec.windowStart() + spec.rowCount(), range.end());
             if (start >= end) {
+                continue;
+            }
+            if (start == spec.windowStart() && end - start == spec.rowCount()) {
+                result.add(spec);
                 continue;
             }
             long shift = start - spec.windowStart();
@@ -1084,7 +1066,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
         // Covering chunk spans several windows: slice it into THIS chunk's arena so the returned
         // Chunk owns every buffer and survives this iterator's close.
-        return sliceArray(full, sliceOffset, rowCount, dtype);
+        return SlicedArrays.slice(full, sliceOffset, rowCount, dtype);
     }
 
     private Array decodeOrSlice(int colIdx, Layout coveringFlat, long sliceOffset, long rowCount,
@@ -1098,7 +1080,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         // Covering chunk spans several windows: decode it once (cached) and slice zero-copy per
         // window, matching how Rust decodes a chunk once and slices each split range.
         Array full = sharedCoveringFlat(coveringFlat, dtype);
-        return sliceArray(full, sliceOffset, rowCount, dtype);
+        return SlicedArrays.slice(full, sliceOffset, rowCount, dtype);
     }
 
     private static boolean isWholeFlat(Layout coveringFlat, long sliceOffset, long rowCount) {
@@ -1152,119 +1134,6 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             }
             lastCoveringFlats[j] = current[j];
         }
-    }
-
-    /// The dtype an array of `dtype` is built over: an extension column decodes to its storage, so a
-    /// uuid's array is a fixed-size list and a geometry's a struct, under the extension's dtype.
-    private static DType storage(DType dtype) {
-        DType result = dtype;
-        while (result instanceof DType.Extension e) {
-            result = e.storageDType();
-        }
-        return result;
-    }
-
-    static Array sliceArray(Array full, long offset, long length, DType dtype) {
-        return switch (full) {
-            case MaskedArray m -> {
-                Array innerSlice = sliceArray(m.inner(), offset, length, dtype);
-                BoolArray validity = m.validity();
-                BoolArray validitySlice = validity == null
-                        ? null
-                        : (BoolArray) sliceArray(validity, offset, length, DTypes.BOOL);
-                yield new MaskedArray(innerSlice, validitySlice);
-            }
-            case LongArray a -> new OffsetLongArray(dtype, length, a, offset);
-            // A dict window shares the pool and slices only its codes.
-            case DictIntArray d -> DictIntArray.of(dtype, length, d.values(),
-                    sliceArray(d.codes(), offset, length, d.codes().dtype()));
-            case IntArray a -> new OffsetIntArray(dtype, length, a, offset);
-            case DoubleArray a -> new OffsetDoubleArray(dtype, length, a, offset);
-            case FloatArray a -> new OffsetFloatArray(dtype, length, a, offset);
-            case Float16Array a -> new OffsetFloat16Array(dtype, length, a, offset);
-            case ShortArray a -> new OffsetShortArray(dtype, length, a, offset);
-            case ByteArray a -> new OffsetByteArray(dtype, length, a, offset);
-            case BoolArray a -> new OffsetBoolArray(dtype, length, a, offset);
-            case NullArray _ -> new NullArray(dtype, length);
-            case VarBinArray a -> new VarBinSlicedArray(dtype, length, a, offset);
-            case StructArray s -> {
-                // A shared nested struct column is decoded once over the full range, then sliced
-                // per chunk by slicing each field into the same window. Field dtypes come from the
-                // struct dtype so each field slices with its own offset-array type.
-                DType.Struct sd = (DType.Struct) storage(dtype);
-                var slicedFields = new ArrayList<Array>(s.fieldCount());
-                for (int i = 0; i < s.fieldCount(); i++) {
-                    slicedFields.add(sliceArray(s.field(i), offset, length, sd.fieldTypes().get(i)));
-                }
-                BoolArray validity = null;
-                if (s.validity() != null) {
-                    validity = (BoolArray) sliceArray(s.validity(), offset, length, DTypes.BOOL);
-                }
-                yield new StructArray(sd, length, slicedFields, validity);
-            }
-            case ListArray a -> {
-                // Offsets store absolute positions into the shared elements array, so only the
-                // offsets sub-range needs slicing (length+1 entries for the window's row
-                // boundaries); elements stay shared unchanged, same as ListArray#limited.
-                DType.List ld = (DType.List) storage(dtype);
-                Array offsetsSlice = sliceArray(a.offsets(), offset, length + 1, a.offsets().dtype());
-                yield new ListArray(ld, length, a.elements(), offsetsSlice);
-            }
-            case FixedSizeListArray a -> {
-                // Unlike ListArray, element position is computed from the local row index
-                // (row * fixedSize), so the elements sub-range itself must be sliced to the
-                // window's absolute position rather than shared unchanged.
-                DType.FixedSizeList fd = (DType.FixedSizeList) storage(dtype);
-                int fixedSize = a.fixedSize();
-                Array elementsSlice = sliceArray(a.elements(), offset * fixedSize, length *fixedSize, fd.elementType());
-                yield new FixedSizeListArray(fd, length, elementsSlice);
-            }
-            // Decimals: rebuild each representation over the window - a byte-parts array slices its
-            // mantissa children, a buffer-backed one its buffer (zero-copy), a constant just its length.
-            case LazyDecimalBytePartsArray a -> {
-                List<Array> lowerParts = new ArrayList<>(a.lowerParts().size());
-                for (Array part : a.lowerParts()) {
-                    lowerParts.add(sliceArray(part, offset, length, part.dtype()));
-                }
-                yield new LazyDecimalBytePartsArray(dtype, length,
-                        sliceArray(a.msp(), offset, length, a.msp().dtype()), lowerParts);
-            }
-            case WidenedDecimalArray a -> new WidenedDecimalArray(dtype,
-                    (DecimalArray) sliceArray(a.values(), offset, length, a.values().dtype()));
-            case LazyDecimalArray a -> new LazyDecimalArray(dtype, length,
-                    a.buf().asSlice(offset * a.byteWidth(), length * a.byteWidth()), a.byteWidth());
-            case LazyConstantDecimalArray a -> new LazyConstantDecimalArray(dtype, length, a.value(), a.byteWidth());
-            case ListViewArray a -> {
-                // Like ListArray: offsets and sizes address the shared elements absolutely, so only
-                // the per-row offsets and sizes are sliced.
-                yield new ListViewArray((DType.List) storage(dtype), length, a.elements(),
-                        sliceArray(a.offsets(), offset, length, a.offsets().dtype()),
-                        sliceArray(a.sizes(), offset, length, a.sizes().dtype()));
-            }
-            case MapArray a -> new MapArray((DType.Map) storage(dtype), length,
-                    sliceArray(a.entries(), offset, length, a.entries().dtype()));
-            // A sparse union's children are all row-aligned with it: slice each to the window.
-            case UnionArray a -> {
-                DType.Union ud = (DType.Union) storage(dtype);
-                var slicedVariants = new ArrayList<Array>(a.variantCount());
-                for (int i = 0; i < a.variantCount(); i++) {
-                    slicedVariants.add(sliceArray(a.variant(i), offset, length, ud.variantTypes().get(i)));
-                }
-                yield new UnionArray(ud, length, sliceArray(a.typeIds(), offset, length, a.typeIds().dtype()), slicedVariants);
-            }
-            // A variant's children are row-aligned with it: slice each to the window.
-            case VariantArray a -> {
-                Array shredded = null;
-                if (a.shredded() != null) {
-                    shredded = sliceArray(a.shredded(), offset, length, a.shredded().dtype());
-                }
-                yield new VariantArray(dtype, length,
-                        sliceArray(a.coreStorage(), offset, length, a.coreStorage().dtype()), shredded);
-            }
-            // Generic and Unknown arrays have no slice yet; they fail loudly here.
-            default -> throw new VortexException(
-                    "scan: cannot slice shared array of type " + full.getClass().getSimpleName());
-        };
     }
 
     private Array decodeLayout(Layout layout, DType dtype, SegmentAllocator arena) {

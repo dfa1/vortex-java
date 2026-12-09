@@ -13,7 +13,7 @@ import java.lang.foreign.ValueLayout;
 /// @param inner  underlying bool array
 /// @param offset starting index into `inner`
 public record OffsetBoolArray(DType dtype, long length, BoolArray inner, long offset)
-        implements BoolArray {
+        implements BoolArray, OffsetView {
 
     @Override
     public boolean getBoolean(long i) {
