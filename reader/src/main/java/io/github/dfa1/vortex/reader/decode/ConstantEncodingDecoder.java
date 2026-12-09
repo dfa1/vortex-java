@@ -139,8 +139,9 @@ public final class ConstantEncodingDecoder implements EncodingDecoder {
     /// zero decimal of `dtype`, empty lists and zeroed fixed-size lists and structs, or `null` for
     /// a dtype with no such scalar.
     ///
-    /// ponytail: variants and extensions over non-primitive storage (uuid) have no placeholder
-    /// yet and stay a NullArray; add one when a consumer needs them masked.
+    /// ponytail: a variant (or an extension over Null, Variant or Union storage) has no placeholder
+    /// and stays a NullArray; a nested placeholder is built row by row (a uuid's 16 bytes a row),
+    /// one zeroed segment would do when an all-null chunk's size matters.
     private static Array placeholder(DecodeContext ctx, DType dtype, long n) {
         return switch (dtype) {
             case DType.Bool _, DType.Primitive _, DType.Utf8 _, DType.Binary _ -> arrayFromScalar(ctx, NO_VALUE, dtype, n);
@@ -148,6 +149,9 @@ public final class ConstantEncodingDecoder implements EncodingDecoder {
                     BigDecimal.ZERO.setScale(decimal.scale()), decimal.byteWidth());
             case DType.Extension ext when ext.storageDType() instanceof DType.Primitive ->
                     arrayFromScalar(ctx, NO_VALUE, dtype, n);
+            // any other extension is its storage, as a constant one decodes (a uuid's fixed-size
+            // list, a json's Utf8), rather than a NullArray no typed reader can take
+            case DType.Extension ext -> placeholder(ctx, ext.storageDType().withNullable(false), n);
             case DType d when ScalarArrays.isNested(d) -> ScalarArrays.build(ctx.arena(), d, repeat(NO_VALUE, n));
             default -> null;
         };

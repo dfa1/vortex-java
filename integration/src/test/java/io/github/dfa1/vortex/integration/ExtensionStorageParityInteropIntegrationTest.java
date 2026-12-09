@@ -4,6 +4,7 @@ import dev.vortex.arrow.ArrowAllocation;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.DateDayVector;
+import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.UuidVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
@@ -12,15 +13,18 @@ import org.apache.arrow.vector.types.DateUnit;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntToLongFunction;
 
@@ -135,6 +139,33 @@ class ExtensionStorageParityInteropIntegrationTest {
             }
         } finally {
             batches.forEach(VectorSchemaRoot::close);
+        }
+    }
+
+    /// An all-null uuid or json chunk is a null `vortex.constant`. vortex-java decoded it as a
+    /// `NullArray`, which the Arrow export cannot take as a uuid or json vector; Rust decodes the
+    /// storage, all invalid.
+    @ParameterizedTest
+    @ValueSource(strings = {"uuid", "json"})
+    void anAllNullExtensionColumnReadsAsVortexJniReadsIt(String extension, @TempDir Path tmp) throws IOException {
+        // Given
+        Field field = extension.equals("uuid")
+                ? Field.nullable("e", UuidType.INSTANCE)
+                : new Field("e", new FieldType(true, ArrowType.Utf8.INSTANCE, null,
+                        Map.of("ARROW:extension:name", "arrow.json")), null);
+        try (VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(List.of(field)), ALLOCATOR)) {
+            root.allocateNew();
+            FieldVector vector = root.getVector("e");
+            for (int i = 0; i < ROWS; i++) {
+                vector.setNull(i);
+            }
+            root.setRowCount(ROWS);
+
+            // When
+            WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, List.of(root), WriteOptions.defaults());
+
+            // Then
+            WriteParityOracle.assertSameWrite(result);
         }
     }
 }

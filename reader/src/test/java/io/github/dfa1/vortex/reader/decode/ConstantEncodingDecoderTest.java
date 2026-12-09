@@ -21,6 +21,7 @@ import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
 import io.github.dfa1.vortex.reader.array.Float16Array;
 import io.github.dfa1.vortex.reader.array.FloatArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
 import io.github.dfa1.vortex.reader.array.LazyConstantDecimalArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
@@ -152,7 +153,37 @@ class ConstantEncodingDecoderTest {
             return Stream.of(
                     new DType.Null(true),
                     new DType.Variant(true),
-                    new DType.Extension(ExtensionId.VORTEX_UUID, new DType.FixedSizeList(DTypes.U8, 16, false), OpaqueMetadata.EMPTY, true));
+                    new DType.Extension(ExtensionId.parse("acme.blob"), new DType.Variant(false), OpaqueMetadata.EMPTY, true));
+        }
+
+        /// An extension over non-primitive storage decodes as its storage, all invalid, as a
+        /// constant one does: an all-null uuid read as a NullArray the Arrow export could not
+        /// take as a uuid vector.
+        @ParameterizedTest
+        @MethodSource("storageExtensions")
+        void aNullExtensionIsMaskedOverItsStorage(DType.Extension dtype, Class<?> payload) {
+            // Given: an extension over non-primitive storage, or over another extension
+
+            // When
+            Array result = decode(NULL, dtype, ROWS);
+
+            // Then
+            MaskedArray masked = (MaskedArray) result;
+            assertThat(masked.length()).isEqualTo(ROWS);
+            assertThat(masked.inner()).isInstanceOf(payload);
+            assertThat(masked.validity().getBoolean(0)).isFalse();
+            assertThat(masked.validity().getBoolean(ROWS - 1)).isFalse();
+        }
+
+        static Stream<Arguments> storageExtensions() {
+            return Stream.of(
+                    Arguments.of(new DType.Extension(ExtensionId.VORTEX_UUID, new DType.FixedSizeList(DTypes.U8, 16, false),
+                            OpaqueMetadata.EMPTY, true), FixedSizeListArray.class),
+                    Arguments.of(new DType.Extension(ExtensionId.parse("acme.text"), DTypes.UTF8, OpaqueMetadata.EMPTY, true),
+                            VarBinArray.class),
+                    Arguments.of(new DType.Extension(ExtensionId.parse("acme.wrapper"),
+                            new DType.Extension(ExtensionId.parse("acme.inner"), DTypes.I64, OpaqueMetadata.EMPTY, false),
+                            OpaqueMetadata.EMPTY, true), LongArray.class));
         }
 
         @ParameterizedTest
