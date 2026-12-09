@@ -89,9 +89,8 @@ class ArrowImportInteropIntegrationTest {
     private static final int BATCHES = 2;
 
     /// Columns the oracle found writing another encoding tree than vortex-jni (#840):
-    /// - `fsl`: the elements stay `vortex.primitive` where Rust picks ALP (#855);
     /// - `null`: zoned and chunked `vortex.null` flats where Rust writes one `vortex.constant` flat.
-    private static final List<String> DIVERGING = List.of("null", "fsl");
+    private static final List<String> DIVERGING = List.of("null");
 
     static final Schema SCHEMA = new Schema(List.of(
             Field.notNullable("id", new ArrowType.Int(64, true)),

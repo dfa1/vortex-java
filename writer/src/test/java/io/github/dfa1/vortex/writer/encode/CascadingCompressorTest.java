@@ -1176,7 +1176,7 @@ class CascadingCompressorTest {
         }
 
         @Test
-        void nullableFixedSizeList_keepsItsValidityAsAChild() {
+        void nullableFixedSizeList_keepsItsValidityAsAChild() throws IOException {
             // Given — pairs of doubles, every 4th list null
             int rows = 500;
             double[] elements = new double[rows * 2];
@@ -1195,10 +1195,37 @@ class CascadingCompressorTest {
             EncodeResult result = sut.encode(dtype,
                     new NullableData(new FixedSizeListData(elements, rows), validity), ctx(3));
 
-            // Then — Rust's FixedSizeListArray holds its own validity, never under vortex.masked
+            // Then — Rust's FixedSizeListArray holds its own validity, never under vortex.masked,
+            // and its elements are compressed like a column of their own (#855)
             EncodeNode root = result.rootNode();
             assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_FIXED_SIZE_LIST);
             assertThat(root.children()).hasSize(2);
+            assertThat(root.children()[0].encodingId()).isNotEqualTo(EncodingId.VORTEX_PRIMITIVE);
+
+            // And it reads back
+            ReadRegistry registry = ReadRegistry.loadAll();
+            DecodeContext decodeCtx = DecodeTestHelper.toDecodeContext(result, rows, dtype, registry);
+            assertThat(registry.decode(decodeCtx).length()).isEqualTo(rows);
+        }
+
+        @Test
+        void fixedSizeList_compressesItsElements() {
+            // Given — small integers in triples: bit-packing beats the plain 8-byte elements
+            int rows = 1_000;
+            long[] elements = new long[rows * 3];
+            for (int i = 0; i < elements.length; i++) {
+                elements[i] = i % 100;
+            }
+            DType dtype = new DType.FixedSizeList(DTypes.I64, 3, false);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(dtype, new FixedSizeListData(elements, rows), ctx(3));
+
+            // Then
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_FIXED_SIZE_LIST);
+            assertThat(root.children()[0].encodingId()).isNotEqualTo(EncodingId.VORTEX_PRIMITIVE);
         }
     }
 
