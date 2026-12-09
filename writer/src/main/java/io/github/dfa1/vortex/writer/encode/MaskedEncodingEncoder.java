@@ -141,17 +141,28 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
 
     /// Encodes a masked column's validity bitmap.
     ///
-    /// The validity child of a masked array, a nullable struct or a nullable list. Every row
-    /// sharing the same validity is `vortex.constant` ([ConstantEncodingEncoder]); otherwise the
-    /// bitmap is compressed as Rust compresses it ([BitmapCompressor]: run-end or sparse by Rust's
-    /// estimates, kept only when smaller than the bitmap, #828), or left a plain `vortex.bool`
-    /// when the write does not compress.
+    /// The validity child of a masked array, a nullable struct or a nullable list. The writer drops
+    /// a batch's validity without a null where it enters, so an all-valid one here is Rust's bitmap,
+    /// cut from a batch with nulls elsewhere: a `vortex.constant` only when that is smaller, as
+    /// Rust's `compress_as_constant` keeps it, from 17 rows on (#856). An all-null one is Rust's
+    /// `Validity::AllInvalid`, a constant at any length. Neither is a constant with
+    /// `vortex.constant` excluded, where Rust writes the bitmap. Otherwise the bitmap is compressed
+    /// as Rust compresses it ([BitmapCompressor]: run-end or sparse by Rust's estimates, kept only
+    /// when smaller than the bitmap, #828), or left a plain `vortex.bool` when the write does not
+    /// compress.
+    ///
+    /// ponytail: an all-null bitmap of 16 rows or fewer cut from a batch with valid rows elsewhere
+    /// is a constant here, where Rust keeps the bitmap; telling it from an all-null batch needs the
+    /// batch's validity kind carried through the repartition.
     ///
     /// @param validity per-row validity bitmap
     /// @param ctx      the encode context
     /// @return the encoded validity child
     static EncodeResult encodeValidity(boolean[] validity, EncodeContext ctx) {
-        if (SimdOperationsSupport.preferred().allEqual(validity)) {
+        boolean constantPays = (validity.length + 7) / 8 > CascadingCompressor.CONSTANT_BOOL_BYTES
+                || validity.length > 0 && !validity[0];
+        if (constantPays && !ctx.excluded().contains(EncodingId.VORTEX_CONSTANT)
+                && SimdOperationsSupport.preferred().allEqual(validity)) {
             return new ConstantEncodingEncoder().encode(DTypes.BOOL, validity, ctx);
         }
         if (ctx.allowedCascading() <= 0) {
@@ -173,11 +184,13 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
     }
 
     /// Rust's `compress_constant` for a nullable primitive whose valid rows all hold one value: a
-    /// `vortex.constant` of that value masked by the validity, stored as a plain `vortex.bool`.
-    /// As `compress_as_constant`, the canonical array is kept when the constant is not smaller.
+    /// `vortex.constant` of that value masked by the validity, stored as a plain `vortex.bool`, or
+    /// the bare constant when every row is valid (a short all-valid bitmap, #856). As
+    /// `compress_as_constant`, the canonical array, its bitmap counted, is kept when the constant
+    /// is not smaller.
     ///
     /// @param dtype the column's nullable primitive dtype
-    /// @param data  the column, with at least one null
+    /// @param data  the column
     /// @param valid the valid rows' values, all equal and at least one
     /// @param ctx   the encode context
     /// @return the masked constant, or the canonical primitive with its validity
@@ -185,8 +198,12 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
         PType ptype = ((DType.Primitive) dtype).ptype();
         boolean[] validity = data.validity();
         EncodeResult constant = new ConstantEncodingEncoder().encode(dtype, valid, ctx);
-        if (constant.buffers().getFirst().byteSize() >= (long) validity.length * ptype.byteSize()) {
+        long canonical = (long) validity.length * ptype.byteSize() + (validity.length + 7) / 8;
+        if (constant.buffers().getFirst().byteSize() >= canonical) {
             return new PrimitiveEncodingEncoder().encode(dtype, data, ctx);
+        }
+        if (data.nullCount() == 0) {
+            return constant;
         }
         return masked(constant, validity, ctx);
     }

@@ -95,9 +95,14 @@ final class StructColumns {
             return data;
         }
         Object zeroed = zeroHidden(dtype, values, visible);
+        if (validity == null) {
+            // a field without a null is all valid, and Rust's zip of it with the non-null default
+            // stays all valid: no validity child (#857)
+            return zeroed;
+        }
         boolean[] shown = new boolean[visible.length];
         for (int i = 0; i < visible.length; i++) {
-            shown[i] = !visible[i] || validity == null || validity[i];
+            shown[i] = !visible[i] || validity[i];
         }
         return new NullableData(zeroed, shown);
     }

@@ -51,13 +51,13 @@ public record CascadeStep(
     /// encodings (FSST on its codes, OnPair) keep the validity of a nullable array. The bitmap is an
     /// already encoded last slot, so its buffer follows the other children's, in Rust's tree order.
     /// A step that is not applicable, or a validity Rust drops as all valid
-    /// ([BitmapCompressor#isAllValid(boolean[])]), is returned unchanged.
+    /// ([BitmapCompressor#isAllValid(boolean[], EncodeContext)]), is returned unchanged.
     ///
     /// @param validity per-row validity
     /// @param ctx      the encode context
     /// @return a copy of this step with the validity child
     public CascadeStep withValidity(boolean[] validity, EncodeContext ctx) {
-        if (!applicable || BitmapCompressor.isAllValid(validity)) {
+        if (!applicable || BitmapCompressor.isAllValid(validity, ctx)) {
             return this;
         }
         return withValidityChild(BitmapCompressor.compress(validity, ctx), validity);
