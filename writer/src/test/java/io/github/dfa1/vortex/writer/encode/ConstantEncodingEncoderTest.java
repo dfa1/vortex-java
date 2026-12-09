@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.proto.ProtoListValue;
 import io.github.dfa1.vortex.core.proto.ProtoNullValue;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.reader.array.Array;
@@ -33,6 +34,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.MemorySegment;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -567,5 +569,163 @@ class ConstantEncodingEncoderTest {
                 Arguments.of(PType.U8, new byte[]{(byte) 230, (byte) 230}, 230L),
                 Arguments.of(PType.U16, new short[]{(short) 0xFFF0, (short) 0xFFF0}, 0xFFF0L),
                 Arguments.of(PType.U32, new int[]{0xFFFF_FFF0, 0xFFFF_FFF0}, 0xFFFF_FFF0L));
+    }
+
+    /// A constant fixed-size list (#862) is Rust's list scalar, one element scalar per slot; a
+    /// list that differs in any slot, floats by raw bits, is no constant.
+    @Nested
+    class FixedSizeListRun {
+
+        private static final DType.FixedSizeList U8X2 = new DType.FixedSizeList(DTypes.U8, 2, false);
+
+        @Test
+        void equalLists_areAListScalarOfTheirElements() {
+            // Given
+            FixedSizeListData data = new FixedSizeListData(new byte[]{(byte) 230, 7, (byte) 230, 7, (byte) 230, 7}, 3);
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(U8X2, data);
+
+            // Then
+            assertThat(result).contains(ProtoScalarValue.ofListValue(new ProtoListValue(List.of(
+                    ProtoScalarValue.ofUint64Value(230L), ProtoScalarValue.ofUint64Value(7L)))));
+        }
+
+        @Test
+        void listsDifferingInOneSlot_areNoConstant() {
+            // Given
+            FixedSizeListData data = new FixedSizeListData(new byte[]{1, 7, 1, 8}, 2);
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(U8X2, data);
+
+            // Then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void floatsCompareByRawBits() {
+            // Given: 0.0 and -0.0 are equal as doubles, not as bits
+            DType.FixedSizeList f64x1 = new DType.FixedSizeList(DTypes.F64, 1, false);
+            FixedSizeListData data = new FixedSizeListData(new double[]{0.0, -0.0}, 2);
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(f64x1, data);
+
+            // Then
+            assertThat(result).isEmpty();
+        }
+
+        /// Every element carrier the switch reads, each slot widened as a flat constant is.
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("elementCarriers")
+        void eachPrimitiveCarrier_buildsItsElementScalars(PType ptype, Object twoLists, List<ProtoScalarValue> expected) {
+            // Given
+            DType.FixedSizeList dtype = new DType.FixedSizeList(new DType.Primitive(ptype, false), 2, false);
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(dtype, new FixedSizeListData(twoLists, 2));
+
+            // Then
+            assertThat(result).contains(ProtoScalarValue.ofListValue(new ProtoListValue(expected)));
+        }
+
+        static Stream<Arguments> elementCarriers() {
+            return Stream.of(
+                    Arguments.of(PType.I8, new byte[]{-1, 2, -1, 2},
+                            List.of(ProtoScalarValue.ofInt64Value(-1L), ProtoScalarValue.ofInt64Value(2L))),
+                    Arguments.of(PType.U16, new short[]{(short) 0xFFF0, 1, (short) 0xFFF0, 1},
+                            List.of(ProtoScalarValue.ofUint64Value(0xFFF0L), ProtoScalarValue.ofUint64Value(1L))),
+                    Arguments.of(PType.I32, new int[]{-5, 6, -5, 6},
+                            List.of(ProtoScalarValue.ofInt64Value(-5L), ProtoScalarValue.ofInt64Value(6L))),
+                    Arguments.of(PType.U32, new int[]{0xFFFF_FFF0, 1, 0xFFFF_FFF0, 1},
+                            List.of(ProtoScalarValue.ofUint64Value(0xFFFF_FFF0L), ProtoScalarValue.ofUint64Value(1L))),
+                    Arguments.of(PType.I64, new long[]{-7L, 8L, -7L, 8L},
+                            List.of(ProtoScalarValue.ofInt64Value(-7L), ProtoScalarValue.ofInt64Value(8L))),
+                    Arguments.of(PType.F32, new float[]{1.5f, -0.0f, 1.5f, -0.0f},
+                            List.of(ProtoScalarValue.ofF32Value(1.5f), ProtoScalarValue.ofF32Value(-0.0f))),
+                    Arguments.of(PType.F64, new double[]{2.5, 3.0, 2.5, 3.0},
+                            List.of(ProtoScalarValue.ofF64Value(2.5), ProtoScalarValue.ofF64Value(3.0))));
+        }
+
+        @Test
+        void sizeZeroLists_areAnEmptyListScalar() {
+            // Given: Rust's check_fixed_size_list_constant takes lists of size 0 as all equal
+            DType.FixedSizeList empty = new DType.FixedSizeList(DTypes.U8, 0, false);
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(empty, new FixedSizeListData(new byte[0], 3));
+
+            // Then
+            assertThat(result).contains(ProtoScalarValue.ofListValue(new ProtoListValue(List.of())));
+        }
+
+        /// Elements not exactly `outerLen * fixedSize` long once crashed the writer with a raw
+        /// index exception; they are no constant, and the normal pipeline handles them.
+        @ParameterizedTest(name = "{0} elements")
+        @ValueSource(ints = {1, 5, 6})
+        void elementsOfTheWrongLength_areNoConstant(int length) {
+            // Given: two lists of size 2 need 4 elements
+            byte[] elements = new byte[length];
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(U8X2, new FixedSizeListData(elements, 2));
+
+            // Then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void nullableListsAllValid_areTheListScalar() {
+            // Given
+            DType.FixedSizeList nullable = new DType.FixedSizeList(DTypes.U8, 2, true);
+            NullableData data = new NullableData(new FixedSizeListData(new byte[]{1, 2, 1, 2}, 2), new boolean[]{true, true});
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(nullable, data);
+
+            // Then
+            assertThat(result).contains(ProtoScalarValue.ofListValue(new ProtoListValue(List.of(
+                    ProtoScalarValue.ofUint64Value(1L), ProtoScalarValue.ofUint64Value(2L)))));
+        }
+
+        @Test
+        void nullableListsAllNull_areANullScalar() {
+            // Given
+            DType.FixedSizeList nullable = new DType.FixedSizeList(DTypes.UTF8, 2, true);
+            NullableData data = new NullableData(new FixedSizeListData(new String[4], 2), new boolean[]{false, false});
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(nullable, data);
+
+            // Then
+            assertThat(result).contains(ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE));
+        }
+
+        @Test
+        void nullableListsPartlyNull_areNoConstant() {
+            // Given: Rust's constant check refuses a fixed-size list with nulls
+            DType.FixedSizeList nullable = new DType.FixedSizeList(DTypes.U8, 2, true);
+            NullableData data = new NullableData(new FixedSizeListData(new byte[]{1, 2, 1, 2}, 2), new boolean[]{true, false});
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(nullable, data);
+
+            // Then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void allNullListsOfVariants_areNoConstant() {
+            // Given: Rust's supports_constant_detection excludes variant elements
+            DType.FixedSizeList variants = new DType.FixedSizeList(new DType.Variant(true), 1, true);
+            NullableData data = new NullableData(new FixedSizeListData(new Object[2], 2), new boolean[]{false, false});
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(variants, data);
+
+            // Then
+            assertThat(result).isEmpty();
+        }
     }
 }
