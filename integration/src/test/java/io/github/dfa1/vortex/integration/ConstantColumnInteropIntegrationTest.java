@@ -69,6 +69,9 @@ class ConstantColumnInteropIntegrationTest {
                         (IntFunction<Object>) row -> 42L),
                 Arguments.of("all-null i32", Field.nullable("v", new ArrowType.Int(32, true)), DTypes.I32.asNullable(),
                         (IntFunction<Object>) row -> null),
+                // #852: every row of a null column is null, one constant as Rust writes it
+                Arguments.of("null column", Field.nullable("v", ArrowType.Null.INSTANCE), new DType.Null(true),
+                        (IntFunction<Object>) row -> null),
                 Arguments.of("constant string", Field.notNullable("v", ArrowType.Utf8.INSTANCE), DTypes.UTF8,
                         (IntFunction<Object>) row -> "same"),
                 Arguments.of("constant until the last batch", Field.notNullable("v", new ArrowType.Int(64, true)),
@@ -155,6 +158,10 @@ class ConstantColumnInteropIntegrationTest {
 
     /// One batch in the carrier Java's writer takes for `dtype`.
     private static Object javaBatch(DType dtype, IntFunction<Object> value, int first) {
+        if (dtype instanceof DType.Null) {
+            // a null column's carrier is any array of its length, as ArrowImport gives it
+            return new long[BATCH_ROWS];
+        }
         if (dtype.equals(DTypes.UTF8)) {
             String[] strings = new String[BATCH_ROWS];
             for (int i = 0; i < BATCH_ROWS; i++) {

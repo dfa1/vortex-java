@@ -303,7 +303,7 @@ class VortexWriterTest {
     @Test
     void writeChunk_nullColumn_writesWithTheDefaultEncoders(@TempDir Path tmp) throws IOException {
         // Given: a null column used to fail with "no encoder for dtype: Null" unless the caller
-        // passed a NullEncodingEncoder; Rust's canonical null array needs no option
+        // passed a NullEncodingEncoder; Rust writes it as one null constant (#852) and needs no option
         var schema = new DType.Struct(List.of(ColumnName.of("n")), List.of(new DType.Null(true)), false);
         Path file = tmp.resolve("null.vtx");
 
@@ -316,7 +316,7 @@ class VortexWriterTest {
         // Then
         try (VortexReader reader = VortexReader.open(file)) {
             assertThat(reader.layout().rowCount()).isEqualTo(3);
-            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_NULL);
+            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_CONSTANT);
         }
     }
 

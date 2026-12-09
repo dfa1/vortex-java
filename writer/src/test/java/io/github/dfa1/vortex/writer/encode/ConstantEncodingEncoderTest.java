@@ -571,6 +571,29 @@ class ConstantEncodingEncoderTest {
                 Arguments.of(PType.U32, new int[]{0xFFFF_FFF0, 0xFFFF_FFF0}, 0xFFFF_FFF0L));
     }
 
+    /// #852: a null column is one null constant, as Rust's ConstantStrategy writes it; an empty
+    /// batch has no value yet.
+    @Nested
+    class NullRun {
+
+        @ParameterizedTest(name = "{0} rows")
+        @ValueSource(ints = {0, 1, 3_000})
+        void aNullColumn_isANullScalarOnceItHasRows(int rows) {
+            // Given
+            long[] data = new long[rows];
+
+            // When
+            var result = ConstantEncodingEncoder.runScalar(new DType.Null(true), data);
+
+            // Then
+            if (rows == 0) {
+                assertThat(result).isEmpty();
+            } else {
+                assertThat(result).contains(ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE));
+            }
+        }
+    }
+
     /// A constant fixed-size list (#862) is Rust's list scalar, one element scalar per slot; a
     /// list that differs in any slot, floats by raw bits, is no constant.
     @Nested
