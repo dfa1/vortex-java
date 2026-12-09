@@ -330,14 +330,16 @@ public final class CascadingCompressor {
     }
 
     /// Whether a nullable column of `dtype` carries its validity as a child of its own encoding, as
-    /// Rust's `StructArray`, `ListArray`, `MapArray` (in its entries) and `DecimalArray` do, rather
-    /// than in a `vortex.masked` wrapper (#648, #646), and as its text encodings do (FSST on its codes, OnPair, VarBinView,
-    /// a dictionary's null entry).
+    /// Rust's `StructArray`, `ListArray`, `FixedSizeListArray`, `MapArray` (in its entries),
+    /// `BoolArray` and `DecimalArray` do, rather than in a `vortex.masked` wrapper (#648, #646,
+    /// #854), and as its text encodings do (FSST on its codes, OnPair, VarBinView, a dictionary's
+    /// null entry).
     ///
     /// @param dtype the column's dtype
-    /// @return `true` for a struct, a list, a map, a decimal, utf8 or binary
+    /// @return `true` for a struct, a list, a fixed-size list, a map, a bool, a decimal, utf8 or binary
     public static boolean carriesValidity(DType dtype) {
         return dtype instanceof DType.Struct || dtype instanceof DType.List || dtype instanceof DType.Map
+                || dtype instanceof DType.FixedSizeList || dtype instanceof DType.Bool
                 || dtype instanceof DType.Decimal
                 || dtype instanceof DType.Utf8 || dtype instanceof DType.Binary;
     }
@@ -461,6 +463,12 @@ public final class CascadingCompressor {
     }
 
     private EncodeResult encodeArray(DType dtype, Object data, EncodeContext ctx, ArrayAndStats input) {
+        if (dtype instanceof DType.Bool && data instanceof NullableData nullable) {
+            return encodeNullableBool(nullable, ctx);
+        }
+        if (dtype instanceof DType.FixedSizeList && data instanceof NullableData nullable) {
+            return encodeNullableFixedSizeList(dtype, nullable, ctx);
+        }
         if (keepsValidity(dtype) && data instanceof NullableData nullable) {
             return encodeNullablePrimitive(dtype, nullable, ctx, input);
         }
@@ -972,6 +980,53 @@ public final class CascadingCompressor {
         return encodeChoice(choice, dtype, input, ctx);
     }
 
+    /// A nullable bool as Rust's `compress_leaf` writes it (#854): an all-null one a null constant,
+    /// one whose valid rows hold one value a masked constant when that is smaller, and any other a
+    /// `vortex.bool` with its validity as a compressed child, as no bool scheme takes a nullable
+    /// array.
+    ///
+    /// One without a null is Rust's all-valid array: a bare constant or a `vortex.bool` without a
+    /// validity child, but still out of reach of the bool schemes, which match its nullable dtype
+    /// no more than they match one with nulls.
+    private EncodeResult encodeNullableBool(NullableData data, EncodeContext ctx) {
+        boolean[] validity = data.validity();
+        if (MaskedEncodingEncoder.isNullConstant(validity, ctx)) {
+            return MaskedEncodingEncoder.nullConstant();
+        }
+        boolean allValid = data.nullCount() == 0;
+        boolean[] valid = (boolean[]) data.validValues();
+        if (validity.length > 0 && ctx.allowedCascading() > 0 && !ctx.sample()
+                && !ctx.excluded().contains(EncodingId.VORTEX_CONSTANT)
+                && SimdOperationsSupport.preferred().allEqual(valid)) {
+            EncodeResult constant = new ConstantEncodingEncoder().encode(DTypes.BOOL, valid, ctx);
+            // compress_as_constant keeps the canonical array unless the constant is smaller
+            if (constant.buffers().getFirst().byteSize() < (validity.length + 7) / 8) {
+                return allValid ? constant : MaskedEncodingEncoder.masked(constant, validity, ctx);
+            }
+        }
+        EncodeResult bool = CANONICAL_BOOL.encode(DTypes.BOOL, data.values(), ctx);
+        // no bounds over the values under a null, which are filler: the writer's fallback bounds
+        // the valid rows, as the masked path did
+        bool = new EncodeResult(bool.rootNode(), bool.encodedBuffers(), null, null);
+        return allValid ? bool : bool.withValidity(validity, ctx);
+    }
+
+    /// A nullable fixed-size list keeps its validity as its own last child, as Rust's
+    /// `FixedSizeListArray` does (#854); an all-null one is a null constant.
+    private EncodeResult encodeNullableFixedSizeList(DType dtype, NullableData data, EncodeContext ctx) {
+        if (MaskedEncodingEncoder.isNullConstant(data.validity(), ctx)) {
+            return MaskedEncodingEncoder.nullConstant();
+        }
+        EncodeResult values = encodeWithCtx(dtype.withNullable(false), data.values(), ctx);
+        if (!values.rootNode().encodingId().equals(EncodingId.VORTEX_FIXED_SIZE_LIST)) {
+            // ponytail: values another encoding took (a constant) stay masked, where Rust never
+            // takes a constant for a fixed-size list with nulls and writes the dense list with its
+            // validity (compress_fsl_dense); revisit with the elements' cascade (#855)
+            return new MaskedEncodingEncoder().encode(dtype, data, ctx);
+        }
+        return values.withValidity(data.validity(), ctx);
+    }
+
     /// The winner of a selection and the size it was scored at on the sample (or its estimate).
     ///
     /// @param encoder   the winning encoder, or `null` when none beat the baseline
@@ -1287,8 +1342,8 @@ public final class CascadingCompressor {
     /// Encodes a child of a struct or list. A nullable child arrives as `NullableData(values,
     /// validity)`, not the dense array (`String[]`, `byte[][]`, ...) the per-dtype dispatch
     /// expects. A nullable primitive keeps its validity in the encoding that stores its values and
-    /// a nullable struct or list carries it as a child of its own, so those recurse; any other
-    /// nullable child is masked.
+    /// a nullable column of a type [#carriesValidity(DType)] names carries it as a child of its
+    /// own, so those recurse; any other nullable child is masked.
     private EncodeResult encodeChild(DType dtype, Object data, EncodeContext ctx) {
         boolean masked = data instanceof NullableData && !(dtype instanceof DType.Extension)
                 && !carriesValidity(dtype) && !keepsValidity(dtype);

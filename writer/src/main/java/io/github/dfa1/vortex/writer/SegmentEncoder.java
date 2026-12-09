@@ -330,7 +330,8 @@ final class SegmentEncoder {
         }
         // With cascading on, a nullable primitive column goes to the compressor, which keeps the
         // validity in the encoding that stores the values, as Rust does (#604)
-        // and so does a nullable struct, list or text column, which carry it as a child of their own (#648)
+        // and so does every column CascadingCompressor.carriesValidity names (struct, list, bool,
+        // text, ...), which carry it as a child of their own (#648, #854)
         boolean keepsValidity = options.allowedCascading() > 0
                 && (CascadingCompressor.keepsValidity(dtype) || CascadingCompressor.carriesValidity(dtype));
         if (encodingOverride == null
@@ -374,7 +375,8 @@ final class SegmentEncoder {
     }
 
     /// The encoder a column with a [ColumnEncoding] override is written with: the cascade over the
-    /// column's candidates only, wrapping nullable data in `vortex.masked` as the default path does.
+    /// column's candidates only, wrapping nullable data in `vortex.masked` where the default path
+    /// does.
     ///
     /// @throws IllegalArgumentException if this writer has no encoder for one of the encodings
     private EncodingEncoder buildColumnEncoder(ColumnName column, ColumnEncoding encoding) {
@@ -414,8 +416,8 @@ final class SegmentEncoder {
                 // value cascade, which reads ctx.registry()) sees only them.
                 EncodeContext columnCtx = EncodeContext.ofDepth(options.allowedCascading(), ctx.arena(),
                         registry, editionExcluded).withTrace(ctx.trace());
-                // a decimal, struct, list or text column keeps its validity in its own encoding, as on
-                // the default path
+                // a column CascadingCompressor.carriesValidity names keeps its validity in its own
+                // encoding, as on the default path
                 boolean masked = data instanceof NullableData && !(dtype instanceof DType.Extension)
                         && !(options.allowedCascading() > 0 && CascadingCompressor.carriesValidity(dtype));
                 if (masked) {
