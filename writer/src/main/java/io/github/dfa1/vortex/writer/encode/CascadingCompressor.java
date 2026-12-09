@@ -518,8 +518,17 @@ public final class CascadingCompressor {
         // subseconds) are recursively compressed rather than stored as raw primitives. Honor the
         // excluded set so spliceResult's notApplicable retry can rotate to the next accepting
         // encoding (e.g. DateTimePartsEncoding → ExtEncoding for a date, or an all-null chunk).
-        if (dtype instanceof DType.Extension) {
-            return encodeExtension(dtype, data, ctx);
+        if (dtype instanceof DType.Extension ext) {
+            EncodingId scheme = findPrimitiveEncoding(dtype, ctx.excluded()).encodingId();
+            if (!scheme.equals(EncodingId.VORTEX_EXT) && constantStorage(ext, data, ctx)) {
+                // Rust's constant check takes a constant before any scheme and, when the constant
+                // is not smaller (a one-row zone table), leaves the array to its storage: no
+                // vortex.datetimeparts competes (#849). vortex.ext takes the plain timestamps,
+                // not the Parquet importer's pre-split carrier.
+                Object storageData = data instanceof DateTimePartsData parts ? parts.timestamps() : data;
+                return withoutExtAroundConstant(encodeExtension(dtype, storageData, ctx.withExcluded(scheme)));
+            }
+            return withoutExtAroundConstant(encodeExtension(dtype, data, ctx));
         }
         if (dtype instanceof DType.Decimal decimal) {
             return encodeDecimal(decimal, data, ctx);
@@ -702,6 +711,39 @@ public final class CascadingCompressor {
             plain += (n + 7) / 8;
         }
         return plain;
+    }
+
+    /// Rust's `is_constant_for_compression` on an extension array: its valid storage values are
+    /// all equal. Never on a sample, as a constant sample says nothing of the array.
+    private static boolean constantStorage(DType.Extension dtype, Object data, EncodeContext ctx) {
+        if (ctx.sample() || ctx.excluded().contains(EncodingId.VORTEX_CONSTANT)
+                || !(dtype.storageDType() instanceof DType.Primitive storage)) {
+            return false;
+        }
+        Object values = data instanceof NullableData nullable ? nullable.validValues() : data;
+        if (values instanceof DateTimePartsData parts) {
+            values = parts.timestamps();
+        }
+        return RowCount.of(values) > 0 && SimdOperationsSupport.preferred().allEqual(values, storage.ptype());
+    }
+
+    /// Rust's `choose_and_compress` checks the extension array itself for a constant before any
+    /// scheme (`is_constant_for_compression` compares the storage), so a constant extension column,
+    /// masked or not, is a bare `vortex.constant` of the extension dtype, never a `vortex.ext`
+    /// around one (#849: a zone table's min of a one-day date column).
+    private static EncodeResult withoutExtAroundConstant(EncodeResult result) {
+        EncodeNode root = result.rootNode();
+        if (!root.encodingId().equals(EncodingId.VORTEX_EXT)) {
+            return result;
+        }
+        EncodeNode storage = root.children()[0];
+        boolean constant = storage.encodingId().equals(EncodingId.VORTEX_CONSTANT)
+                || (storage.encodingId().equals(EncodingId.VORTEX_MASKED)
+                && storage.children()[0].encodingId().equals(EncodingId.VORTEX_CONSTANT));
+        if (!constant) {
+            return result;
+        }
+        return new EncodeResult(storage, result.encodedBuffers(), result.statsMin(), result.statsMax());
     }
 
     /// Rust 0.96's `compress_canonical` for an extension array (`compressor/cascade.rs`): an
