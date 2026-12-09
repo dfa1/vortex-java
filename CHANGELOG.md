@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Every dictionary keeps delta and zigzag off its codes and run-end and RLE off its values, as vortex does. ([#809](https://github.com/dfa1/vortex-java/issues/809))
 ### Fixed
+- An extension's storage is compressed at the write's cascade depth instead of one level below, as vortex does, so a timestamp column gets the encodings vortex writes. ([#861](https://github.com/dfa1/vortex-java/issues/861))
 - A constant temporal array, such as a zone table's min of one date, is written as a bare `vortex.constant` and a timestamp that is constant never splits into `vortex.datetimeparts`, as vortex writes them. ([#849](https://github.com/dfa1/vortex-java/issues/849))
 - The validity of a masked array and of a nullable struct or list, and the values of a bool column, are compressed with Rust's bool schemes and estimates, so they get the encoding vortex writes. ([#828](https://github.com/dfa1/vortex-java/issues/828))
 - A null column writes with the default encoders; it failed with "no encoder for dtype: Null" unless the caller passed a `NullEncodingEncoder`. ([#840](https://github.com/dfa1/vortex-java/issues/840))
