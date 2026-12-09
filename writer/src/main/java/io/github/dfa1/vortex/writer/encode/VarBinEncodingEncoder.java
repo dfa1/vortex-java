@@ -1,10 +1,12 @@
 package io.github.dfa1.vortex.writer.encode;
 
+import io.github.dfa1.vortex.core.compute.PrimitiveArrays;
 import io.github.dfa1.vortex.core.compute.Utf8Order;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.VortexFormat;
+import io.github.dfa1.vortex.core.proto.ProtoPType;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.proto.ProtoVarBinMetadata;
 
@@ -14,6 +16,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 /// Write-only encoder for `vortex.varbin`.
 public final class VarBinEncodingEncoder implements EncodingEncoder {
@@ -81,7 +84,7 @@ public final class VarBinEncodingEncoder implements EncodingEncoder {
             }
         }
 
-        byte[] metaBytes = new ProtoVarBinMetadata(io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(PType.I64.ordinal())).encode();
+        byte[] metaBytes = new ProtoVarBinMetadata(ProtoPType.fromValue(PType.I64.ordinal())).encode();
 
         MinMax stats = textMinMax(dtype, data, rows);
         ProtoScalarValue statsMin = stats != null ? stats.min() : null;
@@ -91,6 +94,44 @@ public final class VarBinEncodingEncoder implements EncodingEncoder {
         EncodeNode root = new EncodeNode(EncodingId.VORTEX_VARBIN, MemorySegment.ofArray(metaBytes),
                 new EncodeNode[]{offsetsNode}, new int[]{0});
         return new EncodeResult(root, List.of(EncodedBuffer.bytes(bytesBuf), EncodedBuffer.of(offsetsBuf, PType.I64)), statsMin, statsMax);
+    }
+
+    /// Rust's `VarBinScheme` (`schemes/binary/varbin.rs`): the offsets, narrowed to the smallest
+    /// type that holds the last one, are a child the cascade compresses, where [#encode] keeps
+    /// them plain i64; a nullable array's validity follows as a compressed child (#850).
+    @Override
+    public CascadeStep encodeCascade(DType dtype, Object data, EncodeContext ctx) {
+        Object values = data instanceof NullableData nullable ? nullable.values() : data;
+        VarBinBytes.Rows rows = VarBinBytes.toContiguous(values);
+        // ponytail: past 2 GB of row bytes the offsets stay plain i64, as encode writes them
+        if (ctx.allowedCascading() == 0 || rows == null) {
+            return CascadeStep.terminal(encode(dtype, data, ctx));
+        }
+        if (data instanceof NullableData nullable) {
+            return cascadeStep(rows, ZoneMapStats.of(dtype.withNullable(false), nullable), ctx)
+                    .withValidity(nullable.validity(), ctx);
+        }
+        return cascadeStep(rows, textMinMax(dtype, data, rows), ctx);
+    }
+
+    private static CascadeStep cascadeStep(VarBinBytes.Rows rows, MinMax stats, EncodeContext ctx) {
+        int n = rows.count();
+        int totalBytes = rows.offsets()[n];
+        MemorySegment bytesBuf = ctx.arena().allocate(totalBytes > 0 ? totalBytes : 1);
+        MemorySegment.copy(rows.bytes(), 0, bytesBuf, ValueLayout.JAVA_BYTE, 0, totalBytes);
+        PType offsetsPType = PType.narrowestUnsigned(totalBytes);
+        byte[] metaBytes = new ProtoVarBinMetadata(ProtoPType.fromValue(offsetsPType.ordinal())).encode();
+        EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_VARBIN, MemorySegment.ofArray(metaBytes),
+                new EncodeNode[]{null}, new int[]{0});
+        // Rust rebuilds the VarBinArray around the compressed offsets, which validates them and
+        // keeps the checked facts as stats: sorted, from the first offset to the last
+        NodeStats offsetsStats = new NodeStats(ProtoScalarValue.ofUint64Value(0L),
+                ProtoScalarValue.ofUint64Value((long) totalBytes), null, true, null, null, null, null);
+        return new CascadeStep(partialRoot, List.of(EncodedBuffer.bytes(bytesBuf)),
+                List.of(new ChildSlot(new DType.Primitive(offsetsPType, false),
+                        PrimitiveArrays.fromIntsArray(rows.offsets(), offsetsPType, EncodingId.VORTEX_VARBIN), 0, Set.of(),
+                        offsetsStats)),
+                stats != null ? stats.min() : null, stats != null ? stats.max() : null, true);
     }
 
     /// Computes the serialized min/max string [ProtoScalarValue] pair for a string array, skipping
