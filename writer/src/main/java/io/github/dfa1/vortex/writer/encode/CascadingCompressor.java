@@ -1100,8 +1100,13 @@ public final class CascadingCompressor {
     /// Derives the context a child slot is filled under: one cascade level deeper, with the slot's
     /// own exclusions unioned in. Both the sample measurement and the real encode go through here,
     /// so a child can never be measured under one exclusion policy and encoded under another.
+    /// An extension's storage is the exception: Rust compresses it from a fresh root
+    /// (`compress_extension_storage`), and an extension is only ever reached at the depth the
+    /// cascade started from, so its storage keeps that depth rather than losing a level to the
+    /// `vortex.ext` wrapper (#861).
     private static EncodeContext childContext(EncodeContext ctx, EncodingEncoder parent, ChildSlot slot) {
-        return ctx.withDecrementedDepth().withExcluded(slot.excluded())
+        EncodeContext next = parent.encodingId().equals(EncodingId.VORTEX_EXT) ? ctx : ctx.withDecrementedDepth();
+        return next.withExcluded(slot.excluded())
                 .withTrace(ctx.trace().child(parent.encodingId(), slot.parentChildIdx()));
     }
 

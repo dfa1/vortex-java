@@ -1045,6 +1045,30 @@ class CascadingCompressorTest {
             assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_MASKED);
             assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
         }
+
+        /// #861: at depth 1 the storage child ran with the cascade exhausted and missed the masked
+        /// constant (`vortex.ext(vortex.dict(...))`); Rust compresses it from a fresh root.
+        @Test
+        void nullableConstantTimestamp_atDepthOne_isStillAMaskedConstant() {
+            // Given
+            long[] micros = new long[5000];
+            boolean[] validity = new boolean[micros.length];
+            Arrays.fill(micros, ZONE_BOUNDS[0]);
+            for (int i = 0; i < validity.length; i++) {
+                validity[i] = i % 10 != 0;
+            }
+            List<EncodingEncoder> codecs = new ArrayList<>(CODECS);
+            codecs.add(new DictEncodingEncoder());
+            CascadingCompressor sut = new CascadingCompressor(codecs);
+
+            // When
+            EncodeResult result = sut.encode(TimestampDtype.of(TimeUnit.Microseconds, null, true),
+                    new NullableData(micros, validity), EncodeContext.ofDepth(1, Arena.ofAuto(), toRegistry(codecs)));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_MASKED);
+            assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        }
     }
 
     @Nested
