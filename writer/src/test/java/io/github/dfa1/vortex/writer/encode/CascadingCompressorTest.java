@@ -31,6 +31,7 @@ import io.github.dfa1.vortex.writer.WriteRegistry;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
@@ -1000,6 +1001,49 @@ class CascadingCompressorTest {
 
             // Then
             assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_EXT);
+        }
+
+        /// Rust checks an extension array for a constant before any scheme (#849): a constant that
+        /// pays is a bare `vortex.constant`, one that does not (one row) is left to its storage, so
+        /// `vortex.datetimeparts` never competes. The Parquet importer's carrier takes the same
+        /// path, unwrapped to its timestamps.
+        @ParameterizedTest(name = "{0} rows, carrier {1}")
+        @CsvSource({"1, false, vortex.ext", "1, true, vortex.ext", "5000, false, vortex.constant",
+                "5000, true, vortex.constant"})
+        void constantTimestamp_isCheckedBeforeDatetimeparts(int rows, boolean carrier, String expected) {
+            // Given
+            long[] micros = new long[rows];
+            Arrays.fill(micros, ZONE_BOUNDS[0]);
+            Object data = carrier ? new DateTimePartsData(micros, false) : micros;
+            CascadingCompressor sut = new CascadingCompressor(CODECS);
+
+            // When
+            EncodeResult result = sut.encode(TS, data, extCtx());
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.parse(expected));
+            assertThat(result.rootNode().children()).noneMatch(
+                    child -> child.encodingId().equals(EncodingId.VORTEX_DATETIMEPARTS));
+        }
+
+        @Test
+        void nullableConstantTimestamp_isAMaskedConstantWithNoExt() {
+            // Given — valid rows all one value, every 10th row null
+            long[] micros = new long[5000];
+            boolean[] validity = new boolean[micros.length];
+            Arrays.fill(micros, ZONE_BOUNDS[0]);
+            for (int i = 0; i < validity.length; i++) {
+                validity[i] = i % 10 != 0;
+            }
+            CascadingCompressor sut = new CascadingCompressor(CODECS);
+
+            // When
+            EncodeResult result = sut.encode(TimestampDtype.of(TimeUnit.Microseconds, null, true),
+                    new NullableData(micros, validity), extCtx());
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_MASKED);
+            assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
         }
     }
 
