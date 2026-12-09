@@ -15,7 +15,7 @@ import java.util.function.IntBinaryOperator;
 /// @param inner  underlying int array
 /// @param offset starting index into `inner`
 public record OffsetIntArray(DType dtype, long length, IntArray inner, long offset)
-        implements IntArray {
+        implements IntArray, OffsetView {
 
     @Override
     public int getInt(long i) {

@@ -15,7 +15,7 @@ import java.util.function.DoubleBinaryOperator;
 /// @param inner  underlying double array
 /// @param offset starting index into `inner`
 public record OffsetDoubleArray(DType dtype, long length, DoubleArray inner, long offset)
-        implements DoubleArray {
+        implements DoubleArray, OffsetView {
 
     @Override
     public double getDouble(long i) {

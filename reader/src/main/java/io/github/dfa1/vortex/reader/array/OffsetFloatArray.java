@@ -12,7 +12,7 @@ import java.lang.foreign.SegmentAllocator;
 /// @param inner  underlying float array
 /// @param offset starting index into `inner`
 public record OffsetFloatArray(DType dtype, long length, FloatArray inner, long offset)
-        implements FloatArray {
+        implements FloatArray, OffsetView {
 
     @Override
     public float getFloat(long i) {

@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.core.model;
 
+import java.time.temporal.ChronoUnit;
+
 /// Time unit for timestamp values. Ordinals match Rust's `TimeUnit` enum.
 public enum TimeUnit {
     /// Nanoseconds — ordinal 0.
@@ -40,6 +42,19 @@ public enum TimeUnit {
             case Milliseconds -> 1_000L;
             case Seconds -> 1L;
             case Days -> throw new IllegalArgumentException("Days cannot be split");
+        };
+    }
+
+    /// Returns the [ChronoUnit] of the same length.
+    ///
+    /// @return the matching `java.time` unit
+    public ChronoUnit chronoUnit() {
+        return switch (this) {
+            case Nanoseconds -> ChronoUnit.NANOS;
+            case Microseconds -> ChronoUnit.MICROS;
+            case Milliseconds -> ChronoUnit.MILLIS;
+            case Seconds -> ChronoUnit.SECONDS;
+            case Days -> ChronoUnit.DAYS;
         };
     }
 }

@@ -319,7 +319,7 @@ class VortexReaderDecodeChunkTest {
     // A NESTED struct column "s" (a vortex.struct under the root struct) with two I64 fields x, y,
     // stored as ONE full-range subtree beside the per-chunk column "a" [2, 3, 2]. collectFlats treats
     // the whole struct subtree as a single full-range chunk source, so the scan decodes it once as a
-    // StructArray and slices it per window — the ScanIterator.sliceArray StructArray branch that no
+    // StructArray and slices it per window — the SlicedArrays.slice StructArray branch that no
     // primitive-only file reaches.
     private static final long[] NESTED_X = {1000, 1001, 1002, 1003, 1004, 1005, 1006};
     private static final long[] NESTED_Y = {2000, 2001, 2002, 2003, 2004, 2005, 2006};
@@ -337,7 +337,7 @@ class VortexReaderDecodeChunkTest {
         var streamedY = new ArrayList<Long>();
 
         // When streaming the whole scan — "s" is decoded once over the full range then sliced into
-        // each merged-grid window {0,2,5,7} via ScanIterator.sliceArray's StructArray arm, which
+        // each merged-grid window {0,2,5,7} via SlicedArrays.slice's StructArray arm, which
         // recursively slices each field into the window.
         try (var reader = VortexReader.open(file, registry());
                 var iter = reader.scan(ScanOptions.all())) {
@@ -357,7 +357,7 @@ class VortexReaderDecodeChunkTest {
     }
 
     // A per-chunk column "a" [3, 2] beside a full-range vortex.null flat "n" that the scan
-    // must slice into windows of 3 and 2 rows. Before #247 sliceArray had no NullArray case
+    // must slice into windows of 3 and 2 rows. Before #247 the slice had no NullArray case
     // and threw on the second window.
     private static final long[] NULL_COL_A_ROWS = {3, 2};
     private static final long[][] NULL_COL_A = {{10, 11, 12}, {13, 14}};
@@ -366,7 +366,7 @@ class VortexReaderDecodeChunkTest {
     void scan_sharedNullColumn_slicesNullArrayPerWindow(@TempDir Path tmp) throws Exception {
         // Given — "a" chunked [3,2], "n" a single full-range flat with vortex.null encoding.
         // The reader decodes "n" once as NullArray(5) then slices it per scan window;
-        // without #247 the NullArray case was absent from sliceArray and the second window threw.
+        // without #247 the NullArray case was absent from SlicedArrays.slice and the second window threw.
         Path file = writeNullColumnFile(tmp);
         var windowSizes = new ArrayList<Long>();
         var streamedA = new ArrayList<Long>();
@@ -930,7 +930,7 @@ class VortexReaderDecodeChunkTest {
     }
 
     /// Layout for the null-column file: "a" chunked over aSegs/aRows, "n" a single full-range
-    /// flat over nullSegIdx — the shared / slice-offset shape that triggers sliceArray for "n".
+    /// flat over nullSegIdx — the shared / slice-offset shape that triggers SlicedArrays.slice for "n".
     private static ByteBuffer buildNullColumnLayout(int[] aSegs, long[] aRows, long total, int nullSegIdx) {
         var fbb = new FbsBuilder(512);
         int chunkedA = buildChunkedColumn(fbb, aSegs, aRows, total);

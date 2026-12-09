@@ -17,7 +17,7 @@ import java.util.function.IntConsumer;
 /// @param inner  underlying VarBin array
 /// @param offset starting row index into `inner`
 public record VarBinSlicedArray(DType dtype, long length, VarBinArray inner, long offset)
-        implements VarBinArray {
+        implements VarBinArray, OffsetView {
 
     @Override
     public MemorySegment bytesSegment() {
