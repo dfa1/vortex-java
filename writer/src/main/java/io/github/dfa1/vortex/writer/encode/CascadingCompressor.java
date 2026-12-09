@@ -505,6 +505,16 @@ public final class CascadingCompressor {
                 return encodeListView(listDtype, view, validity, ctx);
             }
         }
+        // Rust's compress_fsl_dense: the elements compressed like a column of their own (#855), the
+        // node FixedSizeListEncodingEncoder builds.
+        // ponytail: Rust first takes a chunk of one list as a constant when smaller, and lets
+        // FixedSizeListSparseScheme (a mostly-null list) or a custom scheme compete; neither here
+        if (dtype instanceof DType.FixedSizeList fsl && data instanceof FixedSizeListData list) {
+            EncodeResult elements = encodeChild(fsl.elementType(), list.elements(), ctx);
+            EncodeNode root = new EncodeNode(EncodingId.VORTEX_FIXED_SIZE_LIST, MemorySegment.ofArray(new byte[0]),
+                    new EncodeNode[]{elements.rootNode()}, new int[0]);
+            return new EncodeResult(root, elements.encodedBuffers(), null, null);
+        }
         // Rust's compress_map_array: the entries list view is compressed as one, never turned
         // into a list, and the map keeps its validity in it
         if (dtype instanceof DType.Map map) {
@@ -1017,14 +1027,7 @@ public final class CascadingCompressor {
         if (MaskedEncodingEncoder.isNullConstant(data.validity(), ctx)) {
             return MaskedEncodingEncoder.nullConstant();
         }
-        EncodeResult values = encodeWithCtx(dtype.withNullable(false), data.values(), ctx);
-        if (!values.rootNode().encodingId().equals(EncodingId.VORTEX_FIXED_SIZE_LIST)) {
-            // ponytail: values another encoding took (a constant) stay masked, where Rust never
-            // takes a constant for a fixed-size list with nulls and writes the dense list with its
-            // validity (compress_fsl_dense); revisit with the elements' cascade (#855)
-            return new MaskedEncodingEncoder().encode(dtype, data, ctx);
-        }
-        return values.withValidity(data.validity(), ctx);
+        return encodeWithCtx(dtype.withNullable(false), data.values(), ctx).withValidity(data.validity(), ctx);
     }
 
     /// The winner of a selection and the size it was scored at on the sample (or its estimate).
