@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
@@ -87,6 +88,88 @@ class LazyRunEndSequentialTest {
             }
             assertThat(materialized).isEqualTo(byIndex);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 7", "1, 6", "2, 3", "3, 2", "1, 1"})
+    void materializeInts_matchesPerPositionGetInt(long offset, long length) {
+        // Given — slices that start and end inside runs as well as on their boundaries
+        LazyRunEndIntArray sut = new LazyRunEndIntArray(
+                new DType.Primitive(PType.I32, false), length, intValues(), runEnds(), offset);
+        int[] byIndex = new int[(int) length];
+        for (int i = 0; i < length; i++) {
+            byIndex[i] = sut.getInt(i);
+        }
+
+        // When
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment seg = sut.materialize(arena);
+
+            // Then
+            assertThat(seg.toArray(VortexFormat.LE_INT)).isEqualTo(byIndex);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 7", "1, 6", "2, 3", "3, 2", "1, 1"})
+    void materializeLongs_matchesPerPositionGetLong(long offset, long length) {
+        // Given
+        LazyRunEndLongArray sut = new LazyRunEndLongArray(
+                new DType.Primitive(PType.I64, false), length, longValues(), runEnds(), offset);
+        long[] byIndex = new long[(int) length];
+        for (int i = 0; i < length; i++) {
+            byIndex[i] = sut.getLong(i);
+        }
+
+        // When
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment seg = sut.materialize(arena);
+
+            // Then
+            assertThat(seg.toArray(VortexFormat.LE_LONG)).isEqualTo(byIndex);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, 3", "3, 2", "1, 1"})
+    void materializeShortsAndBytes_stopInsideARun(long offset, long length) {
+        // Given — a slice ending before the last run does
+        LazyRunEndShortArray shorts = new LazyRunEndShortArray(
+                new DType.Primitive(PType.I16, false), length, values(), runEnds(), offset);
+        LazyRunEndByteArray bytes = new LazyRunEndByteArray(
+                new DType.Primitive(PType.I8, false), length, byteValues(), runEnds(), offset);
+
+        // When
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment shortSeg = shorts.materialize(arena);
+            MemorySegment byteSeg = bytes.materialize(arena);
+
+            // Then
+            assertThat(shortSeg.byteSize()).isEqualTo(length * 2);
+            assertThat(byteSeg.byteSize()).isEqualTo(length);
+            for (int i = 0; i < length; i++) {
+                assertThat(shortSeg.getAtIndex(VortexFormat.LE_SHORT, i)).isEqualTo(shorts.getShort(i));
+                assertThat(byteSeg.get(ValueLayout.JAVA_BYTE, i)).isEqualTo(bytes.getByte(i));
+            }
+        }
+    }
+
+    private static IntArray intValues() {
+        ByteBuffer bb = ByteBuffer.allocate(VALUES.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (short v : VALUES) {
+            bb.putInt(v * 100_000);
+        }
+        return new MaterializedIntArray(new DType.Primitive(PType.I32, false), VALUES.length,
+                MemorySegment.ofArray(bb.array()));
+    }
+
+    private static LongArray longValues() {
+        ByteBuffer bb = ByteBuffer.allocate(VALUES.length * 8).order(ByteOrder.LITTLE_ENDIAN);
+        for (short v : VALUES) {
+            bb.putLong(v * 10_000_000_000L);
+        }
+        return new MaterializedLongArray(new DType.Primitive(PType.I64, false), VALUES.length,
+                MemorySegment.ofArray(bb.array()));
     }
 
     private static ShortArray values() {

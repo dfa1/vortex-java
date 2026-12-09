@@ -48,7 +48,9 @@ from decoding run-end, sparse, dictionary and date-time-parts columns sequential
 instead of a binary search per row (#497), OnPair's 16-byte over-copy (#498), bool bitmaps 8 rows
 per step (#499), frame-of-reference added in place (#500) and zero-copy scan windows (#502).
 2 forks per file; green taxi 2025 swings ±4–8 between forks. Re-measured 2026-12-09, `store_sales`
-scans 9.15 ± 0.01 times per second (9.6× the "before").
+scans 11.41 ± 0.01 times per second (12.0× the "before"), up from 9.15 the same day once run-end
+columns fill a run at a time and nullable dictionaries combine their validity bitmaps a byte at a
+time.
 
 | File                                  | Before (scans/s) | Now (scans/s) | Speedup |
 |---------------------------------------|------------------|---------------|---------|

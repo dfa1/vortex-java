@@ -36,13 +36,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -117,6 +120,42 @@ class DictLayoutDecoderTest {
         assertThatThrownBy(() -> decode(2, I32, values, codes))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("out of range for pool validity");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 4, 8})
+    void bothSides_combinePastTheFirstByteAtEveryCodeWidth(int width) {
+        // Given — 1003 rows (not a multiple of 8) over a pool of 37 with random nulls on both sides
+        Random rng = new Random(width);
+        int n = 1003;
+        int poolSize = 37;
+        int[] pool = new int[poolSize];
+        boolean[] poolValid = new boolean[poolSize];
+        for (int v = 0; v < poolSize; v++) {
+            pool[v] = v * 10;
+            poolValid[v] = rng.nextInt(4) != 0;
+        }
+        int[] codes = new int[n];
+        boolean[] codeValid = new boolean[n];
+        boolean[] expected = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            codes[i] = rng.nextInt(poolSize);
+            codeValid[i] = rng.nextInt(5) != 0;
+            expected[i] = codeValid[i] && poolValid[codes[i]];
+        }
+        Array codeArray = switch (width) {
+            case 1 -> byteCodes(codes);
+            case 2 -> shortCodes(codes);
+            case 4 -> intCodes(codes);
+            default -> longCodes(Arrays.stream(codes).asLongStream().toArray());
+        };
+        Array values = new MaskedArray(intPool(pool), boolArray(poolValid));
+
+        // When
+        Array result = decode(n, I32, values, new MaskedArray(codeArray, boolArray(codeValid)));
+
+        // Then
+        assertValidity(assertMasked(result), expected);
     }
 
     @Test

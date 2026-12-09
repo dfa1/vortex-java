@@ -1,7 +1,10 @@
 package io.github.dfa1.vortex.reader.array;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.util.function.LongBinaryOperator;
 
 /// Lazy RunEnd-encoded [ShortArray]. See [LazyRunEndLongArray] for semantics.
@@ -39,6 +42,27 @@ public record LazyRunEndShortArray(DType dtype, long length, ShortArray values, 
                 c.accept(v);
             }
         });
+    }
+
+    /// Fills each run's rows of the output in one loop over a local index, instead of the
+    /// interface default's per-row consumer bumping a shared counter: measured on TPC-DS
+    /// `store_sales`, where run-end columns were a fifth of a full scan.
+    ///
+    /// @param arena allocator for the output segment
+    /// @return the materialized values
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate(length * 2L, 2);
+        long[] at = {0};
+        RunEndArrays.walkRuns(runEnds, values.length(), offset, offset + length, (run, count) -> {
+            short v = values.getShort(run);
+            long from = at[0];
+            for (long r = 0; r < count; r++) {
+                dst.setAtIndex(VortexFormat.LE_SHORT, from + r, v);
+            }
+            at[0] = from + count;
+        });
+        return dst;
     }
 
     @Override
