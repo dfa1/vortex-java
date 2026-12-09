@@ -19,7 +19,6 @@ import io.github.dfa1.vortex.reader.decode.ExtEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.PrimitiveEncodingDecoder;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
-import io.github.dfa1.vortex.reader.array.NullArray;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -282,13 +281,9 @@ class ExtEncodingEncoderTest {
             assertThat(step.partialRoot().encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
             Array decoded = READ.decode(DecodeTestHelper.toDecodeContext(result, ROWS, dtype, READ));
             assertThat(decoded.length()).isEqualTo(ROWS);
-            if (decoded instanceof MaskedArray masked) {
-                for (int i = 0; i < ROWS; i++) {
-                    assertThat(masked.isValid(i)).as("row %d", i).isFalse();
-                }
-            } else {
-                // a uuid's fixed-size-list storage has no placeholder value to mask
-                assertThat(decoded).isInstanceOf(NullArray.class);
+            MaskedArray masked = (MaskedArray) decoded;
+            for (int i = 0; i < ROWS; i++) {
+                assertThat(masked.isValid(i)).as("row %d", i).isFalse();
             }
         }
 
