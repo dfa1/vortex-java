@@ -88,10 +88,6 @@ class ArrowImportInteropIntegrationTest {
     private static final int ROWS = 3_000;
     private static final int BATCHES = 2;
 
-    /// Columns the oracle found writing another encoding tree than vortex-jni (#840):
-    /// - `null`: zoned and chunked `vortex.null` flats where Rust writes one `vortex.constant` flat.
-    private static final List<String> DIVERGING = List.of("null");
-
     static final Schema SCHEMA = new Schema(List.of(
             Field.notNullable("id", new ArrowType.Int(64, true)),
             Field.nullable("i8", new ArrowType.Int(8, true)),
@@ -132,9 +128,9 @@ class ArrowImportInteropIntegrationTest {
                             Field.notNullable("key", ArrowType.Utf8.INSTANCE),
                             Field.nullable("value", new ArrowType.Int(64, true))))))));
 
-    /// The columns whose vortex-java encoding tree is vortex-jni's.
+    /// Every column: each writes the encoding tree vortex-jni writes (#850-#855, #852).
     static Stream<String> columns() {
-        return SCHEMA.getFields().stream().map(Field::getName).filter(name -> !DIVERGING.contains(name));
+        return SCHEMA.getFields().stream().map(Field::getName);
     }
 
     /// One column at a time, so a divergence names its column and leaves the rest checked.
@@ -152,28 +148,6 @@ class ArrowImportInteropIntegrationTest {
         } finally {
             batches.forEach(VectorSchemaRoot::close);
         }
-    }
-
-    /// The columns whose encoding tree still differs from vortex-jni's: their data must agree all
-    /// the same. A column leaves this list when its tree matches.
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("divergingColumns")
-    void divergingColumnsStillHoldTheSameData(String column, @TempDir Path tmp) throws IOException {
-        // Given
-        List<VectorSchemaRoot> batches = batches(new Schema(List.of(SCHEMA.findField(column))));
-        try {
-            // When
-            WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, batches, WriteOptions.defaults());
-
-            // Then
-            WriteParityOracle.assertSameData(result);
-        } finally {
-            batches.forEach(VectorSchemaRoot::close);
-        }
-    }
-
-    static Stream<String> divergingColumns() {
-        return DIVERGING.stream();
     }
 
     @Test

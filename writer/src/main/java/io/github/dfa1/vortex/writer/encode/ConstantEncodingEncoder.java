@@ -103,9 +103,10 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
 
     /// The value every row of a column batch holds, as Rust's `ConstantStrategy` asks of each chunk
     /// (`is_constant`): a null scalar when every row is null, else the value when every row is valid
-    /// and equal (floats by raw bits). Empty when the rows differ, the batch is empty, or the dtype
-    /// has no scalar this writer builds: null, union and variant columns, and nested ones other
-    /// than a fixed-size list of primitives (or an all-null fixed-size list).
+    /// and equal (floats by raw bits), and a null scalar for any rows of a null column. Empty when
+    /// the rows differ, the batch is empty, or the dtype has no scalar this writer builds: union
+    /// and variant columns, and nested ones other than a fixed-size list of primitives (or an
+    /// all-null fixed-size list).
     ///
     /// @param dtype the column's dtype
     /// @param data  one batch of the column, in a carrier the writer accepts for `dtype`
@@ -116,6 +117,14 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
         // or nullable elements, which needs a nested-scalar builder here and nested carriers in the
         // replay (#723)
         DType storage = dtype instanceof DType.Extension ext ? ext.storageDType() : dtype;
+        if (storage instanceof DType.Null) {
+            // every row of a null column is null: Rust's ConstantStrategy writes it as one null
+            // constant (#852)
+            if (RowCount.of(data) == 0) {
+                return Optional.empty();
+            }
+            return Optional.of(ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE));
+        }
         if (!(storage instanceof DType.Primitive || storage instanceof DType.Bool || storage instanceof DType.Utf8
                 || storage instanceof DType.Binary || storage instanceof DType.Decimal
                 || storage instanceof DType.FixedSizeList) || !supportsConstantDetection(storage)) {
