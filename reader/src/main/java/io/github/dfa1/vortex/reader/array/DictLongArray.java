@@ -51,9 +51,9 @@ public record DictLongArray(DType dtype, long length, LongArray values, Array co
         return values.getLong(DictArrays.readCode(codes, i));
     }
 
-    /// Materializes by gathering one dictionary value per code into a fresh
-    /// little-endian `i64` segment. The codes switch is hoisted outside the loop so
-    /// each branch is a uniform gather over a single code width.
+    /// Materializes by gathering one dictionary value per code into a fresh little-endian `i64`
+    /// segment: off the flat pool and codes when [DictArrays#gather] can, else through a sequential
+    /// walk of the codes.
     ///
     /// @param arena allocator for the output segment
     /// @return a read-only little-endian `i64` segment of gathered values
@@ -62,6 +62,9 @@ public record DictLongArray(DType dtype, long length, LongArray values, Array co
     public MemorySegment materialize(SegmentAllocator arena) {
         long n = length;
         MemorySegment dst = arena.allocate(n * 8L, 8);
+        if (DictArrays.gather(values, codes, n, Long.BYTES, dst, arena)) {
+            return dst.asReadOnly();
+        }
         long[] at = {0};
         forEachLong(v -> dst.setAtIndex(VortexFormat.LE_LONG, at[0]++, v));
         return dst.asReadOnly();

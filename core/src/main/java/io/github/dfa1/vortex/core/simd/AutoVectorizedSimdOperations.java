@@ -250,6 +250,45 @@ final class AutoVectorizedSimdOperations implements SimdOperations {
     // Reduced in the int domain: NEON has no 64-bit integer min/max, so C2 vectorizes these loops for
     // `int`, `short` and `byte` but not over a widened `long` buffer (#476). Unsigned widths are masked
     // in the loop, which keeps them in their carrier's lanes.
+    /// The bounds of `a` in signed order after XOR-ing each value with `flip` (`0` for signed,
+    /// [Long#MIN_VALUE] for unsigned order), returned un-flipped. NEON has no 64-bit min/max, so a
+    /// single running bound is a compare-and-select chain one step per element; four independent
+    /// bounds per side run four chains in parallel (measured 1.5x).
+    private static long[] minMaxLongs(long[] a, long flip) {
+        long min0 = Long.MAX_VALUE;
+        long min1 = Long.MAX_VALUE;
+        long min2 = Long.MAX_VALUE;
+        long min3 = Long.MAX_VALUE;
+        long max0 = Long.MIN_VALUE;
+        long max1 = Long.MIN_VALUE;
+        long max2 = Long.MIN_VALUE;
+        long max3 = Long.MIN_VALUE;
+        int n = a.length;
+        int i = 0;
+        for (; i + 4 <= n; i += 4) {
+            long v0 = a[i] ^ flip;
+            long v1 = a[i + 1] ^ flip;
+            long v2 = a[i + 2] ^ flip;
+            long v3 = a[i + 3] ^ flip;
+            min0 = Math.min(min0, v0);
+            min1 = Math.min(min1, v1);
+            min2 = Math.min(min2, v2);
+            min3 = Math.min(min3, v3);
+            max0 = Math.max(max0, v0);
+            max1 = Math.max(max1, v1);
+            max2 = Math.max(max2, v2);
+            max3 = Math.max(max3, v3);
+        }
+        for (; i < n; i++) {
+            long v = a[i] ^ flip;
+            min0 = Math.min(min0, v);
+            max0 = Math.max(max0, v);
+        }
+        long min = Math.min(Math.min(min0, min1), Math.min(min2, min3));
+        long max = Math.max(Math.max(max0, max1), Math.max(max2, max3));
+        return new long[]{min ^ flip, max ^ flip};
+    }
+
     @Override
     public long[] minMax(Object values, PType ptype) {
         if (Array.getLength(values) == 0) {
@@ -322,27 +361,9 @@ final class AutoVectorizedSimdOperations implements SimdOperations {
                 yield new long[]{Integer.toUnsignedLong(min ^ Integer.MIN_VALUE),
                         Integer.toUnsignedLong(max ^ Integer.MIN_VALUE)};
             }
-            case I64 -> {
-                long[] a = (long[]) values;
-                long min = Long.MAX_VALUE;
-                long max = Long.MIN_VALUE;
-                for (long v : a) {
-                    min = Math.min(min, v);
-                    max = Math.max(max, v);
-                }
-                yield new long[]{min, max};
-            }
-            case U64 -> {
-                // Flipping the sign bit maps unsigned order onto signed order
-                long[] a = (long[]) values;
-                long min = Long.MAX_VALUE;
-                long max = Long.MIN_VALUE;
-                for (long v : a) {
-                    min = Math.min(min, v ^ Long.MIN_VALUE);
-                    max = Math.max(max, v ^ Long.MIN_VALUE);
-                }
-                yield new long[]{min ^ Long.MIN_VALUE, max ^ Long.MIN_VALUE};
-            }
+            case I64 -> minMaxLongs((long[]) values, 0L);
+            // Flipping the sign bit maps unsigned order onto signed order
+            case U64 -> minMaxLongs((long[]) values, Long.MIN_VALUE);
             // Floating-point: NaN is skipped (Rust's `skip_nans`), and Math.min/Math.max give Rust's total
             // order for zeros, -0.0 before 0.0. Starting from the infinities, an array with no ordered
             // element ends with min > max.

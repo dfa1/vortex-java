@@ -166,16 +166,52 @@ public final class BitpackedEncodingEncoder implements EncodingEncoder {
             // values once beats a separately vectorized min/max pass (measured, #475). Unsigned
             // order is signed order with the sign bit flipped, so one branch-free body serves both
             // signednesses. A width of 0 needs no branch either: numberOfLeadingZeros(0) is 64.
+            //
+            // Four interleaved histograms and four bounds per side: neighboring values mostly share a
+            // width, so a single histogram increments the same counter back to back and each row
+            // waits on the previous row's store; one running bound is likewise a dependency chain
+            // (NEON has no 64-bit min/max). Independent copies, merged once, measured 1.55x.
             long flip = unsign ? Long.MIN_VALUE : 0L;
-            long min = Long.MAX_VALUE;
-            long max = Long.MIN_VALUE;
-            for (long v : longs) {
-                min = Math.min(min, v ^ flip);
-                max = Math.max(max, v ^ flip);
-                bitWidthFreq[Long.SIZE - Long.numberOfLeadingZeros(v & typeMask)]++;
+            int stride = typeBits + 1;
+            int[] freq = new int[4 * stride];
+            long min0 = Long.MAX_VALUE;
+            long min1 = Long.MAX_VALUE;
+            long min2 = Long.MAX_VALUE;
+            long min3 = Long.MAX_VALUE;
+            long max0 = Long.MIN_VALUE;
+            long max1 = Long.MIN_VALUE;
+            long max2 = Long.MIN_VALUE;
+            long max3 = Long.MIN_VALUE;
+            int i = 0;
+            for (; i + 4 <= n; i += 4) {
+                long v0 = longs[i];
+                long v1 = longs[i + 1];
+                long v2 = longs[i + 2];
+                long v3 = longs[i + 3];
+                min0 = Math.min(min0, v0 ^ flip);
+                min1 = Math.min(min1, v1 ^ flip);
+                min2 = Math.min(min2, v2 ^ flip);
+                min3 = Math.min(min3, v3 ^ flip);
+                max0 = Math.max(max0, v0 ^ flip);
+                max1 = Math.max(max1, v1 ^ flip);
+                max2 = Math.max(max2, v2 ^ flip);
+                max3 = Math.max(max3, v3 ^ flip);
+                freq[Long.SIZE - Long.numberOfLeadingZeros(v0 & typeMask)]++;
+                freq[stride + Long.SIZE - Long.numberOfLeadingZeros(v1 & typeMask)]++;
+                freq[2 * stride + Long.SIZE - Long.numberOfLeadingZeros(v2 & typeMask)]++;
+                freq[3 * stride + Long.SIZE - Long.numberOfLeadingZeros(v3 & typeMask)]++;
             }
-            signedMin = min ^ flip;
-            signedMax = max ^ flip;
+            for (; i < n; i++) {
+                long v = longs[i];
+                min0 = Math.min(min0, v ^ flip);
+                max0 = Math.max(max0, v ^ flip);
+                freq[Long.SIZE - Long.numberOfLeadingZeros(v & typeMask)]++;
+            }
+            for (int w = 0; w < stride; w++) {
+                bitWidthFreq[w] = freq[w] + freq[stride + w] + freq[2 * stride + w] + freq[3 * stride + w];
+            }
+            signedMin = Math.min(Math.min(min0, min1), Math.min(min2, min3)) ^ flip;
+            signedMax = Math.max(Math.max(max0, max1), Math.max(max2, max3)) ^ flip;
         }
         boolean hasNegative = !unsign && signedMin < 0;
 

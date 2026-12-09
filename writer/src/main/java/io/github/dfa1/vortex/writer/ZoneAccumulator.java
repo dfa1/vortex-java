@@ -7,6 +7,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.PType;
+import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 import io.github.dfa1.vortex.writer.encode.ComparableValues;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.RowCount;
@@ -330,64 +331,20 @@ final class ZoneAccumulator {
         // new bound allocated a Long per row of an ascending column such as a row id.
         switch (kind) {
             case INT -> {
-                // a whole batch (the file statistics) needs no copy, and an I64/U64 one no widening either
-                Object range = values;
-                if (off != 0 || len != java.lang.reflect.Array.getLength(values)) {
-                    range = slice(values, null, off, len);
-                }
-                long[] longs = PrimitiveArrays.toLongs(range, ptype, EncodingId.VORTEX_PRIMITIVE);
-                boolean unsigned = ptype.isUnsigned();
-                boolean seen = false;
-                long lo = 0;
-                long hi = 0;
-                for (int i = 0; i < len; i++) {
-                    if (validity != null && !validity[off + i]) {
-                        nulls++;
-                        continue;
-                    }
-                    long v = longs[i];
-                    if (!seen || compare(v, lo, unsigned) < 0) {
-                        lo = v;
-                    }
-                    if (!seen || compare(v, hi, unsigned) > 0) {
-                        hi = v;
-                    }
-                    seen = true;
-                }
-                if (seen) {
-                    min = lo;
-                    max = hi;
+                IntExtremes e = intExtremes(ptype, values, validity, off, len);
+                nulls = e.nulls();
+                if (e.valid() > 0) {
+                    min = e.lo();
+                    max = e.hi();
                 }
             }
             case F16, FLOAT -> {
-                boolean seen = false;
-                double lo = 0;
-                double hi = 0;
-                for (int i = 0; i < len; i++) {
-                    if (validity != null && !validity[off + i]) {
-                        nulls++;
-                        continue;
-                    }
-                    double v = switch (values) {
-                        case short[] a -> Float.float16ToFloat(a[off + i]);
-                        case float[] a -> a[off + i];
-                        default -> ((double[]) values)[off + i];
-                    };
-                    if (Double.isNaN(v)) {
-                        nans++;
-                        continue;
-                    }
-                    if (!seen || v < lo) {
-                        lo = v;
-                    }
-                    if (!seen || v > hi) {
-                        hi = v;
-                    }
-                    seen = true;
-                }
-                if (seen) {
-                    min = lo;
-                    max = hi;
+                FloatExtremes e = floatExtremes(values, validity, off, len);
+                nulls = e.nulls();
+                nans = e.nans();
+                if (e.valid() > e.nans()) {
+                    min = e.lo();
+                    max = e.hi();
                 }
             }
             case BOOL -> {
@@ -482,9 +439,135 @@ final class ZoneAccumulator {
         return new Extremes(min, max, nulls, nans);
     }
 
-    private static int compare(long a, long b, boolean unsigned) {
-        return unsigned ? Long.compareUnsigned(a, b) : Long.compare(a, b);
+    /// An integer slice's bounds over `valid` non-null rows, in the ptype's own order.
+    private record IntExtremes(long lo, long hi, long valid, long nulls) {
     }
+
+    /// A floating-point slice's bounds over its non-null, non-NaN rows; `valid` counts the non-null
+    /// rows, NaN included.
+    private record FloatExtremes(double lo, double hi, long valid, long nulls, long nans) {
+    }
+
+    /// The bounds of `len` integers from `off`. A hot loop, two passes per written row (zone and file
+    /// statistics), so it stays uniform for C2: the carrier is widened once rather than switched on
+    /// per row, unsigned order is signed order with the sign bit flipped, and the bounds are plain
+    /// [Math#min(long, long)]/[Math#max(long, long)] seeded with the extremes of the order, the
+    /// valid-row count telling an empty slice apart.
+    private static IntExtremes intExtremes(PType ptype, Object values, boolean[] validity, int off, int len) {
+        long[] longs;
+        int base;
+        if (values instanceof long[] a) {
+            longs = a;
+            base = off;
+        } else {
+            longs = new long[len];
+            SimdOperationsSupport.preferred().widenArrayInto(values, off, len, ptype, longs);
+            base = 0;
+        }
+        long flip = ptype.isUnsigned() ? Long.MIN_VALUE : 0L;
+        long lo = Long.MAX_VALUE;
+        long hi = Long.MIN_VALUE;
+        long valid = 0;
+        if (validity == null) {
+            // four bounds per side: one running bound is a compare-and-select chain per row (measured
+            // 1.6x on 8192-row zones); the float loop below gains nothing from lanes and stays single
+            long lo1 = Long.MAX_VALUE;
+            long lo2 = Long.MAX_VALUE;
+            long lo3 = Long.MAX_VALUE;
+            long hi1 = Long.MIN_VALUE;
+            long hi2 = Long.MIN_VALUE;
+            long hi3 = Long.MIN_VALUE;
+            int i = 0;
+            for (; i + 4 <= len; i += 4) {
+                long v0 = longs[base + i] ^ flip;
+                long v1 = longs[base + i + 1] ^ flip;
+                long v2 = longs[base + i + 2] ^ flip;
+                long v3 = longs[base + i + 3] ^ flip;
+                lo = Math.min(lo, v0);
+                lo1 = Math.min(lo1, v1);
+                lo2 = Math.min(lo2, v2);
+                lo3 = Math.min(lo3, v3);
+                hi = Math.max(hi, v0);
+                hi1 = Math.max(hi1, v1);
+                hi2 = Math.max(hi2, v2);
+                hi3 = Math.max(hi3, v3);
+            }
+            for (; i < len; i++) {
+                long v = longs[base + i] ^ flip;
+                lo = Math.min(lo, v);
+                hi = Math.max(hi, v);
+            }
+            lo = Math.min(Math.min(lo, lo1), Math.min(lo2, lo3));
+            hi = Math.max(Math.max(hi, hi1), Math.max(hi2, hi3));
+            valid = len;
+        } else {
+            for (int i = 0; i < len; i++) {
+                if (validity[off + i]) {
+                    long v = longs[base + i] ^ flip;
+                    lo = Math.min(lo, v);
+                    hi = Math.max(hi, v);
+                    valid++;
+                }
+            }
+        }
+        return new IntExtremes(lo ^ flip, hi ^ flip, valid, len - valid);
+    }
+
+    /// The bounds of `len` floats from `off`, skipping NaN, as [#intExtremes] for integers. The
+    /// strict comparisons keep the first of two equal bounds, so `-0.0` and `0.0` resolve to
+    /// whichever comes first, and seeding with the infinities changes no result: an infinite value
+    /// equals its seed. A `float[]` or half-float `short[]` is widened to `double` once.
+    private static FloatExtremes floatExtremes(Object values, boolean[] validity, int off, int len) {
+        double[] doubles;
+        int base;
+        switch (values) {
+            case double[] a -> {
+                doubles = a;
+                base = off;
+            }
+            case float[] a -> {
+                doubles = new double[len];
+                for (int i = 0; i < len; i++) {
+                    doubles[i] = a[off + i];
+                }
+                base = 0;
+            }
+            default -> {
+                short[] a = (short[]) values;
+                doubles = new double[len];
+                for (int i = 0; i < len; i++) {
+                    doubles[i] = Float.float16ToFloat(a[off + i]);
+                }
+                base = 0;
+            }
+        }
+        double lo = Double.POSITIVE_INFINITY;
+        double hi = Double.NEGATIVE_INFINITY;
+        long nans = 0;
+        long valid = 0;
+        if (validity == null) {
+            for (int i = 0; i < len; i++) {
+                double v = doubles[base + i];
+                // NaN fails both comparisons, so it never becomes a bound
+                nans += v != v ? 1 : 0;
+                lo = v < lo ? v : lo;
+                hi = v > hi ? v : hi;
+            }
+            valid = len;
+        } else {
+            for (int i = 0; i < len; i++) {
+                if (validity[off + i]) {
+                    double v = doubles[base + i];
+                    nans += v != v ? 1 : 0;
+                    lo = v < lo ? v : lo;
+                    hi = v > hi ? v : hi;
+                    valid++;
+                }
+            }
+        }
+        return new FloatExtremes(lo, hi, valid, len - valid, nans);
+    }
+
 
     // ── Rust's scalar truncation (vortex-array/src/scalar/truncation.rs) ───
 

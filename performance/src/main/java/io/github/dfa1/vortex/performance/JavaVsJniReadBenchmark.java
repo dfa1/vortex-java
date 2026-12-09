@@ -120,7 +120,6 @@ public class JavaVsJniReadBenchmark {
     private static final byte[][] TICKER_BYTES;
     private static Path sharedBenchFile;
     private static boolean sharedOwnFile;
-    private static Path sharedCascadingFile;
     private static int sharedRefCount;
 
     static {
@@ -135,7 +134,6 @@ public class JavaVsJniReadBenchmark {
     }
 
     private Path benchFile;
-    private Path cascadingFile;
     ReadRegistry registry;
     private BufferAllocator allocator;
 
@@ -172,16 +170,8 @@ public class JavaVsJniReadBenchmark {
                             Files.size(sharedBenchFile) / 1_048_576.0);
                 }
             }
-            if (sharedCascadingFile == null) {
-                sharedCascadingFile = Files.createTempFile("ohlc-java-cascading", ".vtx");
-                System.out.printf("[JavaVsJniReadBenchmark] writing %d OHLC rows (cascading depth 3) via Java...%n", TOTAL_ROWS);
-                writeJavaCascading(sharedCascadingFile);
-                System.out.printf("[JavaVsJniReadBenchmark] cascading file size: %.1f MB%n",
-                        Files.size(sharedCascadingFile) / 1_048_576.0);
-            }
             sharedRefCount++;
             benchFile = sharedBenchFile;
-            cascadingFile = sharedCascadingFile;
         }
     }
 
@@ -193,10 +183,6 @@ public class JavaVsJniReadBenchmark {
                 if (sharedOwnFile) {
                     Files.deleteIfExists(sharedBenchFile);
                     sharedBenchFile = null;
-                }
-                if (sharedCascadingFile != null) {
-                    Files.deleteIfExists(sharedCascadingFile);
-                    sharedCascadingFile = null;
                 }
             }
         }
@@ -293,11 +279,45 @@ public class JavaVsJniReadBenchmark {
         return sum;
     }
 
+    /// The Java-written file of [#javaReadCascading], in its own state so that only that benchmark
+    /// runs the Java writer: writing 10 M rows in the same JVM before a read pollutes the JIT's type
+    /// profiles of the shared memory-segment code and slowed the other `javaRead*` benchmarks by up
+    /// to a third (`javaReadSymbol` 72 → 106 ops/s without it).
+    @State(Scope.Benchmark)
+    public static class CascadingFile {
+
+        Path path;
+
+        /// Writes the file.
+        ///
+        /// @throws IOException if the write fails
+        @Setup(Level.Trial)
+        public void write() throws IOException {
+            path = Files.createTempFile("ohlc-java-cascading", ".vtx");
+            System.out.printf("[JavaVsJniReadBenchmark] writing %d OHLC rows (cascading depth 3) via Java...%n", TOTAL_ROWS);
+            writeJavaCascading(path);
+            System.out.printf("[JavaVsJniReadBenchmark] cascading file size: %.1f MB%n",
+                    Files.size(path) / 1_048_576.0);
+        }
+
+        /// Deletes the file.
+        ///
+        /// @throws IOException if the delete fails
+        @TearDown(Level.Trial)
+        public void delete() throws IOException {
+            Files.deleteIfExists(path);
+        }
+    }
+
     /// Java read: cascading file (depth 3), project on "volume", sum via fold.
+    ///
+    /// @param file the Java-written file
+    /// @return the sum
+    /// @throws IOException if the read fails
     @Benchmark
-    public long javaReadCascading() throws IOException {
+    public long javaReadCascading(CascadingFile file) throws IOException {
         long sum = 0L;
-        try (VortexReader vf = VortexReader.open(cascadingFile, registry);
+        try (VortexReader vf = VortexReader.open(file.path, registry);
              var iter = vf.scan(io.github.dfa1.vortex.reader.ScanOptions.columns(ColumnName.of("volume")))) {
             while (iter.hasNext()) {
                 try (Chunk c = iter.next()) {
@@ -434,7 +454,7 @@ public class JavaVsJniReadBenchmark {
         return sum;
     }
 
-    private void writeJavaCascading(Path path) throws IOException {
+    private static void writeJavaCascading(Path path) throws IOException {
         int[] epochDays = new int[BATCH_SIZE];
         String[] symbols = new String[BATCH_SIZE];
         double[] open = new double[BATCH_SIZE];

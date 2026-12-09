@@ -234,6 +234,9 @@ public class JavaVsJniWriteBenchmark {
 
     @TearDown(Level.Trial)
     public void cleanup() throws IOException {
+        if (Files.size(jniFile) > 0) {
+            System.out.printf("[JavaVsJniWriteBenchmark] jni: %,d B%n", Files.size(jniFile));
+        }
         Files.deleteIfExists(jniFile);
     }
 

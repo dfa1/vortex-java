@@ -58,6 +58,9 @@ public record DictFloatArray(DType dtype, long length, FloatArray values, Array 
     public MemorySegment materialize(SegmentAllocator arena) {
         long n = length;
         MemorySegment dst = arena.allocate(n * 4L, 4);
+        if (DictArrays.gather(values, codes, n, Float.BYTES, dst, arena)) {
+            return dst.asReadOnly();
+        }
         FloatArray vals = values;
         switch (CanonicalArrays.of(codes, arena)) {
             case ByteArray ba -> {

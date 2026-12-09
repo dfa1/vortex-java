@@ -34,6 +34,7 @@ import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /// Copies one Arrow vector into the column carrier [io.github.dfa1.vortex.writer.VortexWriter]
@@ -70,17 +71,39 @@ final class ColumnImporter {
             return values;
         }
         if (dtype.nullable()) {
-            boolean[] validity = new boolean[n];
-            for (int i = 0; i < n; i++) {
-                validity[i] = !vector.isNull(i);
-            }
-            return new NullableData(values, validity);
+            return new NullableData(values, validity(vector, n));
         }
         if (vector.getNullCount() > 0) {
             // Rust's import_leaf: a non-nullable field fills its null rows with the type's zero
             zeroFill(values, vector, n);
         }
         return values;
+    }
+
+    /// The validity of the first `n` rows of `vector`, read from its LSB-first validity bitmap a
+    /// byte at a time rather than through a bounds-checked `isNull` per row. A vector without
+    /// nulls skips the bitmap; one whose bitmap is shorter than its rows (a vector type that keeps
+    /// none) asks `isNull`.
+    static boolean[] validity(ValueVector vector, int n) {
+        boolean[] out = new boolean[n];
+        if (vector.getNullCount() == 0) {
+            Arrays.fill(out, true);
+            return out;
+        }
+        int bytes = (n + 7) >>> 3;
+        ArrowBuf buffer = vector.getValidityBuffer();
+        if (buffer == null || buffer.capacity() < bytes) {
+            for (int i = 0; i < n; i++) {
+                out[i] = !vector.isNull(i);
+            }
+            return out;
+        }
+        byte[] bits = new byte[bytes];
+        buffer.getBytes(0, bits);
+        for (int i = 0; i < n; i++) {
+            out[i] = ((bits[i >>> 3] >>> (i & 7)) & 1) != 0;
+        }
+        return out;
     }
 
     private static FieldVector expand(RunEndEncodedVector ree, int n) {
