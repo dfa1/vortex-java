@@ -88,7 +88,9 @@ class NullableDecimalWriteTest {
 
         // Then
         assertThat(read(file)).isEqualTo(values);
-        assertThat(fileSize(file)).isLessThan(2_000);
+        try (VortexReader reader = VortexReader.open(file)) {
+            assertThat(UsedEncodings.of(reader)).contains(EncodingId.VORTEX_MASKED, EncodingId.VORTEX_CONSTANT);
+        }
     }
 
     @ParameterizedTest(name = "DECIMAL({0}, 2), {1} rows")
@@ -197,10 +199,6 @@ class NullableDecimalWriteTest {
             }
         }
         return out.toArray(BigDecimal[]::new);
-    }
-
-    private static long fileSize(Path file) throws IOException {
-        return java.nio.file.Files.size(file);
     }
 
     private static BigDecimal dec(String value) {

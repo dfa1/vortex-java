@@ -133,6 +133,30 @@ class ArrowImportInteropIntegrationTest {
         return SCHEMA.getFields().stream().map(Field::getName);
     }
 
+    /// The columns whose segments vortex-java lays out byte for byte as vortex-jni does (#853): the
+    /// leading magic, each segment's alignment and its FlatBuffer. The decimal, text, temporal and
+    /// nested columns still write segments of other lengths: another FlatBuffer or stats layout
+    /// than Rust's for their encodings.
+    static Stream<String> sameSegmentColumns() {
+        return Stream.of("id", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "null", "fsl");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sameSegmentColumns")
+    void bothWritersLayOutTheSameSegments(String column, @TempDir Path tmp) throws IOException {
+        // Given
+        List<VectorSchemaRoot> batches = batches(new Schema(List.of(SCHEMA.findField(column))));
+        try {
+            // When
+            WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, batches, WriteOptions.defaults());
+
+            // Then
+            WriteParityOracle.assertSameSegments(result);
+        } finally {
+            batches.forEach(VectorSchemaRoot::close);
+        }
+    }
+
     /// One column at a time, so a divergence names its column and leaves the rest checked.
     @ParameterizedTest(name = "{0}")
     @MethodSource("columns")

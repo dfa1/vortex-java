@@ -43,7 +43,7 @@ class DictCascadeScopeTest {
 
         // Then
         try (VortexReader reader = VortexReader.open(file, ReadRegistry.loadAll())) {
-            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_DICT);
+            assertThat(UsedEncodings.of(reader)).contains(EncodingId.VORTEX_DICT);
         }
         assertThat(Files.size(file)).isLessThan(200_000L);
     }

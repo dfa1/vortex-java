@@ -50,12 +50,14 @@ import io.github.dfa1.vortex.writer.encode.ZstdEncodingEncoder;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /// Picks and runs the encoders for one [VortexWriter]'s segments: the default and cascade candidate
@@ -123,6 +125,24 @@ final class SegmentEncoder {
             resolved.put(e.getKey(), buildColumnEncoder(e.getKey(), e.getValue()));
         }
         this.columnEncoders = Map.copyOf(resolved);
+    }
+
+    /// The encoding ids the footer's list is seeded with, sorted, as Rust's `new_array_context`
+    /// seeds it: the ids the configured editions allow, or without them every id the built-in
+    /// write registry and this writer's own encoders name. vortex-jni's session registers every
+    /// edition id, so with editions the two lists match. Without them Rust seeds its session's
+    /// whole array registry, decode-only ids included, which no Java encoder names, so that list
+    /// stays shorter than vortex-jni's; an id a segment uses outside the seed follows it.
+    List<EncodingId> arraySpecSeed() {
+        Set<EncodingId> ids = new TreeSet<>(Comparator.comparing(EncodingId::id));
+        ids.addAll(editionAllowed);
+        if (ids.isEmpty()) {
+            ids.addAll(WriteRegistry.loadAll().encoderMap().keySet());
+            for (EncodingEncoder encoding : encodings) {
+                ids.add(encoding.encodingId());
+            }
+        }
+        return List.copyOf(ids);
     }
 
     /// Whether `column` is written as Rust's `ConstantStrategy` writes a column with one value:

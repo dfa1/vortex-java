@@ -53,11 +53,11 @@ class VortexWriterTest {
     }
 
     @Test
-    void writeSegments_are64ByteAligned(@TempDir Path tmp) throws IOException {
-        // Given a multi-chunk, multi-column file whose encoded buffers are not 64-byte multiples.
-        // VortexWriter pads before each segment so every buffer starts 64-aligned (Arrow-compatible);
-        // a broken pad — wrong modulus arithmetic or a skipped writePadding — leaves a segment offset
-        // off a 64-byte boundary.
+    void writeSegments_startOnTheirAlignment(@TempDir Path tmp) throws IOException {
+        // Given a multi-chunk, multi-column file whose encoded buffers are not 8-byte multiples.
+        // VortexWriter pads before each segment so it starts on its largest buffer alignment, at
+        // least the FlatBuffer's 8, as Rust does (#853); a broken pad — wrong modulus arithmetic or a
+        // skipped writePadding — leaves a segment offset off its recorded alignment.
         WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(false).withGlobalDict(false).withoutEditions();
         Path file = tmp.resolve("aligned.vtx");
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -69,11 +69,14 @@ class VortexWriterTest {
             }
         }
 
-        // When / Then every data segment starts at a 64-byte boundary
+        // When / Then every segment starts on the alignment its spec records, after the leading magic
         try (VortexReader reader = VortexReader.open(file)) {
             assertThat(reader.footer().segmentSpecs()).isNotEmpty();
+            assertThat(reader.footer().segmentSpecs().getFirst().offset()).isEqualTo(8);
             for (var spec : reader.footer().segmentSpecs()) {
-                assertThat(spec.offset() % 64).as("segment offset %d aligned", spec.offset()).isZero();
+                assertThat((int) spec.alignmentExponent()).isGreaterThanOrEqualTo(3);
+                assertThat(spec.offset() % (1L << spec.alignmentExponent()))
+                        .as("segment offset %d aligned", spec.offset()).isZero();
             }
         }
     }
@@ -301,6 +304,56 @@ class VortexWriterTest {
     }
 
     @Test
+    void aFileWithoutSegments_startsWithTheMagic(@TempDir Path tmp) throws IOException {
+        // Given: no writeChunk, so no segment writes the magic; Rust writes it first all the same (#853)
+        Path file = tmp.resolve("empty.vtx");
+
+        // When
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var sut = VortexWriter.create(ch, SCHEMA, WriteOptions.defaults())) {
+            assertThat(sut).isNotNull();
+        }
+
+        // Then
+        byte[] bytes = Files.readAllBytes(file);
+        assertThat(new String(bytes, 0, 4, java.nio.charset.StandardCharsets.US_ASCII)).isEqualTo("VTXF");
+        try (VortexReader reader = VortexReader.open(file)) {
+            assertThat(reader.layout().rowCount()).isZero();
+            assertThat(reader.footer().segmentSpecs()).isEmpty();
+        }
+    }
+
+    @Test
+    void theFootersEncodingList_isSeededSortedAsRustSeedsIt(@TempDir Path tmp) throws IOException {
+        // Given: Rust's new_array_context seeds the list with the ids the editions allow, sorted, or
+        // the registered encoders' without editions (#853); an id outside the seed would follow it
+        Path withEditions = tmp.resolve("editions.vtx");
+        Path withoutEditions = tmp.resolve("none.vtx");
+        Map<ColumnName, Object> chunk = Map.of(ColumnName.of("id"), new long[]{1, 2, 3},
+                ColumnName.of("value"), new double[]{0.5, 1.5, 2.5});
+
+        // When
+        for (var target : List.of(Map.entry(withEditions, WriteOptions.defaults()),
+                Map.entry(withoutEditions, WriteOptions.defaults().withoutEditions()))) {
+            try (var ch = FileChannel.open(target.getKey(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var sut = VortexWriter.create(ch, SCHEMA, target.getValue())) {
+                sut.writeChunk(chunk);
+            }
+        }
+
+        // Then
+        try (VortexReader editions = VortexReader.open(withEditions); VortexReader none = VortexReader.open(withoutEditions)) {
+            List<EncodingId> seeded = editions.footer().arraySpecs();
+            assertThat(seeded).contains(EncodingId.VORTEX_PCO, EncodingId.VORTEX_ZSTD)
+                    .doesNotContain(EncodingId.FASTLANES_DELTA)
+                    .isSortedAccordingTo(java.util.Comparator.comparing(EncodingId::id));
+            List<EncodingId> registered = none.footer().arraySpecs();
+            assertThat(registered).contains(EncodingId.FASTLANES_DELTA)
+                    .isSortedAccordingTo(java.util.Comparator.comparing(EncodingId::id));
+        }
+    }
+
+    @Test
     void writeChunk_nullColumn_writesWithTheDefaultEncoders(@TempDir Path tmp) throws IOException {
         // Given: a null column used to fail with "no encoder for dtype: Null" unless the caller
         // passed a NullEncodingEncoder; Rust writes it as one null constant (#852) and needs no option
@@ -316,7 +369,7 @@ class VortexWriterTest {
         // Then
         try (VortexReader reader = VortexReader.open(file)) {
             assertThat(reader.layout().rowCount()).isEqualTo(3);
-            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_CONSTANT);
+            assertThat(UsedEncodings.of(reader)).contains(EncodingId.VORTEX_CONSTANT);
         }
     }
 
@@ -338,7 +391,7 @@ class VortexWriterTest {
         // Then
         try (VortexReader reader = VortexReader.open(file)) {
             assertThat(reader.layout().rowCount()).isEqualTo(2);
-            assertThat(reader.footer().arraySpecs()).contains(EncodingId.VORTEX_LISTVIEW);
+            assertThat(UsedEncodings.of(reader)).contains(EncodingId.VORTEX_LISTVIEW);
         }
     }
 

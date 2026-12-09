@@ -110,7 +110,7 @@ class IntegerCascadeChoiceTest {
             sut.writeChunk(Map.of(V, data));
         }
         try (VortexReader reader = VortexReader.open(file, ReadRegistry.loadAll())) {
-            return reader.footer().arraySpecs();
+            return List.copyOf(UsedEncodings.of(reader));
         }
     }
 }

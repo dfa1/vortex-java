@@ -79,7 +79,7 @@ class NullableTextMaskTest {
 
         // Then
         try (var reader = VortexReader.open(file)) {
-            assertThat(reader.footer().arraySpecs().contains(EncodingId.VORTEX_MASKED)).isEqualTo(masked);
+            assertThat(UsedEncodings.of(reader).contains(EncodingId.VORTEX_MASKED)).isEqualTo(masked);
         }
     }
 

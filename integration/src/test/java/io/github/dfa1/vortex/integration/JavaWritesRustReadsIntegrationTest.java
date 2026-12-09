@@ -569,7 +569,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then
         try (var reader = io.github.dfa1.vortex.reader.VortexReader.open(file,
                 io.github.dfa1.vortex.reader.ReadRegistry.loadAll())) {
-            assertThat(reader.footer().arraySpecs())
+            assertThat(UsedEncodings.of(reader))
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_SEQUENCE);
         }
         assertThat(full).isEqualTo(times);
@@ -609,7 +609,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then
         try (var reader = io.github.dfa1.vortex.reader.VortexReader.open(file,
                 io.github.dfa1.vortex.reader.ReadRegistry.loadAll())) {
-            assertThat(reader.footer().arraySpecs())
+            assertThat(UsedEncodings.of(reader))
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_DICT);
         }
         assertBitwiseEqualsF64(full, prices);
@@ -638,7 +638,7 @@ class JavaWritesRustReadsIntegrationTest {
         // Then
         try (var reader = io.github.dfa1.vortex.reader.VortexReader.open(file,
                 io.github.dfa1.vortex.reader.ReadRegistry.loadAll())) {
-            assertThat(reader.footer().arraySpecs())
+            assertThat(UsedEncodings.of(reader))
                     .contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_CONSTANT);
         }
         assertThat(full).isEqualTo(symbols);
