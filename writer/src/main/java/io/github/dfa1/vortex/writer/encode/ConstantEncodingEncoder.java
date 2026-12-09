@@ -35,7 +35,8 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
 
     @Override
     public boolean accepts(DType dtype) {
-        return dtype instanceof DType.Primitive || dtype instanceof DType.Bool || dtype instanceof DType.Utf8;
+        return dtype instanceof DType.Primitive || dtype instanceof DType.Bool || dtype instanceof DType.Utf8
+                || dtype instanceof DType.Binary;
     }
 
     @Override
@@ -50,8 +51,8 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
         if (ctx.sample()) {
             return Estimate.SKIP;
         }
-        if (dtype instanceof DType.Utf8) {
-            // Strings carry no stats; Rust's constant check is one pass over the array
+        if (dtype instanceof DType.Utf8 || dtype instanceof DType.Binary) {
+            // Text carries no stats; Rust's constant check is one pass over the array
             return isConstantText(data.data()) ? Estimate.ALWAYS_USE : Estimate.SKIP;
         }
         ArrayStats stats = data.stats();
@@ -75,8 +76,11 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
         if (dtype instanceof DType.Utf8) {
             return encodeUtf8(data);
         }
+        if (dtype instanceof DType.Binary) {
+            return encodeBinary(data);
+        }
         if (!(dtype instanceof DType.Primitive p)) {
-            throw new VortexException(EncodingId.VORTEX_CONSTANT, "encode only supports Primitive or Bool dtype, got " + dtype);
+            throw new VortexException(EncodingId.VORTEX_CONSTANT, "encode only supports Primitive, Bool, Utf8 or Binary dtype, got " + dtype);
         }
         return encodeIfConstant(p.ptype(), data)
                 .orElseThrow(() -> new VortexException(EncodingId.VORTEX_CONSTANT, "not a constant array"));
@@ -300,7 +304,7 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
 
     @Override
     public CascadeStep encodeCascade(DType dtype, Object data, EncodeContext encodeCtx) {
-        if (dtype instanceof DType.Utf8) {
+        if (dtype instanceof DType.Utf8 || dtype instanceof DType.Binary) {
             if (!isConstantText(data)) {
                 return CascadeStep.notApplicable();
             }
@@ -327,6 +331,17 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
         byte[] scalarBytes = scalar.encode();
         // Both extremes are the one repeated value, by construction
         return EncodeResult.simple(EncodingId.VORTEX_CONSTANT, EncodedBuffer.bytes(MemorySegment.ofArray(scalarBytes)),
+                scalar, scalar);
+    }
+
+    /// A binary constant, as Rust's binary scalar: the value's bytes (#850: a zone table's one-row
+    /// min of a binary column).
+    private static EncodeResult encodeBinary(Object data) {
+        if (!isConstantText(data)) {
+            throw new VortexException(EncodingId.VORTEX_CONSTANT, "not a constant array");
+        }
+        ProtoScalarValue scalar = ProtoScalarValue.ofBytesValue(VarBinBytes.toRawByteArrays(data)[0]);
+        return EncodeResult.simple(EncodingId.VORTEX_CONSTANT, EncodedBuffer.bytes(MemorySegment.ofArray(scalar.encode())),
                 scalar, scalar);
     }
 

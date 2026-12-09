@@ -583,9 +583,7 @@ public final class CascadingCompressor {
         if (MaskedEncodingEncoder.isNullConstant(data.validity(), ctx)) {
             return Optional.of(MaskedEncodingEncoder.nullConstant());
         }
-        // Java's vortex.constant holds utf8 only
-        if (ctx.sample() || ctx.excluded().contains(EncodingId.VORTEX_CONSTANT) || !(dtype instanceof DType.Utf8)
-                || data.length() == data.nullCount()) {
+        if (ctx.sample() || ctx.excluded().contains(EncodingId.VORTEX_CONSTANT) || data.length() == data.nullCount()) {
             return Optional.empty();
         }
         Object valid = data.validValues();

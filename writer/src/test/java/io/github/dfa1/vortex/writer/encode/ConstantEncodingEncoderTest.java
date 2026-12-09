@@ -728,4 +728,32 @@ class ConstantEncodingEncoderTest {
             assertThat(result).isEmpty();
         }
     }
+
+    /// A binary column of one value is a constant, as Rust's constant check takes any text (#850:
+    /// a zone table's one-row min of a binary column), its scalar the value's bytes.
+    @Test
+    void binaryOfOneValue_isABytesConstant() {
+        // Given
+        ConstantEncodingEncoder sut = new ConstantEncodingEncoder();
+        byte[][] data = {{1, 2, 0}, {1, 2, 0}};
+
+        // When
+        EncodeResult result = sut.encode(DTypes.BINARY, data, null);
+
+        // Then
+        assertThat(sut.accepts(DTypes.BINARY)).isTrue();
+        assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        assertThat(result.statsMin()).isEqualTo(ProtoScalarValue.ofBytesValue(new byte[]{1, 2, 0}));
+    }
+
+    @Test
+    void binaryOfSeveralValues_isRefused() {
+        // Given
+        ConstantEncodingEncoder sut = new ConstantEncodingEncoder();
+        byte[][] data = {{1}, {2}};
+
+        // When / Then
+        assertThatThrownBy(() -> sut.encode(DTypes.BINARY, data, null))
+                .isInstanceOf(VortexException.class);
+    }
 }

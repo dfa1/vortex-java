@@ -92,11 +92,11 @@ class ArrowImportInteropIntegrationTest {
     /// - `bool`, `fsl`: a nullable bool or fixed-size list is wrapped in `vortex.masked` where Rust
     ///   gives the array its own validity child; `fsl`'s elements also stay `vortex.primitive`
     ///   where Rust picks ALP. Their validity bitmaps themselves match since #828;
-    /// - `utf8_view`, `bin`, `map`: other string, binary and map-key schemes than Rust picks;
-    /// - `list_view`: offsets and sizes left `vortex.primitive` where Rust bit-packs them, the
-    ///   elements masked;
+    /// - `list_view`, `map` (a list view of entries): offsets and sizes left `vortex.primitive` where
+    ///   Rust bit-packs them, the elements (a map's keys and values) left uncompressed or masked
+    ///   (#851);
     /// - `null`: zoned and chunked `vortex.null` flats where Rust writes one `vortex.constant` flat.
-    private static final List<String> DIVERGING = List.of("bool", "utf8_view", "bin",
+    private static final List<String> DIVERGING = List.of("bool",
             "list_view", "null", "fsl", "map");
 
     static final Schema SCHEMA = new Schema(List.of(
