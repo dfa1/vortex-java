@@ -1,20 +1,24 @@
 package io.github.dfa1.vortex.writer.encode;
 
 import io.github.dfa1.vortex.reader.array.VarBinArray;
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.reader.decode.DecodeContext;
 
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.decode.TestRegistry;
+import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.proto.ProtoVarBinMetadata;
 import io.github.dfa1.vortex.reader.decode.PrimitiveEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.VarBinEncodingDecoder;
+import io.github.dfa1.vortex.writer.WriteRegistry;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
 import java.util.Random;
 
@@ -265,6 +269,107 @@ class VarBinEncodingEncoderTest {
 
             // Then
             assertThat(result).isNull();
+        }
+    }
+
+    /// Rust's `VarBinScheme` (#850): the offsets, narrowed to the smallest type that holds the last
+    /// one, are a child the cascade compresses, where `encode` writes them plain i64.
+    @Nested
+    class Cascade {
+
+        @Test
+        void offsets_areANarrowedChildSlot() {
+            // Given: 3 rows of 3 bytes, offsets up to 9
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+            byte[][] rows = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
+
+            // When
+            CascadeStep result = sut.encodeCascade(DTypes.BINARY, rows,
+                    EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.builder().registerDefaults().build()));
+
+            // Then
+            assertThat(result.openChildren()).hasSize(1);
+            ChildSlot offsets = result.openChildren().getFirst();
+            assertThat(offsets.childDtype()).isEqualTo(DTypes.U8);
+            assertThat((byte[]) offsets.childData()).containsExactly(0, 3, 6, 9);
+        }
+
+        /// Rust rebuilds the VarBinArray around the compressed offsets, which validates them and
+        /// keeps the facts as stats: sorted, from 0 to the last offset, unsigned.
+        @Test
+        void offsets_carryTheStatsRustKeepsFromValidatingThem() {
+            // Given
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+
+            // When
+            CascadeStep result = sut.encodeCascade(DTypes.BINARY, new byte[][]{{1, 2}, {3}}, ctx());
+
+            // Then
+            NodeStats stats = result.openChildren().getFirst().setStats();
+            assertThat(stats.min()).isEqualTo(ProtoScalarValue.ofUint64Value(0L));
+            assertThat(stats.max()).isEqualTo(ProtoScalarValue.ofUint64Value(3L));
+            assertThat(stats.isSorted()).isTrue();
+        }
+
+        @Test
+        void wideOffsets_narrowToTheirLastValue() {
+            // Given: 300 bytes in total, past u8
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+
+            // When
+            CascadeStep result = sut.encodeCascade(DTypes.BINARY, new byte[][]{new byte[100], new byte[200]}, ctx());
+
+            // Then
+            assertThat(result.openChildren().getFirst().childDtype()).isEqualTo(DTypes.U16);
+        }
+
+        @Test
+        void empty_isOneU8Offset() {
+            // Given: Rust's narrow of a lone 0 is u8
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+
+            // When
+            CascadeStep result = sut.encodeCascade(DTypes.BINARY, new byte[0][], ctx());
+
+            // Then
+            ChildSlot offsets = result.openChildren().getFirst();
+            assertThat(offsets.childDtype()).isEqualTo(DTypes.U8);
+            assertThat((byte[]) offsets.childData()).containsExactly(0);
+        }
+
+        @Test
+        void nullable_keepsItsValidityAsTheSecondChild() {
+            // Given
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+            NullableData data = new NullableData(new String[]{"a", null, "b"}, new boolean[]{true, false, true});
+
+            // When
+            CascadeStep result = sut.encodeCascade(new DType.Utf8(true), data, ctx());
+
+            // Then
+            assertThat(result.openChildren()).hasSize(2);
+            ChildSlot validity = result.openChildren().get(1);
+            assertThat(validity.parentChildIdx()).isEqualTo(1);
+            assertThat(validity.childDtype()).isEqualTo(DTypes.BOOL);
+            assertThat(result.statsMin()).isEqualTo(ProtoScalarValue.ofStringValue("a"));
+            assertThat(result.statsMax()).isEqualTo(ProtoScalarValue.ofStringValue("b"));
+        }
+
+        private static EncodeContext ctx() {
+            return EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.builder().registerDefaults().build());
+        }
+
+        @Test
+        void atDepthZero_isTheTerminalEncoding() {
+            // Given
+            VarBinEncodingEncoder sut = new VarBinEncodingEncoder();
+
+            // When
+            CascadeStep result = sut.encodeCascade(DTypes.BINARY, new byte[][]{{1}},
+                    EncodeContext.of(Arena.ofAuto(), WriteRegistry.builder().registerDefaults().build()));
+
+            // Then
+            assertThat(result.openChildren()).isEmpty();
         }
     }
 }

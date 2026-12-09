@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A timestamp column is split into date-time parts only when that beats its plain storage on a sample, as vortex 0.96 decides. ([#808](https://github.com/dfa1/vortex-java/pull/808))
 - Every dictionary keeps delta and zigzag off its codes and run-end and RLE off its values, as vortex does. ([#809](https://github.com/dfa1/vortex-java/issues/809))
 ### Fixed
+- A `vortex.varbin` array's offsets are narrowed and compressed, as vortex does, where they were written as plain 64-bit integers. ([#850](https://github.com/dfa1/vortex-java/issues/850))
 - A binary column is never OnPair-encoded and OnPair's codes are narrowed by the tokens they use, as vortex does, so text columns get vortex's encoding tree. ([#850](https://github.com/dfa1/vortex-java/issues/850))
 - A uuid or other fixed-size-list column of one value is written as one `vortex.constant`, as vortex writes it, instead of a zoned fixed-size list. ([#862](https://github.com/dfa1/vortex-java/issues/862))
 - An extension's storage is compressed at the write's cascade depth instead of one level below, as vortex does, so a timestamp column gets the encodings vortex writes. ([#861](https://github.com/dfa1/vortex-java/issues/861))
