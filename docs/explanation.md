@@ -355,10 +355,10 @@ entries per row; physically, that's exactly a `ListView<Struct{key, value}>` wea
           └─ entries: vortex.listview       (must be a *bare* listview — see below)
                ├─ elements: vortex.struct   (non-nullable {key, value} entry structs)
                │    ├─ "key":   vortex.varbin | vortex.dict | ...  (any encoding accepting keyType)
-               │    └─ "value": vortex.masked(...) when valueType is nullable, else same as key
-               ├─ offsets: vortex.primitive (i32, one per map row — start index into elements)
-               ├─ sizes:   vortex.primitive (i32, one per map row — entry count)
-               └─ [validity: vortex.bool]   (present only when the map itself is nullable)
+               │    └─ "value": any encoding accepting valueType, its validity in it when nullable
+               ├─ offsets: fastlanes.bitpacked | ...  (narrowed ints, one per map row — start index into elements)
+               ├─ sizes:   fastlanes.bitpacked | ...  (narrowed ints, one per map row — entry count)
+               └─ [validity: vortex.bool | ...]       (present only when the map itself is nullable)
 ```
 
 `vortex.map` itself carries zero buffers and no metadata — every bit of information about a
@@ -370,12 +370,11 @@ single `entries` child.
 
 - **A null *map row*** (`DType.Map(..., nullable=true)`) has no representation on the
   `vortex.map` node at all — it's delegated entirely to the `entries` child's own validity,
-  carried in `vortex.listview`'s optional fourth child slot (a `vortex.bool` bitmap). This is
+  carried in `vortex.listview`'s optional fourth child slot (a compressed bitmap). This is
   why `entries` must be a *bare* `vortex.listview`, never wrapped in a `vortex.masked` — a
   masked wrapper would give a nullable map two different on-disk representations for the same
-  logical value, so both the Rust reference and vortex-java reject it. Every other nullable
-  `DType.List` column not underneath a map is unaffected by this and still wraps in
-  `vortex.masked` + `vortex.list` as before.
+  logical value, so both the Rust reference and vortex-java reject it. A nullable list or list
+  view column carries its validity the same way, as its own last child.
 - **A null *entry value*** (`DType.Map(key, value.asNullable(), ...)`, e.g. `{a: 1, b: null}`
   inside an otherwise-present map row) is a completely different bit: it rides the entry
   struct's own `value` field validity — kept by the encoding of a primitive value and wrapped in

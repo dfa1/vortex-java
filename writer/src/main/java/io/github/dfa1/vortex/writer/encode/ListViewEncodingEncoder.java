@@ -75,7 +75,7 @@ public final class ListViewEncodingEncoder implements EncodingEncoder {
         allBuffers.add(EncodedBuffer.of(sizesBuf, PType.I32));
         EncodeNode sizesNode = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, elemBufCount + 1);
 
-        long elementsLen = elementCount(elements);
+        long elementsLen = RowCount.of(elements);
         byte[] metaBytes = new ProtoListViewMetadata(
             elementsLen,
             io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(PType.I32.ordinal()),
@@ -99,18 +99,5 @@ public final class ListViewEncodingEncoder implements EncodingEncoder {
             children,
             new int[]{});
         return new EncodeResult(root, List.copyOf(allBuffers), null, null);
-    }
-
-    /// Returns the number of inner elements carried by a list-view's `elements` payload.
-    /// Struct elements are a [StructData] rather than a Java array, so their row count is the
-    /// length of the first field array (an empty struct carries no rows).
-    private static long elementCount(Object elements) {
-        if (elements instanceof StructData(var fieldArrays)) {
-            return fieldArrays.isEmpty() ? 0L : elementCount(fieldArrays.getFirst());
-        }
-        if (elements instanceof NullableData(_, var validity)) {
-            return validity.length;
-        }
-        return java.lang.reflect.Array.getLength(elements);
     }
 }
