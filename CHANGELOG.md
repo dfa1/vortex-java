@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full scans of run-end and nullable dictionary columns run faster, filling each run at once and combining validity bitmaps a byte at a time; a TPC-DS `store_sales` scan runs about 25% faster. ([#869](https://github.com/dfa1/vortex-java/pull/869))
 
 ### Fixed
+- Nullable bool and fixed-size-list columns keep their validity in their own array as Rust does, instead of under `vortex.masked`. ([#854](https://github.com/dfa1/vortex-java/issues/854))
 - List view and map columns compress their elements, offsets and sizes as Rust does, where they were written plain or masked. ([#851](https://github.com/dfa1/vortex-java/issues/851))
 
 ## [0.22.0] — 2026-12-09

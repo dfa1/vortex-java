@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.github.dfa1.vortex.writer.WriteRegistry;
 
@@ -1070,6 +1071,134 @@ class CascadingCompressorTest {
             // Then
             assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_MASKED);
             assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        }
+    }
+
+    @Nested
+    class NullableBoolsAndFixedSizeLists {
+
+        @Test
+        void nullableBool_isABoolWithItsValidityAsAChild() {
+            // Given — every 3rd row null and the values alternating: no constant, and no bool
+            // scheme takes a nullable array in Rust, so it stays a vortex.bool (#854)
+            int rows = 1_000;
+            boolean[] values = new boolean[rows];
+            boolean[] validity = new boolean[rows];
+            for (int i = 0; i < rows; i++) {
+                values[i] = i % 2 == 0;
+                validity[i] = i % 3 != 0;
+            }
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.Bool(true), new NullableData(values, validity), ctx(3));
+
+            // Then — no bounds from the filler under the nulls (the review of #854 saw min=false
+            // from them): the writer bounds the valid rows itself
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_BOOL);
+            assertThat(root.children()).hasSize(1);
+            assertThat(result.statsMin()).isNull();
+            assertThat(result.statsMax()).isNull();
+        }
+
+        @ParameterizedTest(name = "{0} rows")
+        @ValueSource(ints = {10, 1_000})
+        void nullableBoolWithoutANull_hasNoValidity(int rows) {
+            // Given — all valid and all true: Rust's all-valid array is a bare constant once the
+            // constant is smaller (from 17 rows), else a vortex.bool, and never carries a bitmap
+            boolean[] values = new boolean[rows];
+            boolean[] validity = new boolean[rows];
+            Arrays.fill(values, true);
+            Arrays.fill(validity, true);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.Bool(true), new NullableData(values, validity), ctx(3));
+
+            // Then
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(rows > 16 ? EncodingId.VORTEX_CONSTANT : EncodingId.VORTEX_BOOL);
+            assertThat(root.children()).isEmpty();
+        }
+
+        @Test
+        void nullableBoolOfOneValidValueBelowSeventeenRows_staysABool() {
+            // Given — 10 rows: the 2-byte bitmap of values is no bigger than the constant
+            boolean[] values = new boolean[10];
+            boolean[] validity = new boolean[10];
+            Arrays.fill(values, true);
+            for (int i = 0; i < 10; i++) {
+                validity[i] = i % 3 != 0;
+            }
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.Bool(true), new NullableData(values, validity), ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_BOOL);
+            assertThat(result.rootNode().children()).hasSize(1);
+        }
+
+        @Test
+        void nullableBoolOfOneValidValue_isAMaskedConstant() {
+            // Given — the valid rows all true: Rust's constant check takes it, the constant being
+            // smaller than the 125-byte bitmap of values
+            int rows = 1_000;
+            boolean[] values = new boolean[rows];
+            boolean[] validity = new boolean[rows];
+            for (int i = 0; i < rows; i++) {
+                values[i] = true;
+                validity[i] = i % 3 != 0;
+            }
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.Bool(true), new NullableData(values, validity), ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_MASKED);
+            assertThat(result.rootNode().children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        }
+
+        @Test
+        void allNullBool_isANullConstant() {
+            // Given
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.Bool(true),
+                    new NullableData(new boolean[100], new boolean[100]), ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_CONSTANT);
+        }
+
+        @Test
+        void nullableFixedSizeList_keepsItsValidityAsAChild() {
+            // Given — pairs of doubles, every 4th list null
+            int rows = 500;
+            double[] elements = new double[rows * 2];
+            boolean[] validity = new boolean[rows];
+            for (int i = 0; i < rows; i++) {
+                elements[i * 2] = i * 0.5;
+                elements[i * 2 + 1] = i * 1.5;
+                validity[i] = i % 4 != 0;
+            }
+            DType dtype = new DType.FixedSizeList(DTypes.F64, 2, true);
+            List<EncodingEncoder> codecs = new ArrayList<>(ALL_CODECS);
+            codecs.add(new FixedSizeListEncodingEncoder());
+            CascadingCompressor sut = new CascadingCompressor(codecs);
+
+            // When
+            EncodeResult result = sut.encode(dtype,
+                    new NullableData(new FixedSizeListData(elements, rows), validity), ctx(3));
+
+            // Then — Rust's FixedSizeListArray holds its own validity, never under vortex.masked
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_FIXED_SIZE_LIST);
+            assertThat(root.children()).hasSize(2);
         }
     }
 

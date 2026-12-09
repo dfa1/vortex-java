@@ -115,6 +115,15 @@ public record NullableData(Object values, boolean[] validity) {
                 }
                 yield out;
             }
+            case boolean[] a -> {
+                boolean[] out = new boolean[count];
+                for (int i = 0, j = 0; j < count; i++) {
+                    if (validity[i]) {
+                        out[j++] = a[i];
+                    }
+                }
+                yield out;
+            }
             default -> throw new IllegalArgumentException("not a primitive array: " + values.getClass());
         };
     }
