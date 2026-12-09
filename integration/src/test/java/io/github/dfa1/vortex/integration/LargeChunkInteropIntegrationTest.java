@@ -90,8 +90,12 @@ class LargeChunkInteropIntegrationTest {
     /// back to an encoding that can hold the chunk, instead of aborting the write (#643).
     @Test
     void onPairStepsAsideForChunkPastTwoGibibytes(@TempDir Path tmp) throws Exception {
-        // Given
+        // Given: a Utf8 column, as OnPair takes Utf8 only (Rust's OnPairScheme), so the row is
+        // masked to ASCII
         byte[] row = slightlyCompressibleRow();
+        for (int i = 0; i < row.length; i++) {
+            row[i] &= 0x7F;
+        }
         byte[][] rows = new byte[ROWS][];
         Arrays.fill(rows, row);
         Path file = tmp.resolve("large.vortex");
@@ -99,7 +103,7 @@ class LargeChunkInteropIntegrationTest {
                 .withColumnEncoding(BLOB, ColumnEncoding.candidates(EncodingId.VORTEX_ONPAIR));
 
         // When
-        DType.Struct schema = new DType.Struct(List.of(BLOB), List.of(new DType.Binary(false)), false);
+        DType.Struct schema = new DType.Struct(List.of(BLOB), List.of(new DType.Utf8(false)), false);
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              VortexWriter writer = VortexWriter.create(channel, schema, options)) {
             writer.writeChunk(Map.of(BLOB, rows));
