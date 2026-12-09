@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.proto.ProtoListValue;
 import io.github.dfa1.vortex.core.proto.ProtoNullValue;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
@@ -14,7 +15,9 @@ import java.lang.foreign.ValueLayout;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -97,17 +100,21 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
     /// The value every row of a column batch holds, as Rust's `ConstantStrategy` asks of each chunk
     /// (`is_constant`): a null scalar when every row is null, else the value when every row is valid
     /// and equal (floats by raw bits). Empty when the rows differ, the batch is empty, or the dtype
-    /// has no scalar this writer builds: nested, null, union and variant columns.
+    /// has no scalar this writer builds: null, union and variant columns, and nested ones other
+    /// than a fixed-size list of primitives (or an all-null fixed-size list).
     ///
     /// @param dtype the column's dtype
     /// @param data  one batch of the column, in a carrier the writer accepts for `dtype`
     /// @return the one value of the batch, or empty
     public static Optional<ProtoScalarValue> runScalar(DType dtype, Object data) {
-        // ponytail: flat dtypes only; Rust also detects nested (List, FSL, Map, Struct) constants,
-        // which needs a nested-scalar builder here and nested carriers in the replay (#723)
+        // ponytail: flat dtypes and fixed-size lists of non-null primitives (uuid, #862) only; Rust
+        // also detects nested (List, Map, Struct) constants and fixed-size lists of any supported
+        // or nullable elements, which needs a nested-scalar builder here and nested carriers in the
+        // replay (#723)
         DType storage = dtype instanceof DType.Extension ext ? ext.storageDType() : dtype;
         if (!(storage instanceof DType.Primitive || storage instanceof DType.Bool || storage instanceof DType.Utf8
-                || storage instanceof DType.Binary || storage instanceof DType.Decimal)) {
+                || storage instanceof DType.Binary || storage instanceof DType.Decimal
+                || storage instanceof DType.FixedSizeList) || !supportsConstantDetection(storage)) {
             return Optional.empty();
         }
         if (data instanceof NullableData nd) {
@@ -133,8 +140,67 @@ public final class ConstantEncodingEncoder implements EncodingEncoder {
             case DType.Utf8 _ -> textRunScalar(values);
             case DType.Binary _ -> binaryRunScalar((byte[][]) values);
             case DType.Decimal d -> decimalRunScalar(d, (BigDecimal[]) values);
+            case DType.FixedSizeList l -> fixedSizeListRunScalar(l, (FixedSizeListData) values);
             default -> null;
         });
+    }
+
+    /// Rust's list scalar of a fixed-size list whose lists are all equal (elements by raw bits),
+    /// one element scalar per slot: a constant uuid is a `FixedSizeList(U8, 16)` of `u8`s. Lists of
+    /// size 0 are all equal, as Rust's `check_fixed_size_list_constant` has it. Only lists of
+    /// non-null primitives; any other element carrier, or elements that are not exactly
+    /// `outerLen * fixedSize` long, build no scalar and take the normal pipeline.
+    private static ProtoScalarValue fixedSizeListRunScalar(DType.FixedSizeList dtype, FixedSizeListData data) {
+        if (!(dtype.elementType() instanceof DType.Primitive(PType ptype, boolean _))) {
+            return null;
+        }
+        MemorySegment elements = switch (data.elements()) {
+            case byte[] a -> MemorySegment.ofArray(a);
+            case short[] a -> MemorySegment.ofArray(a);
+            case int[] a -> MemorySegment.ofArray(a);
+            case long[] a -> MemorySegment.ofArray(a);
+            case float[] a -> MemorySegment.ofArray(a);
+            case double[] a -> MemorySegment.ofArray(a);
+            default -> null;
+        };
+        long width = (long) dtype.fixedSize() * ptype.byteSize();
+        long total = data.outerLen() * width;
+        if (elements == null || elements.byteSize() != total) {
+            return null;
+        }
+        // Rust's shifted comparison: every list equals the one before it
+        if (total > width && MemorySegment.mismatch(elements, 0, total - width, elements, width, total) != -1) {
+            return null;
+        }
+        List<ProtoScalarValue> values = new ArrayList<>(dtype.fixedSize());
+        for (long offset = 0; offset < width; offset += ptype.byteSize()) {
+            values.add(buildScalar(ptype, rawBits(elements, ptype, offset)));
+        }
+        return ProtoScalarValue.ofListValue(new ProtoListValue(values));
+    }
+
+    /// One element of a heap array segment as [#constantBits] widens it: unsigned types unsigned,
+    /// floats as their raw bits.
+    private static long rawBits(MemorySegment elements, PType ptype, long offset) {
+        return switch (ptype) {
+            case I8 -> elements.get(ValueLayout.JAVA_BYTE, offset);
+            case U8 -> Byte.toUnsignedLong(elements.get(ValueLayout.JAVA_BYTE, offset));
+            case I16, F16 -> elements.get(ValueLayout.JAVA_SHORT_UNALIGNED, offset);
+            case U16 -> Short.toUnsignedLong(elements.get(ValueLayout.JAVA_SHORT_UNALIGNED, offset));
+            case I32, F32 -> elements.get(ValueLayout.JAVA_INT_UNALIGNED, offset);
+            case U32 -> Integer.toUnsignedLong(elements.get(ValueLayout.JAVA_INT_UNALIGNED, offset));
+            case I64, U64, F64 -> elements.get(ValueLayout.JAVA_LONG_UNALIGNED, offset);
+        };
+    }
+
+    /// Rust's `supports_constant_detection`: a union or variant, also as a fixed-size list's
+    /// elements, is never a constant, not even an all-null one.
+    private static boolean supportsConstantDetection(DType dtype) {
+        return switch (dtype) {
+            case DType.FixedSizeList l -> supportsConstantDetection(l.elementType());
+            case DType.Union _, DType.Variant _ -> false;
+            default -> true;
+        };
     }
 
     private static ProtoScalarValue primitiveRunScalar(PType ptype, Object values) {
