@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.writer.encode;
 
+import io.github.dfa1.vortex.core.compute.PrimitiveArrays;
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.jfr.CandidateEvent;
 import io.github.dfa1.vortex.core.jfr.CompressEvent;
 import io.github.dfa1.vortex.core.jfr.WinnerEvent;
@@ -9,6 +11,7 @@ import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.proto.ProtoListMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoListViewMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPType;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 
@@ -45,7 +48,6 @@ public final class CascadingCompressor {
     private static final EncodingEncoder CANONICAL_DECIMAL = new DecimalEncodingEncoder();
     private static final EncodingEncoder CANONICAL_EXTENSION = new ExtEncodingEncoder();
     private static final EncodingEncoder CANONICAL_NULL = new NullEncodingEncoder();
-    private static final EncodingEncoder LIST_VIEW = new ListViewEncodingEncoder();
 
     private final List<EncodingEncoder> encodings;
 
@@ -328,14 +330,15 @@ public final class CascadingCompressor {
     }
 
     /// Whether a nullable column of `dtype` carries its validity as a child of its own encoding, as
-    /// Rust's `StructArray`, `ListArray` and `DecimalArray` do, rather than in a `vortex.masked`
-    /// wrapper (#648, #646), and as its text encodings do (FSST on its codes, OnPair, VarBinView,
+    /// Rust's `StructArray`, `ListArray`, `MapArray` (in its entries) and `DecimalArray` do, rather
+    /// than in a `vortex.masked` wrapper (#648, #646), and as its text encodings do (FSST on its codes, OnPair, VarBinView,
     /// a dictionary's null entry).
     ///
     /// @param dtype the column's dtype
-    /// @return `true` for a struct, a list, a decimal, utf8 or binary
+    /// @return `true` for a struct, a list, a map, a decimal, utf8 or binary
     public static boolean carriesValidity(DType dtype) {
-        return dtype instanceof DType.Struct || dtype instanceof DType.List || dtype instanceof DType.Decimal
+        return dtype instanceof DType.Struct || dtype instanceof DType.List || dtype instanceof DType.Map
+                || dtype instanceof DType.Decimal
                 || dtype instanceof DType.Utf8 || dtype instanceof DType.Binary;
     }
 
@@ -487,10 +490,29 @@ public final class CascadingCompressor {
             if (data instanceof NullableData(ListData list, boolean[] validity)) {
                 return encodeList(listDtype, list, validity, ctx);
             }
-            // a list view stays one, as Rust keeps an imported ListViewArray
-            if (data instanceof ListViewData || data instanceof NullableData(ListViewData _, boolean[] _)) {
-                return spliceResult(LIST_VIEW, dtype, data, ctx);
+            if (data instanceof ListViewData view) {
+                return encodeListView(listDtype, view, null, ctx);
             }
+            if (data instanceof NullableData(ListViewData view, boolean[] validity)) {
+                return encodeListView(listDtype, view, validity, ctx);
+            }
+        }
+        // Rust's compress_map_array: the entries list view is compressed as one, never turned
+        // into a list, and the map keeps its validity in it
+        if (dtype instanceof DType.Map map) {
+            DType.List entries = new DType.List(map.entriesDtype(), map.nullable());
+            EncodeResult result;
+            if (data instanceof NullableData(ListViewData view, boolean[] validity)) {
+                result = encodeListViewArray(entries, view, validity, ctx);
+            } else if (data instanceof ListViewData view) {
+                result = encodeListViewArray(entries, view, null, ctx);
+            } else {
+                throw new VortexException(EncodingId.VORTEX_MAP, "expected ListViewData, got "
+                        + (data == null ? "null" : data.getClass().getName()));
+            }
+            EncodeNode root = new EncodeNode(EncodingId.VORTEX_MAP, null, new EncodeNode[]{result.rootNode()},
+                    new int[0]);
+            return new EncodeResult(root, result.encodedBuffers(), null, null);
         }
 
         // Utf8/Binary: same sample-and-measure competition as Primitive below (Dict/VarBin
@@ -1303,6 +1325,91 @@ public final class CascadingCompressor {
         EncodeNode root = new EncodeNode(EncodingId.VORTEX_LIST, MemorySegment.ofArray(metadata), children,
                 new int[0]);
         return new EncodeResult(root, List.copyOf(allBuffers), null, null);
+    }
+
+    /// Encodes a list view as Rust's `compress_canonical` does: one whose rows reference no element
+    /// as the `vortex.list` Rust converts it to once `compact` trims the elements (an imported
+    /// list view is never marked zero-copy to a list, so that is the only conversion), any other
+    /// as a `vortex.listview`.
+    ///
+    /// ponytail: Rust's `compact` also trims unreferenced elements around the referenced ones and
+    /// rebases the offsets; a list view with such elements keeps them here (another `elements_len`).
+    private EncodeResult encodeListView(DType.List dtype, ListViewData data, boolean[] validity, EncodeContext ctx) {
+        if (referencesNoElement(data)) {
+            ListData list = new ListData(data.elements(), new long[(int) data.outerLen() + 1], data.outerLen());
+            return encodeList(dtype, list, validity, ctx);
+        }
+        return encodeListViewArray(dtype, data, validity, ctx);
+    }
+
+    /// Rust's `compress_list_view_array`: the elements compressed like a column of their own, the
+    /// offsets and the sizes each narrowed to the smallest integer type that holds them and
+    /// compressed, and the row validity as a fourth child when `validity` is non-null.
+    private EncodeResult encodeListViewArray(DType.List dtype, ListViewData data, boolean[] validity,
+                                             EncodeContext ctx) {
+        List<EncodedBuffer> allBuffers = new ArrayList<>();
+        EncodeResult elements = encodeChild(dtype.elementType(), data.elements(), ctx);
+        allBuffers.addAll(elements.encodedBuffers());
+        EncodeNode[] children = new EncodeNode[validity == null ? 3 : 4];
+        children[0] = elements.rootNode();
+        int n = (int) data.outerLen();
+        PType offsetsPType = narrowest(data.offsets(), n);
+        PType sizesPType = narrowest(data.sizes(), n);
+        EncodeResult offsets = encode(new DType.Primitive(offsetsPType, false),
+                PrimitiveArrays.fromIntsArray(rows(data.offsets(), n), offsetsPType, EncodingId.VORTEX_LISTVIEW),
+                ctx);
+        children[1] = EncodeNode.remapBufferIndices(offsets.rootNode(), allBuffers.size());
+        allBuffers.addAll(offsets.encodedBuffers());
+        EncodeResult sizes = encode(new DType.Primitive(sizesPType, false),
+                PrimitiveArrays.fromIntsArray(rows(data.sizes(), n), sizesPType, EncodingId.VORTEX_LISTVIEW),
+                ctx);
+        children[2] = EncodeNode.remapBufferIndices(sizes.rootNode(), allBuffers.size());
+        allBuffers.addAll(sizes.encodedBuffers());
+        if (validity != null) {
+            EncodeResult validityResult = MaskedEncodingEncoder.encodeValidity(validity, ctx);
+            children[3] = EncodeNode.remapBufferIndices(validityResult.rootNode(), allBuffers.size());
+            allBuffers.addAll(validityResult.encodedBuffers());
+        }
+        byte[] metadata = new ProtoListViewMetadata(RowCount.of(data.elements()),
+                ProtoPType.fromValue(offsetsPType.ordinal()), ProtoPType.fromValue(sizesPType.ordinal())).encode();
+        EncodeNode root = new EncodeNode(EncodingId.VORTEX_LISTVIEW, MemorySegment.ofArray(metadata), children,
+                new int[0]);
+        return new EncodeResult(root, List.copyOf(allBuffers), null, null);
+    }
+
+    /// Whether no row of `data` references an element: Rust's `compact` leaves such a list view
+    /// without elements.
+    private static boolean referencesNoElement(ListViewData data) {
+        int[] sizes = data.sizes();
+        for (int i = 0; i < data.outerLen(); i++) {
+            if (sizes[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The first `n` of `values`, without a copy when that is all of them.
+    private static int[] rows(int[] values, int n) {
+        if (values.length < n) {
+            throw new VortexException(EncodingId.VORTEX_LISTVIEW, values.length + " offsets or sizes for " + n + " rows");
+        }
+        return values.length == n ? values : Arrays.copyOf(values, n);
+    }
+
+    /// The narrowest integer type holding the first `n` of `values`, as Rust's
+    /// `PrimitiveArray::narrow`, which gives no rows a `u8` buffer.
+    private static PType narrowest(int[] values, int n) {
+        if (n == 0) {
+            return PType.U8;
+        }
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (int i = 0; i < n; i++) {
+            min = Math.min(min, values[i]);
+            max = Math.max(max, values[i]);
+        }
+        return PType.narrowest(min, max);
     }
 
     private EncodingEncoder findPrimitiveEncoding(DType dtype, Set<EncodingId> excluded) {

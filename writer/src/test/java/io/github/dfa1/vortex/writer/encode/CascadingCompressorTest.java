@@ -17,6 +17,7 @@ import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.decode.DecodeContext;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.proto.ProtoListViewMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import org.junit.jupiter.api.Nested;
@@ -28,6 +29,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import io.github.dfa1.vortex.writer.WriteRegistry;
 
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -1120,6 +1122,126 @@ class CascadingCompressorTest {
                 assertThat(decoded.isValid(i)).isEqualTo(validity[i]);
                 assertThat(decodedOffsets.getLong(i + 1)).isEqualTo(offsets[i + 1]);
             }
+        }
+
+        @Test
+        void nullableListView_compressesItsChildren_asRust() throws IOException {
+            // Given — 2,000 lists of up to 3 nullable ints, every 5th list null: the offsets fit in
+            // u16 and the sizes in u8, which Rust's compress_list_view_array narrows to before it
+            // compresses them; the elements keep their own validity (#851)
+            int rows = 2_000;
+            int[] offsets = new int[rows];
+            int[] sizes = new int[rows];
+            boolean[] validity = new boolean[rows];
+            int[] values = new int[rows * 3];
+            boolean[] valid = new boolean[rows * 3];
+            int n = 0;
+            for (int i = 0; i < rows; i++) {
+                offsets[i] = n;
+                validity[i] = i % 5 != 0;
+                sizes[i] = validity[i] ? i % 4 : 0;
+                for (int k = 0; k < sizes[i]; k++) {
+                    values[n] = i + k;
+                    valid[n++] = k != 1;
+                }
+            }
+            DType.List dtype = new DType.List(new DType.Primitive(PType.I32, true), true);
+            ListViewData view = new ListViewData(new NullableData(Arrays.copyOf(values, n), Arrays.copyOf(valid, n)),
+                    offsets, sizes, rows);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(dtype, new NullableData(view, validity), ctx(3));
+
+            // Then
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_LISTVIEW);
+            assertThat(root.children()).hasSize(4);
+            assertThat(root.children()[1].encodingId()).isNotEqualTo(EncodingId.VORTEX_PRIMITIVE);
+            assertThat(root.children()[2].encodingId()).isNotEqualTo(EncodingId.VORTEX_PRIMITIVE);
+            assertThat(encodingIds(root)).doesNotContain(EncodingId.VORTEX_MASKED);
+            var metadata = ProtoListViewMetadata.decode(root.metadata(), 0, root.metadata().byteSize());
+            assertThat(metadata.elements_len()).isEqualTo(n);
+            assertThat(metadata.offset_ptype().value()).isEqualTo(PType.U16.ordinal());
+            assertThat(metadata.size_ptype().value()).isEqualTo(PType.U8.ordinal());
+
+            // And the narrowed, compressed children read back
+            ReadRegistry registry = ReadRegistry.loadAll();
+            DecodeContext decodeCtx = DecodeTestHelper.toDecodeContext(result, rows, dtype, registry);
+            assertThat(registry.decode(decodeCtx).length()).isEqualTo(rows);
+        }
+
+        @Test
+        void nullableListViewReferencingNoElement_isWrittenAsAList() {
+            // Given — two elements no row references: Rust's compact trims them, and
+            // compress_canonical turns a list view without elements into a list, validity kept
+            DType.List dtype = new DType.List(DTypes.I32, true);
+            ListViewData view = new ListViewData(new int[]{5, 6}, new int[3], new int[3], 3);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(dtype, new NullableData(view, new boolean[]{true, false, true}), ctx(3));
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_LIST);
+            assertThat(result.rootNode().children()).hasSize(3);
+        }
+
+        @Test
+        void listViewOfLists_countsItsElementsAsRows() {
+            // Given — list elements are a ListData, which no Java array length counts (the review
+            // of #851 crashed it with "Argument is not an array")
+            DType.List inner = new DType.List(DTypes.I32, false);
+            ListData elements = new ListData(new int[]{1, 2, 3}, new long[]{0, 1, 3}, 2);
+            ListViewData view = new ListViewData(elements, new int[]{0, 1}, new int[]{1, 1}, 2);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(new DType.List(inner, false), view, ctx(3));
+
+            // Then
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_LISTVIEW);
+            assertThat(root.children()[0].encodingId()).isEqualTo(EncodingId.VORTEX_LIST);
+        }
+
+        @Test
+        void nullableMap_compressesItsEntriesWithTheValidityInThem() {
+            // Given — Rust's compress_map_array: the entries list view is compressed, and the map's
+            // validity is its fourth child, never a masked wrapper
+            int rows = 1_000;
+            int[] offsets = new int[rows];
+            int[] sizes = new int[rows];
+            boolean[] validity = new boolean[rows];
+            String[] keys = new String[rows * 2];
+            long[] values = new long[rows * 2];
+            boolean[] valid = new boolean[rows * 2];
+            for (int i = 0; i < rows; i++) {
+                offsets[i] = i * 2;
+                sizes[i] = 2;
+                validity[i] = i % 9 != 0;
+                for (int k = 0; k < 2; k++) {
+                    keys[i * 2 + k] = "key" + k;
+                    values[i * 2 + k] = i;
+                    valid[i * 2 + k] = k == 0;
+                }
+            }
+            DType.Map dtype = new DType.Map(new DType.Utf8(false), new DType.Primitive(PType.I64, true), false, true);
+            ListViewData entries = new ListViewData(
+                    new StructData(List.of(keys, new NullableData(values, valid))), offsets, sizes, rows);
+            CascadingCompressor sut = new CascadingCompressor(ALL_CODECS);
+
+            // When
+            EncodeResult result = sut.encode(dtype, new NullableData(entries, validity), ctx(3));
+
+            // Then
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_MAP);
+            EncodeNode view = root.children()[0];
+            assertThat(view.encodingId()).isEqualTo(EncodingId.VORTEX_LISTVIEW);
+            assertThat(view.children()).hasSize(4);
+            assertThat(view.children()[1].encodingId()).isNotEqualTo(EncodingId.VORTEX_PRIMITIVE);
+            assertThat(encodingIds(root)).doesNotContain(EncodingId.VORTEX_MASKED);
         }
 
         private static long bytes(EncodeResult result) {

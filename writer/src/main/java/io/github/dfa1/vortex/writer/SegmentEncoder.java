@@ -321,11 +321,11 @@ final class SegmentEncoder {
     /// MaskedEncodingEncoder when its storage data is NullableData — handled inside ExtEncoding.
     /// Exception: a configured encoder that embeds validity itself (acceptsNullable, e.g.
     /// vortex.zstd) takes the NullableData straight, so no masked wrapper is inserted.
-    /// Map columns bypass both: the container encoding is structural rather than a
-    /// compressible primitive codec (same reason Variant does below), and their validity is
-    /// delegated to the entries child's own validity slot, so no masked wrapper belongs here.
+    /// A map column's validity is delegated to the entries child's own validity slot, so no masked
+    /// wrapper belongs here: with cascading on the compressor compresses its entries (#851),
+    /// without it the map encoder writes them plain.
     private EncodingEncoder resolveOverride(DType dtype, Object data, EncodingEncoder encodingOverride) {
-        if (encodingOverride == null && dtype instanceof DType.Map) {
+        if (encodingOverride == null && dtype instanceof DType.Map && options.allowedCascading() == 0) {
             return new MapEncodingEncoder();
         }
         // With cascading on, a nullable primitive column goes to the compressor, which keeps the
