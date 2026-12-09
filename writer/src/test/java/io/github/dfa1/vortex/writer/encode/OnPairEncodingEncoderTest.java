@@ -24,6 +24,7 @@ import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -189,5 +190,35 @@ class OnPairEncodingEncoderTest {
         ArrayNode node = new ArrayNode(EncodingId.VORTEX_ONPAIR, root.metadata(), children, root.bufferIndices());
         MemorySegment[] segments = result.buffers().toArray(new MemorySegment[0]);
         return DECODER.decode(new DecodeContext(node, DTypes.UTF8, n, segments, REGISTRY, Arena.ofAuto()));
+    }
+
+    /// Rust's `OnPairScheme` matches Utf8 only (#850): a binary column never becomes OnPair.
+    @Test
+    void accepts_utf8Only() {
+        // Given
+        OnPairEncodingEncoder sut = new OnPairEncodingEncoder();
+
+        // When
+        boolean binary = sut.accepts(DTypes.BINARY);
+
+        // Then
+        assertThat(binary).isFalse();
+        assertThat(sut.accepts(DTypes.UTF8)).isTrue();
+    }
+
+    /// Rust narrows each child by its values (#850): codes that use only the 256 seed tokens are
+    /// `u8` however many tokens the dictionary holds, so the cascade sees the column Rust sees.
+    @Test
+    void childPTypes_narrowTheCodesByTheLargestTokenTheyUse() {
+        // Given: 300 one-byte tokens, codes using only the first ten
+        long[] dictOffsets = LongStream.rangeClosed(0, 300).toArray();
+        OnPairEncodingEncoder.OnPair sut = new OnPairEncodingEncoder.OnPair(new byte[300], dictOffsets,
+                new int[]{1, 9, 3}, new long[]{0, 1, 2, 3}, new long[]{1, 1, 1});
+
+        // When
+        PType[] result = sut.childPTypes();
+
+        // Then
+        assertThat(result[1]).isEqualTo(PType.U8);
     }
 }

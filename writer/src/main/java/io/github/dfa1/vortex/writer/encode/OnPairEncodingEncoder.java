@@ -48,7 +48,7 @@ public final class OnPairEncodingEncoder implements EncodingEncoder {
 
     @Override
     public boolean accepts(DType dtype) {
-        return dtype instanceof DType.Utf8 || dtype instanceof DType.Binary;
+        return dtype instanceof DType.Utf8;
     }
 
     /// A nullable text array keeps its validity as a fifth child, a `vortex.bool`, as Rust's
@@ -134,9 +134,15 @@ public final class OnPairEncodingEncoder implements EncodingEncoder {
             for (long l : lengths) {
                 maxLength = Math.max(maxLength, l);
             }
+            // Rust narrows each child by its values (`PrimitiveArray::narrow`): the codes by the
+            // largest token they use, not the dictionary's size (#850)
+            int maxCode = 0;
+            for (int code : codes) {
+                maxCode = Math.max(maxCode, code);
+            }
             return new PType[]{
                 PType.narrowestUnsigned(dictOffsets[dictOffsets.length - 1]),
-                PType.narrowestUnsigned((long) dictOffsets.length - 2),
+                PType.narrowestUnsigned(maxCode),
                 PType.narrowestUnsigned(codesOffsets[codesOffsets.length - 1]),
                 PType.narrowestUnsigned(maxLength)};
         }
