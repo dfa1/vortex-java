@@ -2,6 +2,7 @@ package io.github.dfa1.vortex.writer;
 
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.StructData;
 import org.junit.jupiter.api.Nested;
@@ -101,6 +102,154 @@ class ZoneAccumulatorTest {
             // Then
             assertThat(sut.aggregateIds()).containsExactly("vortex.null_count");
             assertThat(values(sut.tableData(), 0)).isEqualTo(new long[]{1});
+        }
+    }
+
+    @Nested
+    class Extremes {
+
+        @Test
+        void unsignedLongsCompareUnsigned() {
+            // Given a U64 slice where -1 is the largest value
+            long[] values = {7, 1, -1L, 5};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.INT, PType.U64, values, 0, 4);
+
+            // Then
+            assertThat(result.min()).isEqualTo(1L);
+            assertThat(result.max()).isEqualTo(-1L);
+        }
+
+        @Test
+        void narrowUnsignedValuesWidenWithoutSign() {
+            // Given a U8 slice starting mid-array, 0xFF in range
+            byte[] values = {0, (byte) 0xFF, 3, (byte) 0x80, 9};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.INT, PType.U8, values, 1, 3);
+
+            // Then
+            assertThat(result.min()).isEqualTo(3L);
+            assertThat(result.max()).isEqualTo(255L);
+        }
+
+        @Test
+        void signedSliceSkipsNullsAndCountsThem() {
+            // Given an I32 slice whose extreme values sit at null rows
+            int[] values = {-100, 4, -2, 100, 8};
+            boolean[] validity = {false, true, true, false, true};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.INT, PType.I32,
+                    new NullableData(values, validity), 0, 5);
+
+            // Then
+            assertThat(result.min()).isEqualTo(-2L);
+            assertThat(result.max()).isEqualTo(8L);
+            assertThat(result.nulls()).isEqualTo(2);
+        }
+
+        @Test
+        void extremeLongsAreBoundsNotSeeds() {
+            // Given only the extremes of the signed order
+            long[] values = {Long.MAX_VALUE, Long.MIN_VALUE};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.INT, PType.I64, values, 0, 2);
+
+            // Then
+            assertThat(result.min()).isEqualTo(Long.MIN_VALUE);
+            assertThat(result.max()).isEqualTo(Long.MAX_VALUE);
+        }
+
+        @Test
+        void allNullIntsHaveNoBounds() {
+            // Given a slice of nulls only
+            NullableData data = new NullableData(new long[]{1, 2}, new boolean[]{false, false});
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.INT, PType.I64, data, 0, 2);
+
+            // Then
+            assertThat(result.min()).isNull();
+            assertThat(result.max()).isNull();
+            assertThat(result.nulls()).isEqualTo(2);
+        }
+
+        @Test
+        void equalZerosKeepTheFirstSeen() {
+            // Given 0.0 before -0.0, then -0.0 before 0.0: the comparisons are strict
+            double[] positiveFirst = {0.0, -0.0};
+            double[] negativeFirst = {-0.0, 0.0};
+
+            // When
+            ZoneAccumulator.Extremes first = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F64, positiveFirst, 0, 2);
+            ZoneAccumulator.Extremes second = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F64, negativeFirst, 0, 2);
+
+            // Then
+            assertThat(Double.doubleToRawLongBits((Double) first.min())).isEqualTo(Double.doubleToRawLongBits(0.0));
+            assertThat(Double.doubleToRawLongBits((Double) second.max())).isEqualTo(Double.doubleToRawLongBits(-0.0));
+        }
+
+        @Test
+        void zeroBoundIsTheFirstZeroWhicheverLaneHoldsIt() {
+            // Given zeros of both signs at odd and even rows, and an odd length
+            double[] negativeOnOddRow = {5.0, -0.0, 3.0, 0.0, 4.0};
+            double[] positiveOnOddRow = {-1.0, 0.0, -0.0, -2.0, -3.0};
+
+            // When
+            ZoneAccumulator.Extremes min = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F64, negativeOnOddRow, 0, 5);
+            ZoneAccumulator.Extremes max = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F64, positiveOnOddRow, 0, 5);
+
+            // Then — the sequential scan keeps the first zero: -0.0 as min, 0.0 as max
+            assertThat(Double.doubleToRawLongBits((Double) min.min())).isEqualTo(Double.doubleToRawLongBits(-0.0));
+            assertThat(min.max()).isEqualTo(5.0);
+            assertThat(Double.doubleToRawLongBits((Double) max.max())).isEqualTo(Double.doubleToRawLongBits(0.0));
+            assertThat(max.min()).isEqualTo(-3.0);
+        }
+
+        @Test
+        void allNanFloatsHaveNoBoundsButCountNans() {
+            // Given a float[] slice of NaN and a null
+            NullableData data = new NullableData(new float[]{Float.NaN, 1f, Float.NaN},
+                    new boolean[]{true, false, true});
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F32, data, 0, 3);
+
+            // Then
+            assertThat(result.min()).isNull();
+            assertThat(result.max()).isNull();
+            assertThat(result.nans()).isEqualTo(2);
+            assertThat(result.nulls()).isEqualTo(1);
+        }
+
+        @Test
+        void infinitiesAreBounds() {
+            // Given only positive infinities, as F16 bits (0x7C00)
+            short[] values = {0x7C00, 0x7C00};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.F16, PType.F16, values, 0, 2);
+
+            // Then
+            assertThat(result.min()).isEqualTo(Double.POSITIVE_INFINITY);
+            assertThat(result.max()).isEqualTo(Double.POSITIVE_INFINITY);
+        }
+
+        @Test
+        void floatSliceUsesOnlyItsRows() {
+            // Given a float[] slice inside larger bounds
+            float[] values = {-50f, 2.5f, -1.5f, 50f};
+
+            // When
+            ZoneAccumulator.Extremes result = ZoneAccumulator.extremes(ZoneAccumulator.Kind.FLOAT, PType.F32, values, 1, 2);
+
+            // Then
+            assertThat(result.min()).isEqualTo(-1.5);
+            assertThat(result.max()).isEqualTo(2.5);
+            assertThat(result.nans()).isZero();
         }
     }
 

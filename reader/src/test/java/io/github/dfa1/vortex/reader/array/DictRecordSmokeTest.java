@@ -878,6 +878,79 @@ class DictRecordSmokeTest {
         }
     }
 
+    @Nested
+    class Gather {
+
+        @Test
+        void lazyPoolGathersAsItsValues() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given a lazy pool (a sequence 100, 110, 120) and u16 codes
+                LongArray values = new LazySequenceLongArray(I64, 3, 100, 10);
+                ShortArray codes = shortArray(arena, U16, (short) 2, (short) 0, (short) 1, (short) 2);
+                DictLongArray sut = DictLongArray.of(I64, 4, values, codes);
+
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then
+                assertThat(result.toArray(VortexFormat.LE_LONG)).isEqualTo(new long[]{120, 100, 110, 120});
+            }
+        }
+
+        @Test
+        void doublesGatherByEveryCodeWidth() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given one pool, with u8, u16 and u32 codes
+                DoubleArray values = doubleArray(arena, -0.0, 1.5, Double.NaN);
+                List<Array> codes = List.of(
+                        byteArray(arena, (byte) 1, (byte) 2, (byte) 0),
+                        shortArray(arena, U16, (short) 1, (short) 2, (short) 0),
+                        intArray(arena, U32, 1, 2, 0));
+
+                for (Array c : codes) {
+                    // When
+                    MemorySegment result = DictDoubleArray.of(F64, 3, values, c).materialize(arena);
+
+                    // Then — raw bits, so NaN and -0.0 survive as they are
+                    assertThat(result.toArray(VortexFormat.LE_LONG)).isEqualTo(new long[]{
+                            Double.doubleToRawLongBits(1.5), Double.doubleToRawLongBits(Double.NaN),
+                            Double.doubleToRawLongBits(-0.0)});
+                }
+            }
+        }
+
+        @Test
+        void floatsGatherFromAFlatPool() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given a float pool and u8 codes
+                FloatArray values = floatArray(arena, 2.5f, -1f);
+                ByteArray codes = byteArray(arena, (byte) 1, (byte) 1, (byte) 0);
+
+                // When
+                MemorySegment result = DictFloatArray.of(F32, 3, values, codes).materialize(arena);
+
+                // Then
+                assertThat(result.toArray(VortexFormat.LE_FLOAT)).containsExactly(-1f, -1f, 2.5f);
+            }
+        }
+
+        @Test
+        void codeOutsideThePoolIsAVortexException() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given a code past the pool, which the decoder would have rejected
+                LongArray values = longArray(arena, 10L, 20L);
+                ByteArray codes = byteArray(arena, (byte) 0, (byte) 7);
+                DictLongArray sut = DictLongArray.of(I64, 2, values, codes);
+
+                // When/Then
+                assertThatThrownBy(() -> sut.materialize(arena))
+                        .isInstanceOf(VortexException.class)
+                        .hasMessageContaining("outside the pool");
+            }
+        }
+    }
+
+
     private static LongArray longArray(Arena arena, long... values) {
         return longArray(arena, I64, values);
     }

@@ -1,8 +1,11 @@
 package io.github.dfa1.vortex.reader.array;
 
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.io.VortexFormat;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
@@ -39,6 +42,96 @@ final class DictArrays {
     /// @return the segment, or `null` for a lazy array or a broadcast buffer shorter than `n`
     static MemorySegment flat(Array array, long n, int width) {
         return array.segmentIfPresent().filter(s -> s.byteSize() >= n * width).orElse(null);
+    }
+
+    /// Gathers `n` pool values of `width` bytes (4 or 8) into `dst`, one per code, as raw bits, when
+    /// the pool and the codes (u8, u16 or u32) are flat once canonicalized: a uniform loop over two
+    /// segments instead of a virtual `getX` on the pool and the codes per row. A lazy pool is
+    /// materialized first, once, as a dictionary is small next to its rows.
+    ///
+    /// The decoder checks every code against the pool (`DictEncodingDecoder`), so the gather stays
+    /// in bounds; a code that is not is malformed input, reported as a [VortexException].
+    ///
+    /// @param values the dictionary pool
+    /// @param codes  one code per row
+    /// @param n      the rows to gather
+    /// @param width  the element width in bytes, 4 or 8
+    /// @param dst    the output, at least `n * width` bytes
+    /// @param arena  allocator for a canonicalized pool or codes
+    /// @return whether the gather ran; `false` leaves `dst` untouched for the caller's own loop
+    static boolean gather(Array values, Array codes, long n, int width, MemorySegment dst, SegmentAllocator arena) {
+        MemorySegment pool = flat(CanonicalArrays.of(values, arena), values.length(), width);
+        if (pool == null) {
+            return false;
+        }
+        Array flatCodes = CanonicalArrays.of(codes, arena);
+        int codeWidth = switch (flatCodes) {
+            case ByteArray _ -> 1;
+            case ShortArray _ -> 2;
+            case IntArray _ -> 4;
+            default -> 0;
+        };
+        MemorySegment c = codeWidth == 0 ? null : flat(flatCodes, n, codeWidth);
+        if (c == null) {
+            return false;
+        }
+        try {
+            if (width == Long.BYTES) {
+                gather8(pool, c, codeWidth, n, dst);
+            } else {
+                gather4(pool, c, codeWidth, n, dst);
+            }
+        } catch (IndexOutOfBoundsException e) {
+            throw new VortexException("Dict codes: a code is outside the pool of " + values.length() + " values", e);
+        }
+        return true;
+    }
+
+    // one loop per code width: a width switch per row would keep C2 from unrolling the gather
+    private static void gather8(MemorySegment pool, MemorySegment c, int codeWidth, long n, MemorySegment dst) {
+        switch (codeWidth) {
+            case 1 -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Byte.toUnsignedLong(c.get(ValueLayout.JAVA_BYTE, i));
+                    dst.setAtIndex(VortexFormat.LE_LONG, i, pool.getAtIndex(VortexFormat.LE_LONG, code));
+                }
+            }
+            case 2 -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Short.toUnsignedLong(c.getAtIndex(VortexFormat.LE_SHORT, i));
+                    dst.setAtIndex(VortexFormat.LE_LONG, i, pool.getAtIndex(VortexFormat.LE_LONG, code));
+                }
+            }
+            default -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Integer.toUnsignedLong(c.getAtIndex(VortexFormat.LE_INT, i));
+                    dst.setAtIndex(VortexFormat.LE_LONG, i, pool.getAtIndex(VortexFormat.LE_LONG, code));
+                }
+            }
+        }
+    }
+
+    private static void gather4(MemorySegment pool, MemorySegment c, int codeWidth, long n, MemorySegment dst) {
+        switch (codeWidth) {
+            case 1 -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Byte.toUnsignedLong(c.get(ValueLayout.JAVA_BYTE, i));
+                    dst.setAtIndex(VortexFormat.LE_INT, i, pool.getAtIndex(VortexFormat.LE_INT, code));
+                }
+            }
+            case 2 -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Short.toUnsignedLong(c.getAtIndex(VortexFormat.LE_SHORT, i));
+                    dst.setAtIndex(VortexFormat.LE_INT, i, pool.getAtIndex(VortexFormat.LE_INT, code));
+                }
+            }
+            default -> {
+                for (long i = 0; i < n; i++) {
+                    long code = Integer.toUnsignedLong(c.getAtIndex(VortexFormat.LE_INT, i));
+                    dst.setAtIndex(VortexFormat.LE_INT, i, pool.getAtIndex(VortexFormat.LE_INT, code));
+                }
+            }
+        }
     }
 
     /// Reads the code at row `i` from `codes`. One switch on the

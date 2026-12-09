@@ -79,7 +79,7 @@ final class ColumnExporter {
                 // before the fixed-width case: a uuid's storage is a fixed-size list of bytes
                 case FixedSizeBinaryVector v -> fixedSizeBinary(v, parts, n, scratch);
                 case UuidVector v -> fixedSizeBinary(v.getUnderlyingVector(), parts, n, scratch);
-                case BaseFixedWidthVector v -> fixedWidth(v, parts, n, scratch);
+                case BaseFixedWidthVector v -> fixedWidth(v, parts, n, allocator, scratch);
                 case BaseVariableWidthViewVector v -> ViewExporter.export(v, parts, n, allocator, scratch);
                 case BaseVariableWidthVector v -> BytesExporter.export(v, parts, n, allocator, scratch);
                 case BaseLargeVariableWidthVector v -> BytesExporter.export(v, parts, n, allocator, scratch);
@@ -252,18 +252,52 @@ final class ColumnExporter {
         vector.setValueCount(n);
     }
 
-    /// A fixed-width column. A decoded buffer may hold one value for every row (a constant child
-    /// the decoder broadcasts lazily), which [SegmentBroadcast#broadcastCopy] expands; any other
-    /// short buffer fails there with a [VortexException].
+    /// A fixed-width column, decoded straight into the vector's data buffer: [IntoSegment] hands
+    /// that buffer to the array's `materialize` as its output, so the values are written once
+    /// instead of into a scratch segment and then copied. A decoded buffer may also come back
+    /// elsewhere, a zero-copy slice of the file or one value for every row (a constant child the
+    /// decoder broadcasts lazily); [SegmentBroadcast#broadcastCopy] copies or expands those, and
+    /// fails with a [VortexException] on any other short buffer.
     private static void fixedWidth(BaseFixedWidthVector vector, MaskedArray.Unwrapped parts, int n,
-                                   SegmentAllocator scratch) {
-        vector.allocateNew(n);
-        int width = vector.getTypeWidth();
-        if (n > 0) {
-            MemorySegment dst = segment(vector.getDataBuffer(), (long) n * width);
-            SegmentBroadcast.broadcastCopy(parts.inner().materialize(scratch), dst, n, width);
+                                   BufferAllocator allocator, SegmentAllocator scratch) {
+        long bytes = (long) n * vector.getTypeWidth();
+        load(vector, parts.validity(), n, allocator, scratch, buffers -> {
+            ArrowBuf data = allocator.buffer(bytes);
+            buffers.add(data);
+            if (n > 0) {
+                MemorySegment dst = segment(data, bytes);
+                MemorySegment src = parts.inner().materialize(new IntoSegment(dst, scratch));
+                if (!src.isNative() || src.address() != dst.address()) {
+                    SegmentBroadcast.broadcastCopy(src, dst, n, vector.getTypeWidth());
+                }
+            }
+        });
+    }
+
+    /// Hands out `target`, zeroed as an [java.lang.foreign.Arena] would, for the first request of
+    /// exactly its size it can align; every other request goes to `fallback`. An array's
+    /// `materialize` allocates its output this way, so the output lands in `target`; any scratch
+    /// the decode allocates first and drops is still correct, since the caller copies whatever
+    /// segment comes back unless it is `target` itself.
+    private static final class IntoSegment implements SegmentAllocator {
+
+        private final MemorySegment target;
+        private final SegmentAllocator fallback;
+        private boolean handedOut;
+
+        IntoSegment(MemorySegment target, SegmentAllocator fallback) {
+            this.target = target;
+            this.fallback = fallback;
         }
-        validity(parts.validity(), vector.getValidityBuffer(), n, scratch);
-        vector.setValueCount(n);
+
+        @Override
+        public MemorySegment allocate(long byteSize, long byteAlignment) {
+            if (!handedOut && byteSize == target.byteSize() && target.address() % byteAlignment == 0) {
+                handedOut = true;
+                target.fill((byte) 0);
+                return target;
+            }
+            return fallback.allocate(byteSize, byteAlignment);
+        }
     }
 }

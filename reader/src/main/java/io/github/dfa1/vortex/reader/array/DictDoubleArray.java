@@ -60,6 +60,9 @@ public record DictDoubleArray(DType dtype, long length, DoubleArray values, Arra
     public MemorySegment materialize(SegmentAllocator arena) {
         long n = length;
         MemorySegment dst = arena.allocate(n * 8L, 8);
+        if (DictArrays.gather(values, codes, n, Double.BYTES, dst, arena)) {
+            return dst.asReadOnly();
+        }
         DoubleArray vals = values;
         switch (CanonicalArrays.of(codes, arena)) {
             case ByteArray ba -> {

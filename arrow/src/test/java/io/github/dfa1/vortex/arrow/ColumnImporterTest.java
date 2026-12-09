@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BiFunction;
@@ -55,6 +56,49 @@ class ColumnImporterTest {
     @AfterEach
     void tearDown() {
         allocator.close();
+    }
+
+    @Test
+    void validityReadsTheBitmapPastOneByte() {
+        // Given 19 rows, a null at rows 0, 8 and 18: the bitmap's first, second and last byte
+        try (IntVector vector = new IntVector("x", allocator)) {
+            vector.allocateNew(19);
+            for (int i = 0; i < 19; i++) {
+                if (i != 0 && i != 8 && i != 18) {
+                    vector.set(i, i);
+                }
+            }
+            vector.setValueCount(19);
+
+            // When
+            boolean[] result = ColumnImporter.validity(vector, 19);
+
+            // Then
+            boolean[] expected = new boolean[19];
+            Arrays.fill(expected, true);
+            expected[0] = false;
+            expected[8] = false;
+            expected[18] = false;
+            assertThat(result).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void validityOfAVectorWithoutNullsIsAllValid() {
+        // Given a vector with no nulls
+        try (IntVector vector = new IntVector("x", allocator)) {
+            vector.allocateNew(3);
+            vector.set(0, 1);
+            vector.set(1, 2);
+            vector.set(2, 3);
+            vector.setValueCount(3);
+
+            // When
+            boolean[] result = ColumnImporter.validity(vector, 3);
+
+            // Then
+            assertThat(result).containsExactly(true, true, true);
+        }
     }
 
     @Test

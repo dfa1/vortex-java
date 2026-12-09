@@ -61,26 +61,10 @@ public record DictIntArray(DType dtype, long length, IntArray values, Array code
         long n = length;
         MemorySegment dst = arena.allocate(n * 4L, 4);
         IntArray vals = values;
+        if (DictArrays.gather(vals, codes, n, Integer.BYTES, dst, arena)) {
+            return dst.asReadOnly();
+        }
         Array flatCodes = CanonicalArrays.of(codes, arena);
-        // A flat pool and flat u8/u16 codes, as a global dict column has them: gather off the two
-        // segments, skipping a virtual getShort/getByte and getInt per row.
-        MemorySegment pool = DictArrays.flat(vals, vals.length(), 4);
-        MemorySegment c16 = flatCodes instanceof ShortArray ? DictArrays.flat(flatCodes, n, 2) : null;
-        if (pool != null && c16 != null) {
-            for (long i = 0; i < n; i++) {
-                long code = Short.toUnsignedLong(c16.getAtIndex(VortexFormat.LE_SHORT, i));
-                dst.setAtIndex(VortexFormat.LE_INT, i, pool.getAtIndex(VortexFormat.LE_INT, code));
-            }
-            return dst.asReadOnly();
-        }
-        MemorySegment c8 = flatCodes instanceof ByteArray ? DictArrays.flat(flatCodes, n, 1) : null;
-        if (pool != null && c8 != null) {
-            for (long i = 0; i < n; i++) {
-                long code = Byte.toUnsignedLong(c8.get(ValueLayout.JAVA_BYTE, i));
-                dst.setAtIndex(VortexFormat.LE_INT, i, pool.getAtIndex(VortexFormat.LE_INT, code));
-            }
-            return dst.asReadOnly();
-        }
         switch (flatCodes) {
             case ByteArray ba -> {
                 for (long i = 0; i < n; i++) {
