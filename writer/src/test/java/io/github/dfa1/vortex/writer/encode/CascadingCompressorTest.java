@@ -48,6 +48,16 @@ class CascadingCompressorTest {
             new AlpEncodingEncoder(), new FrameOfReferenceEncodingEncoder(), new DictEncodingEncoder(),
             new BitpackedEncodingEncoder(), new PrimitiveEncodingEncoder());
 
+    /// The codecs plus `vortex.sparse` and the list encoder, for Rust's fixed-size-list sparse scheme.
+    private static final List<EncodingEncoder> WITH_SPARSE = List.of(
+            new AlpEncodingEncoder(), new FrameOfReferenceEncodingEncoder(), new DictEncodingEncoder(),
+            new BitpackedEncodingEncoder(), new PrimitiveEncodingEncoder(), new SparseEncodingEncoder(),
+            new FixedSizeListEncodingEncoder());
+
+    private static EncodeContext sparseCtx(int depth) {
+        return EncodeContext.ofDepth(depth, Arena.ofAuto(), toRegistry(WITH_SPARSE));
+    }
+
     private static WriteRegistry toRegistry(List<EncodingEncoder> codecs) {
         WriteRegistry.Builder b = WriteRegistry.builder();
         for (EncodingEncoder enc : codecs) {
@@ -1210,6 +1220,49 @@ class CascadingCompressorTest {
             assertThat(registry.decode(decodeCtx).length()).isEqualTo(rows);
         }
 
+        /// Rust's `FixedSizeListSparseScheme`: random longs compress to nothing, so on a mostly-null
+        /// list only dropping the null rows saves bytes, and the sparse array of the valid rows wins.
+        /// The elements nullable too exercises the row selection on their own validity.
+        @ParameterizedTest(name = "nullable elements: {0}")
+        @ValueSource(booleans = {false, true})
+        void mostlyNullFixedSizeList_isSparse(boolean nullableElements) {
+            // Given
+            int rows = 4_000;
+            NullableData data = mostlyNullLongPairs(rows, nullableElements);
+            DType dtype = new DType.FixedSizeList(new DType.Primitive(PType.I64, nullableElements), 2, true);
+            CascadingCompressor sut = new CascadingCompressor(WITH_SPARSE);
+
+            // When
+            EncodeResult result = sut.encode(dtype, data, sparseCtx(3));
+
+            // Then — the positions child first, then the valid rows as a list of their own
+            EncodeNode root = result.rootNode();
+            assertThat(root.encodingId()).isEqualTo(EncodingId.VORTEX_SPARSE);
+            assertThat(root.children()[1].encodingId()).isEqualTo(EncodingId.VORTEX_FIXED_SIZE_LIST);
+            ReadRegistry registry = ReadRegistry.loadAll();
+            DecodeContext decodeCtx = DecodeTestHelper.toDecodeContext(result, rows, dtype, registry);
+            assertThat(registry.decode(decodeCtx).length()).isEqualTo(rows);
+        }
+
+        /// Without `vortex.sparse` (an edition or override barring it) or below the cascade, the list
+        /// stays dense.
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"sparse excluded", "depth 0"})
+        void mostlyNullFixedSizeList_staysDense_whenSparseIsNotACandidate(String why) {
+            // Given
+            int rows = 4_000;
+            NullableData data = mostlyNullLongPairs(rows, false);
+            DType dtype = new DType.FixedSizeList(DTypes.I64, 2, true);
+            EncodeContext ctx = why.equals("depth 0") ? sparseCtx(0) : sparseCtx(3).withExcluded(EncodingId.VORTEX_SPARSE);
+            CascadingCompressor sut = new CascadingCompressor(WITH_SPARSE);
+
+            // When
+            EncodeResult result = sut.encode(dtype, data, ctx);
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isNotEqualTo(EncodingId.VORTEX_SPARSE);
+        }
+
         @Test
         void fixedSizeList_compressesItsElements() {
             // Given — small integers in triples: bit-packing beats the plain 8-byte elements
@@ -1449,5 +1502,27 @@ class CascadingCompressorTest {
         // Then
         assertThat(result).hasSize(sampleSize / 64);
         assertThat(result).allSatisfy(slice -> assertThat(slice[1] - slice[0]).isEqualTo(64));
+    }
+
+    /// Pairs of random longs, one row in fifty valid; the elements optionally nullable, every
+    /// third one null.
+    private static NullableData mostlyNullLongPairs(int rows, boolean nullableElements) {
+        Random random = new Random(11);
+        long[] elements = new long[rows * 2];
+        boolean[] validity = new boolean[rows];
+        for (int i = 0; i < rows; i++) {
+            validity[i] = i % 50 == 0;
+            elements[i * 2] = random.nextLong();
+            elements[i * 2 + 1] = random.nextLong();
+        }
+        Object carrier = elements;
+        if (nullableElements) {
+            boolean[] elementValidity = new boolean[elements.length];
+            for (int i = 0; i < elements.length; i++) {
+                elementValidity[i] = i % 3 != 0;
+            }
+            carrier = new NullableData(elements, elementValidity);
+        }
+        return new NullableData(new FixedSizeListData(carrier, rows), validity);
     }
 }

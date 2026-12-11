@@ -69,12 +69,12 @@ public final class ExtEncodingEncoder implements EncodingEncoder {
         }
         // Rust compresses the storage as it compresses any array (compress_canonical), so a
         // nullable primitive storage keeps its validity in the encoding that stores its values
-        // rather than in a vortex.masked; only an all-null one is a null constant.
-        // ponytail: a nullable fixed-size-list storage (uuid) with nulls stays masked, where Rust
-        // writes it through FixedSizeListSparseScheme or a list with its own validity; move it to
-        // the storage slot with that scheme
+        // rather than in a vortex.masked, and a fixed-size-list one (a uuid) in its own validity child
+        // or as a sparse array; only an all-null one is a null constant.
+        boolean ownValidity = ext.storageDType() instanceof DType.Primitive
+                || ext.storageDType() instanceof DType.FixedSizeList;
         if (data instanceof NullableData(var _, var validity)
-                && (MaskedEncodingEncoder.isNullConstant(validity, ctx) || !(ext.storageDType() instanceof DType.Primitive))) {
+                && (MaskedEncodingEncoder.isNullConstant(validity, ctx) || !ownValidity)) {
             return CascadeStep.terminal(encode(dtype, data, ctx));
         }
         EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_EXT, null, new EncodeNode[1], new int[0]);
