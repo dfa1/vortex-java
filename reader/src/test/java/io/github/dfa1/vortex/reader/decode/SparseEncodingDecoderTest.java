@@ -15,12 +15,16 @@ import io.github.dfa1.vortex.core.testing.TestSegments;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
+import io.github.dfa1.vortex.reader.array.IntArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.array.VarBinConstantArray;
 import io.github.dfa1.vortex.reader.array.VarBinSparseArray;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -37,7 +41,7 @@ class SparseEncodingDecoderTest {
     private static final SparseEncodingDecoder SUT = new SparseEncodingDecoder();
     private static final ReadRegistry REGISTRY = TestRegistry.ofDecoders(
             SUT, new PrimitiveEncodingDecoder(), new BoolEncodingDecoder(),
-            new VarBinEncodingDecoder(), new MaskedEncodingDecoder());
+            new VarBinEncodingDecoder(), new MaskedEncodingDecoder(), new FixedSizeListEncodingDecoder());
 
     @Test
     void encodingId_isVortexSparse() {
@@ -310,6 +314,116 @@ class SparseEncodingDecoderTest {
         MaskedArray masked = assertMasked(result);
         assertValidity(masked, false, false, false);
         assertThat(masked.inner()).isInstanceOf(VarBinConstantArray.class);
+    }
+
+    /// A null-filled sparse fixed-size list, as Rust's `FixedSizeListSparseScheme` writes a mostly-null
+    /// uuid: each patch row's elements land at its position (the offset taken off), every other row
+    /// is null over zeroed elements. A null patch row stays null.
+    @ParameterizedTest(name = "null patch: {0}")
+    @ValueSource(booleans = {false, true})
+    void nullFillFixedSizeList_placesEachPatchRowAtItsPosition(boolean nullPatch) {
+        // Given — pairs of ints at rows 1 and 3 of 5, positions stored 10 above them
+        MemorySegment[] segs = {
+                nullFill(),
+                TestSegments.leInts(11, 13),
+                TestSegments.leInts(10, 11, 30, 31),
+                boolBitmap(true, !nullPatch)
+        };
+        ArrayNode elements = primitiveNode(2);
+        ArrayNode validity = new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{3});
+        ArrayNode valNode = new ArrayNode(EncodingId.VORTEX_FIXED_SIZE_LIST, null,
+                new ArrayNode[]{elements, validity}, new int[0]);
+        DType dtype = new DType.FixedSizeList(DTypes.I32, 2, true);
+
+        // When
+        Array result = decode(dtype, 2, 10, PType.U32, 5, segs, primitiveNode(1), valNode);
+
+        // Then
+        MaskedArray masked = assertMasked(result);
+        assertValidity(masked, false, true, false, !nullPatch, false);
+        IntArray flat = (IntArray) ((FixedSizeListArray) masked.inner()).elements();
+        int[] values = new int[10];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = flat.getInt(i);
+        }
+        assertThat(values).isEqualTo(new int[]{0, 0, 10, 11, 0, 0, 30, 31, 0, 0});
+    }
+
+    /// A crafted size from a tiny file: rows whose elements overflow a long, or only fit one by asking
+    /// for terabytes, are a [VortexException] before any allocation, not a wrapped size failing the
+    /// copy out of bounds or an `OutOfMemoryError`.
+    @ParameterizedTest(name = "{0} rows")
+    @ValueSource(longs = {1L << 30, 1_000})
+    void nullFillFixedSizeList_hugeSize_throws(long rows) {
+        // Given — lists of 2^31 - 1 longs, no patch
+        MemorySegment[] segs = {nullFill(), empty(), empty()};
+        ArrayNode valNode = new ArrayNode(EncodingId.VORTEX_FIXED_SIZE_LIST, null,
+                new ArrayNode[]{primitiveNode(2)}, new int[0]);
+        DType dtype = new DType.FixedSizeList(DTypes.I64, Integer.MAX_VALUE, true);
+
+        // When / Then
+        assertThatThrownBy(() -> decode(dtype, 0, 0, PType.U32, rows, segs, primitiveNode(1), valNode))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("overflow");
+    }
+
+    /// A malformed repeated position keeps its last patch, validity included, as the general path
+    /// does: Rust requires unique positions and does not check them.
+    @ParameterizedTest(name = "last valid: {0}")
+    @ValueSource(booleans = {false, true})
+    void nullFillFixedSizeList_repeatedPosition_keepsTheLastPatch(boolean lastValid) {
+        // Given — row 1 patched twice
+        MemorySegment[] segs = {nullFill(), TestSegments.leInts(1, 1), TestSegments.leInts(10, 11, 20, 21),
+                boolBitmap(!lastValid, lastValid)};
+        ArrayNode validity = new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{3});
+        ArrayNode valNode = new ArrayNode(EncodingId.VORTEX_FIXED_SIZE_LIST, null,
+                new ArrayNode[]{primitiveNode(2), validity}, new int[0]);
+        DType dtype = new DType.FixedSizeList(DTypes.I32, 2, true);
+
+        // When
+        Array result = decode(dtype, 2, 0, PType.U32, 3, segs, primitiveNode(1), valNode);
+
+        // Then
+        MaskedArray masked = assertMasked(result);
+        assertValidity(masked, false, lastValid, false);
+        IntArray flat = (IntArray) ((FixedSizeListArray) masked.inner()).elements();
+        assertThat(flat.getInt(2)).isEqualTo(20);
+    }
+
+    /// Edge shapes decode the right rows: nullable elements, which the copy leaves to the general
+    /// path, and no patch at all, every row null.
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"nullable elements", "no patches"})
+    void nullFillFixedSizeList_edgeShapes_decodeTheirRows(String shape) {
+        // Given
+        boolean noPatches = shape.equals("no patches");
+        MemorySegment[] segs = {nullFill(), TestSegments.leInts(1), TestSegments.leInts(7, 8), boolBitmap(true, true)};
+        ArrayNode elements = shape.equals("nullable elements") ? maskedPrimitiveNode(2, 3) : primitiveNode(2);
+        ArrayNode valNode = new ArrayNode(EncodingId.VORTEX_FIXED_SIZE_LIST, null,
+                new ArrayNode[]{elements}, new int[0]);
+        DType dtype = new DType.FixedSizeList(new DType.Primitive(PType.I32, !noPatches), 2, true);
+
+        // When
+        Array result = decode(dtype, noPatches ? 0 : 1, 0, PType.U32, 3, segs, primitiveNode(1), valNode);
+
+        // Then
+        assertThat(result.length()).isEqualTo(3);
+        MaskedArray masked = assertMasked(result);
+        assertValidity(masked, false, !noPatches, false);
+    }
+
+    @Test
+    void nullFillFixedSizeList_patchPastTheRows_throws() {
+        // Given — a position 9 rows into a 5-row array
+        MemorySegment[] segs = {nullFill(), TestSegments.leInts(9), TestSegments.leInts(1, 2)};
+        ArrayNode valNode = new ArrayNode(EncodingId.VORTEX_FIXED_SIZE_LIST, null,
+                new ArrayNode[]{primitiveNode(2)}, new int[0]);
+        DType dtype = new DType.FixedSizeList(DTypes.I32, 2, true);
+
+        // When / Then
+        assertThatThrownBy(() -> decode(dtype, 1, 0, PType.U32, 5, segs, primitiveNode(1), valNode))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("out of range");
     }
 
     /// A sparse node with 3 children must be rejected: the spec requires exactly 2

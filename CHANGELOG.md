@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Mostly-null uuid and fixed-size-list columns read hundreds of times faster: a sparse list is decoded by copying its valid rows into place instead of row by row through scalars. ([#880](https://github.com/dfa1/vortex-java/pull/880))
 - Writes run about 8% faster: zone statistics and bit-packing's value histogram run in loops the JIT vectorizes. ([#868](https://github.com/dfa1/vortex-java/pull/868))
 - Dictionary-encoded integer and float columns read faster, gathering their values in one loop per code width; a two-column read of the NYC taxi file runs about 35% faster. ([#868](https://github.com/dfa1/vortex-java/pull/868))
 - `ArrowExport` decodes fixed-width columns straight into the Arrow buffers and `ArrowImport` reads each validity bitmap once, making both about 8% faster. ([#868](https://github.com/dfa1/vortex-java/pull/868))

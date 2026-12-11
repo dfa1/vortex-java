@@ -12,6 +12,7 @@ import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.Float16Array;
 import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
@@ -33,6 +34,7 @@ import io.github.dfa1.vortex.reader.array.VarBinSparseArray;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -132,7 +134,18 @@ public final class SparseEncodingDecoder implements EncodingDecoder {
         }
 
         if (ScalarArrays.isNested(ctx.dtype())) {
-            return decodeNested(ctx, n, numPatches, offset, indicesPtype, fillScalar);
+            Array indices = MaskedArray.innerOrSelf(
+                    ctx.decodeChild(0, new DType.Primitive(indicesPtype, false), numPatches));
+            Array values = ctx.decodeChild(1, ctx.dtype(), numPatches);
+            checkPatchChild(indices, numPatches, ROLE_INDICES);
+            checkPatchChild(values, numPatches, ROLE_VALUES);
+            if (!fillValid) {
+                Array list = nullFilledList(ctx, n, numPatches, offset, indices, values);
+                if (list != null) {
+                    return list;
+                }
+            }
+            return decodeNested(ctx, n, numPatches, offset, indices, values, fillScalar);
         }
 
         if (!(ctx.dtype() instanceof DType.Primitive)) {
@@ -234,13 +247,8 @@ public final class SparseEncodingDecoder implements EncodingDecoder {
 
     /// A sparse list, fixed-size list, map or struct, as Rust 0.95 writes them: every row the
     /// fill, a patched row its patch value, nulls at any depth kept.
-    private static Array decodeNested(DecodeContext ctx, long n, long numPatches, long offset, PType indicesPtype,
-                                      ProtoScalarValue fill) {
-        Array indices = MaskedArray.innerOrSelf(
-                ctx.decodeChild(0, new DType.Primitive(indicesPtype, false), numPatches));
-        Array values = ctx.decodeChild(1, ctx.dtype(), numPatches);
-        checkPatchChild(indices, numPatches, ROLE_INDICES);
-        checkPatchChild(values, numPatches, ROLE_VALUES);
+    private static Array decodeNested(DecodeContext ctx, long n, long numPatches, long offset, Array indices,
+                                      Array values, ProtoScalarValue fill) {
         ProtoScalarValue[] rows = new ProtoScalarValue[Math.toIntExact(n)];
         Arrays.fill(rows, fill);
         for (long p = 0; p < numPatches; p++) {
@@ -252,6 +260,65 @@ public final class SparseEncodingDecoder implements EncodingDecoder {
             rows[(int) row] = ScalarArrays.scalarAt(values, p);
         }
         return ScalarArrays.build(ctx.arena(), ctx.dtype(), rows);
+    }
+
+    /// A null-filled sparse fixed-size list of non-null primitives, as Rust's
+    /// `FixedSizeListSparseScheme` writes a mostly-null list (a uuid): each patch row's elements
+    /// copied into one zeroed buffer at its position, and a bitmap of the valid rows. Without it every
+    /// row went through a scalar, about a million of them for a million-row uuid column.
+    ///
+    /// @return the list, or `null` when the shape takes the general path: another dtype, nullable
+    ///         elements, or values whose elements do not materialize to a full buffer
+    private static Array nullFilledList(DecodeContext ctx, long n, long numPatches, long offset, Array indices,
+                                        Array values) {
+        if (!(ctx.dtype() instanceof DType.FixedSizeList fsl) || !fsl.nullable()
+                || !(fsl.elementType() instanceof DType.Primitive(PType ptype, boolean nullableElements))
+                || nullableElements) {
+            return null;
+        }
+        MaskedArray.Unwrapped unwrapped = MaskedArray.unwrap(values);
+        if (!(unwrapped.inner() instanceof FixedSizeListArray list) || list.elements() instanceof MaskedArray) {
+            return null;
+        }
+        long rowBytes = (long) fsl.fixedSize() * ptype.byteSize();
+        // ponytail: at most Integer.MAX_VALUE elements, the general path's own bound (one scalar
+        // array per row's elements); a resource cap (#492) would bound the allocation itself
+        if (n > Integer.MAX_VALUE / Math.max(1, fsl.fixedSize())) {
+            throw new VortexException(EncodingId.VORTEX_SPARSE,
+                    n + " list(s) of " + fsl.fixedSize() + " element(s) overflow a buffer");
+        }
+        // numPatches <= n, checked with the metadata, so neither product overflows
+        long patchBytes = numPatches * rowBytes;
+        long totalBytes = n * rowBytes;
+        MemorySegment patches = list.elements().materialize(ctx.arena());
+        if (patches.byteSize() < patchBytes) {
+            return null;
+        }
+        // a caller's arena need not zero what it allocates (ScanOptions#withArena): null rows hold
+        // zeros, as the general path writes them
+        MemorySegment elements = ctx.arena().allocate(Math.max(1, totalBytes), ptype.byteSize()).fill((byte) 0);
+        MemorySegment bits = ctx.arena().allocate(Math.max(1, (n + 7) >>> 3)).fill((byte) 0);
+        BoolArray patchValidity = unwrapped.validity();
+        for (long p = 0; p < numPatches; p++) {
+            long row = ScalarArrays.index(indices, p) - offset;
+            if (row < 0 || row >= n) {
+                throw new VortexException(EncodingId.VORTEX_SPARSE,
+                        "patch index " + (row + offset) + " out of range for " + n + " row(s)");
+            }
+            MemorySegment.copy(patches, p * rowBytes, elements, row * rowBytes, rowBytes);
+            // set or cleared, so a repeated position keeps its last patch as the general path does
+            long b = row >>> 3;
+            int bit = 1 << (row & 7);
+            byte current = bits.get(ValueLayout.JAVA_BYTE, b);
+            if (patchValidity == null || patchValidity.getBoolean(p)) {
+                bits.set(ValueLayout.JAVA_BYTE, b, (byte) (current | bit));
+            } else {
+                bits.set(ValueLayout.JAVA_BYTE, b, (byte) (current & ~bit));
+            }
+        }
+        DType.FixedSizeList inner = (DType.FixedSizeList) fsl.withNullable(false);
+        Array flat = MaterializedArrays.of(fsl.elementType(), ptype, n * fsl.fixedSize(), elements);
+        return new MaskedArray(new FixedSizeListArray(inner, n, flat), new MaterializedBoolArray(DTypes.BOOL, n, bits));
     }
 
     private static void checkPatchChild(Array child, long numPatches, String role) {
