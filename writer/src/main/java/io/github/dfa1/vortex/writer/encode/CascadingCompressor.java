@@ -96,6 +96,10 @@ public final class CascadingCompressor {
                         .map(f -> stratifiedSample(f, sampleSize, seed)).toList();
                 yield new StructData(sliced);
             }
+            case FixedSizeListData(var elements, var outerLen) -> {
+                int size = (int) (RowCount.of(elements) / Math.max(1, outerLen));
+                yield new FixedSizeListData(sampleRows(elements, size, (int) outerLen, sampleSize, seed), sampleSize);
+            }
             case NullableData(var values, var validity) -> new NullableData(
                     stratifiedSample(values, sampleSize, seed), (boolean[]) stratifiedSample(validity, sampleSize, seed));
             case boolean[] a -> {
@@ -160,6 +164,19 @@ public final class CascadingCompressor {
             }
             default -> throw new IllegalArgumentException("unsupported data type: " + data.getClass());
         };
+    }
+
+    /// [#stratifiedSample(Object, int, long)] of a list's elements: the strides of `rows` rows, each
+    /// row `size` elements.
+    private static Object sampleRows(Object elements, int size, int rows, int sampleSize, long seed) {
+        if (elements instanceof NullableData(var values, var validity)) {
+            return new NullableData(sampleRows(values, size, rows, sampleSize, seed),
+                    (boolean[]) sampleRows(validity, size, rows, sampleSize, seed));
+        }
+        Object out = java.lang.reflect.Array.newInstance(elements.getClass().getComponentType(), sampleSize * size);
+        forEachStride(rows, sampleSize, seed, (srcOff, dstOff, len) ->
+                System.arraycopy(elements, srcOff * size, out, dstOff * size, len * size));
+        return out;
     }
 
     @FunctionalInterface
@@ -1023,10 +1040,13 @@ public final class CascadingCompressor {
         if (MaskedEncodingEncoder.isNullConstant(data.validity(), ctx)) {
             return MaskedEncodingEncoder.nullConstant();
         }
-        if (sparseListCompetes((DType.FixedSizeList) dtype, data, ctx)) {
-            Optional<EncodeResult> sparse = sparseList((DType.FixedSizeList) dtype, data, ctx);
-            if (sparse.isPresent()) {
-                return sparse.get();
+        if (sparseListCompetes((DType.FixedSizeList) dtype, ctx)) {
+            int nulls = data.nullCount();
+            if (nulls > 0 && nulls < data.length()) {
+                Optional<EncodeResult> sparse = sparseList((DType.FixedSizeList) dtype, data, nulls, ctx);
+                if (sparse.isPresent()) {
+                    return sparse.get();
+                }
             }
         }
         return denseList(dtype, data, ctx);
@@ -1037,91 +1057,103 @@ public final class CascadingCompressor {
         return encodeWithCtx(dtype.withNullable(false), data.values(), ctx).withValidity(data.validity(), ctx);
     }
 
-    /// Whether Rust's `FixedSizeListSparseScheme` is a candidate: a list with valid and null rows,
-    /// never inside a sample, with `vortex.sparse` allowed.
+    /// Whether Rust's `FixedSizeListSparseScheme` may compete, before counting nulls: never inside a
+    /// sample, and only with `vortex.sparse` allowed. It then needs valid and null rows.
     /// ponytail: only lists of primitives (a uuid, a vector) compete; lists of other elements stay
     /// dense, where Rust lets sparse compete on them too
-    private static boolean sparseListCompetes(DType.FixedSizeList dtype, NullableData data, EncodeContext ctx) {
+    private static boolean sparseListCompetes(DType.FixedSizeList dtype, EncodeContext ctx) {
         return !ctx.sample() && ctx.allowedCascading() > 0 && dtype.elementType() instanceof DType.Primitive
-                && data.nullCount() > 0 && data.nullCount() < data.length()
                 && ctx.registry().encoderMap().containsKey(EncodingId.VORTEX_SPARSE)
                 && !ctx.excluded().contains(EncodingId.VORTEX_SPARSE);
     }
 
-    /// Rust 0.96's `FixedSizeListSparseScheme` against the dense default (`FixedSizeListDenseScheme`,
-    /// `AlwaysUse`) on the array's sample: sparse wins only with a ratio above 1 that strictly beats
-    /// the dense one. A sample of only nulls scores neither, and sparse then wins on its estimate
-    /// from the validity, if that puts it under the dense bytes. The winner is kept only when its
-    /// full output is below the canonical size (`accepted`).
-    private Optional<EncodeResult> sparseList(DType.FixedSizeList dtype, NullableData data, EncodeContext ctx) {
+    /// Rust 0.96's `choose_best_scheme_with_output` for a nullable fixed-size list: the dense default
+    /// (`FixedSizeListDenseScheme`, `AlwaysUse`) is scored on the array's sample first, then
+    /// `FixedSizeListSparseScheme`'s callback runs with the dense score as its best so far. A score
+    /// counts only above a ratio of 1 (0 here is no score), and sparse must strictly beat dense. A
+    /// sample of only nulls gives dense no score (`ZeroBytes`), so sparse then scores on its estimate
+    /// from the validity. The winner is kept only when its full output is below the canonical size
+    /// (`accepted`); otherwise, as when nothing scores, the list is dense.
+    private Optional<EncodeResult> sparseList(DType.FixedSizeList dtype, NullableData data, int nulls,
+            EncodeContext ctx) {
         int n = data.length();
         int sampleSize = sampleSize(n, ctx);
         NullableData sample = data;
+        int sampleNulls = nulls;
         if (sampleSize < n) {
-            int[] rows = new int[sampleSize];
-            forEachStride(n, sampleSize, ctx.sampleSeed(), (srcOff, dstOff, len) -> {
-                for (int i = 0; i < len; i++) {
-                    rows[dstOff + i] = srcOff + i;
-                }
-            });
-            sample = listRows(dtype, data, rows);
+            sample = (NullableData) stratifiedSample(data, sampleSize, ctx.sampleSeed());
+            sampleNulls = sample.nullCount();
         }
-        long canonical = listBytes(dtype, data);
-        if (sample.nullCount() == sample.length()) {
+        long canonical = listBytes(dtype, data, nulls);
+        double denseScore = 0;
+        double sparseScore = 0;
+        if (sampleNulls == sample.length()) {
             // ponytail: Rust sizes the dense list by its buffers, which differs from the canonical
             // size only for nullable elements that are all null; the fallback may flip there
             double rowBytes = (double) canonical / n;
-            double sparseBytes = (n - data.nullCount()) * (rowBytes + PType.narrowestUnsigned(n).byteSize());
-            if (sparseBytes >= canonical) {
-                return Optional.empty();
-            }
+            double sparseBytes = (n - nulls) * (rowBytes + PType.narrowestUnsigned(n).byteSize());
+            sparseScore = canonical / sparseBytes;
+            candidate(ctx, "estimate", canonical, -1, EncodingId.VORTEX_SPARSE);
         } else {
-            // an all-valid sample leaves sparse the array as it is: a ratio of 1, no score
-            if (sample.nullCount() == 0) {
-                return Optional.empty();
-            }
             EncodeContext sampleCtx = ctx.withSampling();
-            double before = listBytes(dtype, sample);
-            double sparseRatio = before / totalBytes(sparseListOf(dtype, sample, sampleCtx));
+            long before = listBytes(dtype, sample, sampleNulls);
             long denseAfter = totalBytes(denseList(dtype, sample, sampleCtx));
-            boolean denseScores = denseAfter > 0 && before / denseAfter > 1;
-            if (sparseRatio <= 1 || denseScores && sparseRatio <= before / denseAfter) {
-                return Optional.empty();
+            denseScore = scored(before, denseAfter);
+            candidate(ctx, "measured", before, denseAfter, EncodingId.VORTEX_FIXED_SIZE_LIST);
+            // an all-valid sample leaves sparse the array as it is: a ratio of 1, no score
+            if (sampleNulls > 0) {
+                long sparseAfter = totalBytes(sparseListOf(dtype, sample, sampleNulls, sampleCtx));
+                sparseScore = scored(before, sparseAfter);
+                candidate(ctx, "measured", before, sparseAfter, EncodingId.VORTEX_SPARSE);
             }
         }
-        EncodeResult full = sparseListOf(dtype, data, ctx);
-        if (totalBytes(full) >= canonical) {
+        if (sparseScore <= 1 || sparseScore <= denseScore) {
             return Optional.empty();
         }
-        return Optional.of(full);
+
+        EncodeResult full = sparseListOf(dtype, data, nulls, ctx);
+        long after = totalBytes(full);
+        boolean accepted = after < canonical;
+        CompressorEvents.winner(new WinnerEvent(), ctx, dtype, data, new CompressorEvents.Outcome(
+                EncodingId.VORTEX_SPARSE, sparseScore, false, after, accepted,
+                accepted ? "" : "not smaller than the canonical list"));
+        return accepted ? Optional.of(full) : Optional.empty();
     }
 
-    /// The sparse array of a list: its valid rows compressed as a list of their own (from the list's
-    /// context, as Rust compresses the elements from a fresh root) and their positions.
-    private EncodeResult sparseListOf(DType.FixedSizeList dtype, NullableData data, EncodeContext ctx) {
-        boolean[] validity = data.validity();
-        int[] valid = new int[data.length() - data.nullCount()];
-        for (int i = 0, p = 0; i < validity.length; i++) {
-            if (validity[i]) {
-                valid[p++] = i;
-            }
+    /// Rust's `EstimateScore` from a sample's sizes: the ratio when it is valid (above 1), else 0.
+    private static double scored(long before, long after) {
+        if (after == 0 || (double) before / after <= 1) {
+            return 0;
         }
-        EncodeResult values = denseList(dtype, listRows(dtype, data, valid), ctx);
+        return (double) before / after;
+    }
+
+    /// Commits a `Candidate` event for one side of the fixed-size-list contest.
+    private static void candidate(EncodeContext ctx, String verdict, long baseline, long sampleBytes, EncodingId scheme) {
+        CompressorEvents.candidate(new CandidateEvent(), ctx, new CompressorEvents.Evaluation(
+                scheme, verdict, true, baseline, Double.NaN, sampleBytes));
+    }
+
+    /// The sparse array of a list: its valid rows and their positions.
+    ///
+    /// Rust compresses the valid rows as the scheme's child 0, a level down, but that level only
+    /// resolves the list's validity: its elements are compressed from a fresh root, at the root's
+    /// depth. Every list that reaches here (a column, or a uuid's storage, which `vortex.ext` keeps at
+    /// its depth) is at the root's depth, so the rows are compressed at the list's depth, under a
+    /// trace edge from the sparse array.
+    private EncodeResult sparseListOf(DType.FixedSizeList dtype, NullableData data, int nulls, EncodeContext ctx) {
+        int[] valid = data.validIndices(nulls);
+        boolean[] allValid = new boolean[valid.length];
+        Arrays.fill(allValid, true);
+        Object elements = elementRows(((FixedSizeListData) data.values()).elements(), dtype.fixedSize(), valid);
+        NullableData rows = new NullableData(new FixedSizeListData(elements, valid.length), allValid);
+        EncodeContext valuesCtx = ctx.withTrace(ctx.trace().child(EncodingId.VORTEX_SPARSE, 1));
+        EncodeResult values = denseList(dtype, rows, valuesCtx);
         EncodingEncoder sparse = ctx.registry().encoderMap().get(EncodingId.VORTEX_SPARSE);
         return splice(sparse, SparseEncodingEncoder.nullFilledList(dtype, valid, values, ctx), dtype, data, ctx, null);
     }
 
-    /// The given rows of a list, in order.
-    private static NullableData listRows(DType.FixedSizeList dtype, NullableData data, int[] rows) {
-        int size = dtype.fixedSize();
-        Object elements = ((FixedSizeListData) data.values()).elements();
-        boolean[] validity = new boolean[rows.length];
-        for (int i = 0; i < rows.length; i++) {
-            validity[i] = data.validity()[rows[i]];
-        }
-        return new NullableData(new FixedSizeListData(elementRows(elements, size, rows), rows.length), validity);
-    }
-
+    /// The given rows of a list's elements, in order.
     private static Object elementRows(Object elements, int size, int[] rows) {
         if (elements instanceof NullableData(var values, var validity)) {
             return new NullableData(elementRows(values, size, rows), (boolean[]) elementRows(validity, size, rows));
@@ -1138,9 +1170,9 @@ public final class CascadingCompressor {
 
     /// Rust's `exact_uncompressed_size` of a list of primitives: its elements, plus a bitmap when a
     /// row is null.
-    private static long listBytes(DType.FixedSizeList dtype, NullableData data) {
+    private static long listBytes(DType.FixedSizeList dtype, NullableData data, int nulls) {
         long bytes = uncompressedBytes(dtype.elementType(), ((FixedSizeListData) data.values()).elements());
-        if (data.nullCount() > 0) {
+        if (nulls > 0) {
             bytes += (data.length() + 7) / 8;
         }
         return bytes;

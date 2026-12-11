@@ -353,12 +353,15 @@ public sealed interface DType
             ExtensionMetadata metadata,
             boolean nullable) implements DType {
 
-        /// Requires metadata that is a record, so the dtype compares and hashes by value.
+        /// Requires metadata that is a record, so the dtype compares and hashes by value, and makes the
+        /// storage as nullable as the extension, as Rust's extension dtype takes its nullability from
+        /// its storage.
         ///
-        /// @throws NullPointerException     if `extensionId` or `metadata` is `null`
+        /// @throws NullPointerException     if `extensionId`, `storageDType` or `metadata` is `null`
         /// @throws IllegalArgumentException if `metadata` is not a record
         public Extension {
             Objects.requireNonNull(extensionId, "extensionId");
+            storageDType = Objects.requireNonNull(storageDType, "storageDType").withNullable(nullable);
             Objects.requireNonNull(metadata, "metadata");
             if (!metadata.getClass().isRecord()) {
                 throw new IllegalArgumentException(

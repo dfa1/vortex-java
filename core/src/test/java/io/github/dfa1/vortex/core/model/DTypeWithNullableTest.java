@@ -106,7 +106,8 @@ class DTypeWithNullableTest {
 
         // Then
         assertThat(extResult.extensionId().id()).isEqualTo("ip.address");
-        assertThat(extResult.storageDType()).isEqualTo(storage);
+        // Rust's extension is as nullable as its storage
+        assertThat(extResult.storageDType()).isEqualTo(storage.withNullable(true));
         assertThat(extResult.metadata()).isEqualTo(OpaqueMetadata.EMPTY);
         assertThat(fslResult.fixedSize()).isEqualTo(16);
         assertThat(fslResult.elementType()).isEqualTo(storage);
