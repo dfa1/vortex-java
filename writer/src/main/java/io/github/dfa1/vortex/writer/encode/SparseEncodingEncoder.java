@@ -29,6 +29,10 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
     private static final Set<EncodingId> ALL_BUT_PRIMITIVE =
             Set.copyOf(EnumSet.complementOf(EnumSet.of(EncodingId.WellKnown.VORTEX_PRIMITIVE)));
 
+    /// The encodings a list's positions bar: Rust's integer dict, run-end, RLE and sparse schemes.
+    private static final Set<EncodingId> LIST_INDICES_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
+            EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE, EncodingId.VORTEX_SPARSE);
+
     /// Creates the encoder.
     public SparseEncodingEncoder() {
     }
@@ -235,6 +239,21 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         ChildSlot idxSlot = new ChildSlot(idxDtype, idxArr, 0, idxExcluded);
         ChildSlot valSlot = new ChildSlot(dtype, patchValues, 1, valuesExcluded);
         return new CascadeStep(partialRoot, List.of(EncodedBuffer.bytes(fillBuf)), List.of(idxSlot, valSlot), ZoneMapStats.minOf(stats), ZoneMapStats.maxOf(stats), true);
+    }
+
+    /// Rust's `FixedSizeListSparseScheme::encode`: a null fill, the valid rows' positions narrowed to
+    /// the largest, and the valid rows, which the caller has already compressed. The positions bar
+    /// the integer dict, run-end, RLE and sparse schemes, pointless on increasing unique positions.
+    ///
+    /// @param dtype     the nullable fixed-size list dtype
+    /// @param validRows the positions of the valid rows, increasing, at least one
+    /// @param values    the valid rows, compressed
+    /// @param ctx       the encode context
+    /// @return the step whose open child is the positions
+    static CascadeStep nullFilledList(DType dtype, int[] validRows, EncodeResult values, EncodeContext ctx) {
+        return cascadeStep(dtype, ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE), validRows,
+                PType.narrowestUnsigned(validRows[validRows.length - 1]), LIST_INDICES_EXCLUDED, values, Set.of(),
+                null, ctx);
     }
 
     @Override
