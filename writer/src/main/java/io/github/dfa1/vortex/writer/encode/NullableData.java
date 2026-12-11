@@ -45,6 +45,20 @@ public record NullableData(Object values, boolean[] validity) {
         return validity.length - valid;
     }
 
+    /// The positions of the valid rows, in order.
+    ///
+    /// @param nulls the null count, [#nullCount()]
+    /// @return one index per valid row
+    public int[] validIndices(int nulls) {
+        int[] out = new int[validity.length - nulls];
+        for (int i = 0, p = 0; p < out.length; i++) {
+            if (validity[i]) {
+                out[p++] = i;
+            }
+        }
+        return out;
+    }
+
     /// Returns the values of the valid rows, in row order: the array Rust's stats see, since
     /// they skip nulls (`vortex-compressor` `stats/integer.rs`).
     ///

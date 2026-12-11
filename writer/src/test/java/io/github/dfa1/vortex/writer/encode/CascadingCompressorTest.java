@@ -54,10 +54,6 @@ class CascadingCompressorTest {
             new BitpackedEncodingEncoder(), new PrimitiveEncodingEncoder(), new SparseEncodingEncoder(),
             new FixedSizeListEncodingEncoder());
 
-    private static EncodeContext sparseCtx(int depth) {
-        return EncodeContext.ofDepth(depth, Arena.ofAuto(), toRegistry(WITH_SPARSE));
-    }
-
     private static WriteRegistry toRegistry(List<EncodingEncoder> codecs) {
         WriteRegistry.Builder b = WriteRegistry.builder();
         for (EncodingEncoder enc : codecs) {
@@ -1524,5 +1520,9 @@ class CascadingCompressorTest {
             carrier = new NullableData(elements, elementValidity);
         }
         return new NullableData(new FixedSizeListData(carrier, rows), validity);
+    }
+
+    private static EncodeContext sparseCtx(int depth) {
+        return EncodeContext.ofDepth(depth, Arena.ofAuto(), toRegistry(WITH_SPARSE));
     }
 }

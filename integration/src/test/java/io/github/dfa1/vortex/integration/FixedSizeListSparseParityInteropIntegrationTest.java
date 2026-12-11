@@ -1,9 +1,17 @@
 package io.github.dfa1.vortex.integration;
 
 import dev.vortex.arrow.ArrowAllocation;
+import io.github.dfa1.vortex.core.model.ColumnName;
+import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.ScanRowRange;
+import io.github.dfa1.vortex.reader.VortexReader;
+import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.encode.UuidExtensionEncoder;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.UuidVector;
@@ -14,14 +22,19 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 
@@ -31,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// sample between the dense list (its elements and validity) and a `vortex.sparse` of its valid rows
 /// with a null fill. vortex-java always wrote the dense list, and a nullable uuid's storage a
 /// `vortex.masked`, where vortex-jni writes a sparse array for a mostly-null column.
+@Tag("slow")
 class FixedSizeListSparseParityInteropIntegrationTest {
 
     private static final BufferAllocator ALLOCATOR = ArrowAllocation.rootAllocator();
@@ -117,6 +131,38 @@ class FixedSizeListSparseParityInteropIntegrationTest {
             // a row range slices the sparse list, which a full scan never does
             ArrowOracle.assertSameRead(result.java(), ScanOptions.all().withRowRange(ScanRowRange.of(9_001, 13_007)));
         }
+    }
+
+    /// A nullable uuid declared over a non-nullable storage list: Rust's extension is as nullable
+    /// as its storage, so the storage is compressed and written as nullable. It went to the sparse or
+    /// dense list under the non-nullable dtype, and the file declared a non-nullable column.
+    @ParameterizedTest
+    @EnumSource(value = Density.class, names = {"HALF", "ONE_PERCENT"})
+    void aNullableUuidOverANonNullableStorageReadsBackWithItsNulls(Density density, @TempDir Path tmp)
+            throws IOException {
+        // Given
+        DType.Extension dtype = new DType.Extension(ExtensionId.VORTEX_UUID,
+                new DType.FixedSizeList(DTypes.U8, 16, false), OpaqueMetadata.EMPTY, true);
+        Random random = new Random(3);
+        List<UUID> values = new ArrayList<>();
+        for (int i = 0; i < ROWS; i++) {
+            values.add(random.nextDouble() < density.valid ? new UUID(random.nextLong(), random.nextLong()) : null);
+        }
+        ColumnName u = ColumnName.of("u");
+        Path file = tmp.resolve("java.vortex");
+
+        // When
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             VortexWriter writer = VortexWriter.create(
+                     channel, new DType.Struct(List.of(u), List.of(dtype), false), WriteOptions.defaults())) {
+            writer.writeChunk(Map.of(u, UuidExtensionEncoder.INSTANCE.encodeAll(dtype, values)));
+        }
+
+        // Then
+        try (VortexReader reader = VortexReader.open(file)) {
+            assertThat(((DType.Struct) reader.dtype()).fieldTypes().getFirst().nullable()).isTrue();
+        }
+        ArrowOracle.assertSameRead(file, ScanOptions.all());
     }
 
     private static int nextInt(Random random, int bound) {

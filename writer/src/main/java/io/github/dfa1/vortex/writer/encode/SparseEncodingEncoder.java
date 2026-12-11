@@ -165,12 +165,7 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         MinMax stats = ZoneMapStats.of(dtype.withNullable(false), data);
         PType idxPtype = PType.narrowestUnsigned(n);
         if (nulls > 0.9 * n) {
-            int[] idx = new int[n - nulls];
-            for (int i = 0, p = 0; i < n; i++) {
-                if (validity[i]) {
-                    idx[p++] = i;
-                }
-            }
+            int[] idx = data.validIndices(nulls);
             boolean[] allValid = new boolean[idx.length];
             Arrays.fill(allValid, true);
             ProtoScalarValue nullFill = ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE);
@@ -424,13 +419,7 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
                     || nullable.nullCount() == nullable.length()) {
                 return CascadeStep.notApplicable();
             }
-            boolean[] validity = nullable.validity();
-            int[] idx = new int[nullable.length() - nullable.nullCount()];
-            for (int i = 0, p = 0; i < validity.length; i++) {
-                if (validity[i]) {
-                    idx[p++] = i;
-                }
-            }
+            int[] idx = nullable.validIndices(nullable.nullCount());
             MinMax stats = ZoneMapStats.of(dtype.withNullable(false), nullable);
             return cascadeStep(dtype, ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE), idx,
                     PType.narrowestUnsigned(idx[idx.length - 1]), INDICES_EXCLUDED, validRows(nullable), Set.of(),

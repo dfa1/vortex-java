@@ -420,8 +420,7 @@ public final class ArrowImport {
             case DType.FixedSizeList l -> new DType.FixedSizeList(l.elementType(), l.fixedSize(), nullable);
             case DType.Struct s -> new DType.Struct(s.fieldNames(), s.fieldTypes(), nullable);
             case DType.Map m -> new DType.Map(m.keyType(), m.valueType(), m.keysSorted(), nullable);
-            case DType.Extension e -> new DType.Extension(e.extensionId(), withNullable(e.storageDType(), nullable),
-                    e.metadata(), nullable);
+            case DType.Extension e -> e.withNullable(nullable);
             default -> throw new VortexException("no nullability change for " + dtype);
         };
     }
