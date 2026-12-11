@@ -266,6 +266,8 @@ returned. The filter's columns are decoded even when they are not projected.
 An integer column takes an integer operand of any width (`Long`, `Integer`, `Short`, `Byte`). A
 `Double`, `Float` or `BigDecimal` operand on an integer column fails the scan with
 `VortexException`, as vortex-jni refuses it ("Comparison requires equal dtypes ignoring nullability, got i64 and f64").
+A `vortex.uuid` column takes a `java.util.UUID` operand and a fixed-size list of non-null `u8` a
+`byte[]`; both order by their bytes unsigned, as Rust does, not by `UUID.compareTo`'s signed halves.
 
 | Static factory              | Builds                            |
 |------------------------------|------------------------------------|
@@ -292,7 +294,8 @@ Implements `Iterator<Chunk>` and `AutoCloseable`. Drives one scan.
 | `columnZoneStats(ColumnName)` | One `ArrayStats` per zone-map row; falls back to per-chunk stats when the column has no zone map. |
 | `columnZones(ColumnName)` | One `Zone(firstRow, rowCount, stats)` per zone-map row, placed on the column's rows; empty when there is no usable zone map. |
 
-Both return exact statistics only. Rust records string and binary zones as `vortex.bounded_max`/`vortex.bounded_min`, truncated bounds rather than exact values: filtered scans prune on them, but these methods leave `min`/`max` absent for such columns.
+Both return exact statistics only; a `vortex.uuid` column's min/max is a `java.util.UUID` and a
+fixed-size list of non-null `u8`'s a `byte[]`, in unsigned byte order. Rust records string and binary zones as `vortex.bounded_max`/`vortex.bounded_min`, truncated bounds rather than exact values: filtered scans prune on them, but these methods leave `min`/`max` absent for such columns.
 
 ### `Chunk` (`io.github.dfa1.vortex.reader.Chunk`)
 

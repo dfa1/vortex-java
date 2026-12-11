@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -203,5 +204,61 @@ class CompareTest {
         // Then the unsigned order and the double order hold, no decimal conversion
         assertThat(unsigned).isPositive();
         assertThat(nan).isPositive();
+    }
+
+    private static final DType UUID_STORAGE = new DType.FixedSizeList(DTypes.U8, 16, false);
+
+    /// A uuid orders by its 16 bytes unsigned, as Rust compares a `FixedSizeList(U8, 16)`: `80…` sorts
+    /// above `7f…`, the reverse of `UUID#compareTo`, which compares its halves as signed longs.
+    @Test
+    void uuidsOrderByTheirBytesUnsigned() {
+        // Given
+        UUID high = UUID.fromString("80000000-0000-0000-0000-000000000000");
+        UUID low = UUID.fromString("7fffffff-ffff-ffff-ffff-ffffffffffff");
+
+        // When
+        int result = Compare.values(high, low, UUID_STORAGE);
+
+        // Then
+        assertThat(result).isPositive();
+        assertThat(high.compareTo(low)).isNegative();
+    }
+
+    /// A row of a list of bytes, read as its bytes, orders against a uuid bound unsigned.
+    @Test
+    void byteRowOrdersUnsignedAgainstAUuid() {
+        // Given
+        byte[] row = new byte[16];
+        row[0] = (byte) 0x80;
+        UUID below = UUID.fromString("7f000000-0000-0000-0000-000000000000");
+
+        // When
+        int result = Compare.values(row, below, UUID_STORAGE);
+
+        // Then
+        assertThat(result).isPositive();
+    }
+
+    @Test
+    void equalByteRowsCompareEqual() {
+        // Given
+        byte[] row = {1, (byte) 0xff};
+
+        // When
+        int result = Compare.values(row, row.clone(), UUID_STORAGE);
+
+        // Then
+        assertThat(result).isZero();
+    }
+
+    /// Rust compares only lists of one size: bytes of another length are another dtype.
+    @Test
+    void byteRowsOfDifferentLengths_throw() {
+        // Given
+        byte[] one = {1};
+        byte[] two = {1, 0};
+
+        // When / Then
+        assertThatThrownBy(() -> Compare.values(one, two, UUID_STORAGE)).isInstanceOf(VortexException.class);
     }
 }

@@ -300,6 +300,7 @@ final class ArrowOracle {
             case DType.Decimal d -> Expression.literalDecimal(
                     decimal(value).setScale(d.scale(), RoundingMode.UNNECESSARY).unscaledValue(),
                     d.precision(), d.scale());
+            case DType.Extension e when value instanceof java.util.UUID uuid -> Expression.literal(uuid);
             case DType.Extension e -> temporalLiteral(((Number) value).longValue(), e);
             default -> throw new IllegalArgumentException("no vortex-jni literal for a filter on a " + type + " column");
         };
