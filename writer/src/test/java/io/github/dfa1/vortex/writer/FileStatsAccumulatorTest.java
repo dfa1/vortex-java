@@ -1,9 +1,12 @@
 package io.github.dfa1.vortex.writer;
 
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ArrayStats;
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.proto.ProtoListValue;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
+import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
 import io.github.dfa1.vortex.writer.encode.NodeStats;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.UuidExtensionEncoder;
@@ -15,6 +18,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The accumulation rules of [FileStatsAccumulator], each on its own; `FileStatisticsInteropIntegrationTest`
 /// checks them all together against vortex-jni.
@@ -184,6 +188,39 @@ class FileStatsAccumulatorTest {
         assertThat(result.min()).isEqualTo(b);
         assertThat(result.max()).isEqualTo(c);
         assertThat(result.nullCount()).isEqualTo(3L);
+    }
+
+    /// A plain fixed-size list of non-null bytes folds its min and max across batches in unsigned byte
+    /// order, as a uuid does, reported as `byte[]`; elements a caller wrapped all valid are read too.
+    @Test
+    void byteList_foldsUnsignedBoundsAcrossBatches() {
+        // Given — 0x80 sorts above 0x7f; the second batch's elements arrive as NullableData
+        DType.FixedSizeList dtype = new DType.FixedSizeList(DTypes.U8, 2, true);
+        FileStatsAccumulator sut = new FileStatsAccumulator(dtype);
+        sut.add(new NullableData(new FixedSizeListData(new byte[]{(byte) 0x80, 0, 0x10, 0x10}, 2),
+                new boolean[]{true, false}), 2);
+        sut.add(new FixedSizeListData(new NullableData(new byte[]{0x7f, (byte) 0xff, 0x20, 0},
+                new boolean[]{true, true, true, true}), 2), 2);
+
+        // When
+        ArrayStats result = sut.arrayStats();
+
+        // Then
+        assertThat((byte[]) result.min()).isEqualTo(new byte[]{0x20, 0});
+        assertThat((byte[]) result.max()).isEqualTo(new byte[]{(byte) 0x80, 0});
+        assertThat(result.nullCount()).isEqualTo(1L);
+        assertThat(sut.stats().max()).isEqualTo(ProtoScalarValue.ofListValue(new ProtoListValue(List.of(
+                ProtoScalarValue.ofUint64Value(0x80L), ProtoScalarValue.ofUint64Value(0L)))));
+    }
+
+    @Test
+    void byteList_nullElement_throws() {
+        // Given — a null element under a dtype whose elements are non-nullable
+        FileStatsAccumulator sut = new FileStatsAccumulator(new DType.FixedSizeList(DTypes.U8, 1, false));
+        FixedSizeListData data = new FixedSizeListData(new NullableData(new byte[]{1}, new boolean[]{false}), 1);
+
+        // When / Then
+        assertThatThrownBy(() -> sut.add(data, 1)).isInstanceOf(VortexException.class);
     }
 
     @Test

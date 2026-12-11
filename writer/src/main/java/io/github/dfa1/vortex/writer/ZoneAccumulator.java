@@ -2,6 +2,7 @@ package io.github.dfa1.vortex.writer;
 
 import io.github.dfa1.vortex.core.compute.PrimitiveArrays;
 import io.github.dfa1.vortex.core.compute.Utf8Order;
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -9,6 +10,7 @@ import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 import io.github.dfa1.vortex.writer.encode.ComparableValues;
+import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.RowCount;
 import io.github.dfa1.vortex.writer.encode.StructData;
@@ -35,8 +37,9 @@ final class ZoneAccumulator {
     /// Rust's `default_bounded_stat_max_bytes()`.
     static final int BOUNDED_MAX_BYTES = 64;
 
-    /// How a column's values are compared, by its storage dtype.
-    enum Kind { INT, F16, FLOAT, BOOL, DECIMAL, UTF8, BINARY, NULL_COUNT_ONLY }
+    /// How a column's values are compared, by its storage dtype. `FIXED_BYTES` is a fixed-size list
+    /// of non-null `u8` (a uuid's storage), which Rust's min/max compares byte by byte.
+    enum Kind { INT, F16, FLOAT, BOOL, DECIMAL, UTF8, BINARY, FIXED_BYTES, NULL_COUNT_ONLY }
 
     /// A slice's extremes over its valid values (floats skipping NaN), as [#extremes] finds them.
     ///
@@ -52,6 +55,7 @@ final class ZoneAccumulator {
     private final DType dtype;
     private final Kind kind;
     private final PType ptype;
+    private final int fixedSize;
     // A partial zone (< ZONE_LEN rows) left over from the previous batch, or null.
     private Object carry;
     private final List<Object> mins = new ArrayList<>();
@@ -64,6 +68,7 @@ final class ZoneAccumulator {
         this.dtype = dtype;
         DType storage = dtype instanceof DType.Extension ext ? ext.storageDType() : dtype;
         this.ptype = storage instanceof DType.Primitive p ? p.ptype() : null;
+        this.fixedSize = storage instanceof DType.FixedSizeList f ? f.fixedSize() : 0;
         this.kind = kindOf(storage);
     }
 
@@ -77,18 +82,20 @@ final class ZoneAccumulator {
             case DType.Decimal _ -> Kind.DECIMAL;
             case DType.Utf8 _ -> Kind.UTF8;
             case DType.Binary _ -> Kind.BINARY;
+            case DType.FixedSizeList(DType.Primitive(PType elementType, boolean nullable), int _, boolean _)
+                    when elementType == PType.U8 && !nullable -> Kind.FIXED_BYTES;
             default -> Kind.NULL_COUNT_ONLY;
         };
     }
 
     /// Adds one batch of the column, as handed to the column's encoder.
     ///
-    /// @param data the batch's values, [NullableData]-wrapped when the column is nullable
+    /// @param batch the batch's values, [NullableData]-wrapped when the column is nullable
     /// @param rows the batch's row count
     void add(Object batch, long rows) {
         // Only validity matters for a null-count-only column, whose carriers (lists, structs, …)
         // are not plain arrays: reduce it to a validity-only array so slicing stays uniform.
-        Object data = kind == Kind.NULL_COUNT_ONLY ? validityOnly(batch, (int) rows) : comparable(batch);
+        Object data = prepared(kind, batch, (int) rows);
         Object values = data instanceof NullableData nd ? nd.values() : data;
         boolean[] validity = data instanceof NullableData nd ? nd.validity() : null;
         int n = (int) rows;
@@ -135,7 +142,7 @@ final class ZoneAccumulator {
         return switch (kind) {
             case UTF8, BINARY -> List.of("vortex.bounded_max", "vortex.bounded_min", "vortex.null_count");
             case F16, FLOAT -> List.of("vortex.max", "vortex.min", "vortex.nan_count", "vortex.null_count");
-            case INT, BOOL, DECIMAL -> List.of("vortex.max", "vortex.min", "vortex.null_count");
+            case INT, BOOL, DECIMAL, FIXED_BYTES -> List.of("vortex.max", "vortex.min", "vortex.null_count");
             case NULL_COUNT_ONLY -> List.of("vortex.null_count");
         };
     }
@@ -288,6 +295,15 @@ final class ZoneAccumulator {
                 yield a;
             }
             case BINARY -> perZone.toArray(new byte[0][]);
+            case FIXED_BYTES -> {
+                byte[] flat = new byte[zones * fixedSize];
+                for (int i = 0; i < zones; i++) {
+                    if (valid[i]) {
+                        System.arraycopy((byte[]) perZone.get(i), 0, flat, i * fixedSize, fixedSize);
+                    }
+                }
+                yield new FixedSizeListData(flat, zones);
+            }
             case NULL_COUNT_ONLY -> throw new IllegalStateException("no value column for " + dtype);
         };
         return withValidity(values, valid);
@@ -380,6 +396,30 @@ final class ZoneAccumulator {
                     if (max == null || v.compareTo((BigDecimal) max) > 0) {
                         max = v;
                     }
+                }
+            }
+            case FIXED_BYTES -> {
+                // the rows compared in place over the flat bytes; only the two winners are copied
+                byte[] flat = flatBytes((FixedSizeListData) values);
+                int size = rowSize((FixedSizeListData) values);
+                int lo = -1;
+                int hi = -1;
+                for (int i = 0; i < len; i++) {
+                    if (validity != null && !validity[off + i]) {
+                        nulls++;
+                        continue;
+                    }
+                    int at = (off + i) * size;
+                    if (lo < 0 || Arrays.compareUnsigned(flat, at, at + size, flat, lo, lo + size) < 0) {
+                        lo = at;
+                    }
+                    if (hi < 0 || Arrays.compareUnsigned(flat, at, at + size, flat, hi, hi + size) > 0) {
+                        hi = at;
+                    }
+                }
+                if (lo >= 0) {
+                    min = Arrays.copyOfRange(flat, lo, lo + size);
+                    max = Arrays.copyOfRange(flat, hi, hi + size);
                 }
             }
             case UTF8, BINARY -> {
@@ -649,25 +689,75 @@ final class ZoneAccumulator {
         return batch instanceof ComparableValues cv ? cv.values() : batch;
     }
 
+    /// A batch as [#extremes] takes it: only its validity for a column of [Kind#NULL_COUNT_ONLY],
+    /// whose carriers (lists, structs, …) are not plain arrays, else its comparable values.
+    static Object prepared(Kind kind, Object batch, int rows) {
+        if (kind == Kind.NULL_COUNT_ONLY) {
+            return validityOnly(batch, rows);
+        }
+        return comparable(batch);
+    }
+
+    /// The bytes a row of `list` holds.
+    private static int rowSize(FixedSizeListData list) {
+        int rows = RowCount.of(list);
+        return rows == 0 ? 0 : flatBytes(list).length / rows;
+    }
+
+    /// The elements of a list of non-null bytes: a `byte[]`, or one a caller wrapped with a validity
+    /// that holds no null.
+    private static byte[] flatBytes(FixedSizeListData list) {
+        Object elements = list.elements();
+        if (elements instanceof NullableData(var values, var validity)) {
+            for (boolean valid : validity) {
+                if (!valid) {
+                    throw new VortexException(EncodingId.VORTEX_FIXED_SIZE_LIST,
+                            "null element in a list of non-nullable bytes");
+                }
+            }
+            elements = values;
+        }
+        if (!(elements instanceof byte[] bytes)) {
+            throw new VortexException(EncodingId.VORTEX_FIXED_SIZE_LIST,
+                    "expected byte[] elements, got " + elements.getClass().getSimpleName());
+        }
+        return bytes;
+    }
+
     static Object validityOnly(Object batch, int rows) {
         boolean[] placeholder = new boolean[rows];
         return batch instanceof NullableData nd ? new NullableData(placeholder, nd.validity()) : placeholder;
     }
 
     private static Object slice(Object values, boolean[] validity, int off, int len) {
-        Object out = java.lang.reflect.Array.newInstance(values.getClass().getComponentType(), len);
-        System.arraycopy(values, off, out, 0, len);
+        Object out;
+        if (values instanceof FixedSizeListData list) {
+            int size = rowSize(list);
+            out = new FixedSizeListData(Arrays.copyOfRange(flatBytes(list), off * size, (off + len) * size), len);
+        } else {
+            out = java.lang.reflect.Array.newInstance(values.getClass().getComponentType(), len);
+            System.arraycopy(values, off, out, 0, len);
+        }
         return validity == null ? out : new NullableData(out, Arrays.copyOfRange(validity, off, off + len));
     }
 
     private static Object concat(Object a, Object b) {
         Object av = a instanceof NullableData nd ? nd.values() : a;
         Object bv = b instanceof NullableData nd ? nd.values() : b;
-        int al = java.lang.reflect.Array.getLength(av);
-        int bl = java.lang.reflect.Array.getLength(bv);
-        Object out = java.lang.reflect.Array.newInstance(av.getClass().getComponentType(), al + bl);
-        System.arraycopy(av, 0, out, 0, al);
-        System.arraycopy(bv, 0, out, al, bl);
+        int al = RowCount.of(av);
+        int bl = RowCount.of(bv);
+        Object out;
+        if (av instanceof FixedSizeListData listA) {
+            byte[] fa = flatBytes(listA);
+            byte[] fb = flatBytes((FixedSizeListData) bv);
+            byte[] joined = Arrays.copyOf(fa, fa.length + fb.length);
+            System.arraycopy(fb, 0, joined, fa.length, fb.length);
+            out = new FixedSizeListData(joined, al + bl);
+        } else {
+            out = java.lang.reflect.Array.newInstance(av.getClass().getComponentType(), al + bl);
+            System.arraycopy(av, 0, out, 0, al);
+            System.arraycopy(bv, 0, out, al, bl);
+        }
         if (!(a instanceof NullableData) && !(b instanceof NullableData)) {
             return out;
         }

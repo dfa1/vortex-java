@@ -28,8 +28,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntToLongFunction;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 /// An extension's storage cascades at the write's depth (#861): Rust compresses it from a fresh
 /// root (`compress_extension_storage`), where vortex-java lost a level to the `vortex.ext` wrapper,
 /// so the depth it may cascade to differed from vortex-jni's. At the default depth every shape here
@@ -90,10 +88,9 @@ class ExtensionStorageParityInteropIntegrationTest {
     }
 
     /// uuid columns around #862's constant: one value, non-null or nullable with no nulls; and a
-    /// constant first batch that a second batch breaks, so the held run is replayed. That one is
-    /// checked for its data and its data flat's tree only: its zone table lacks the uuid min and max
-    /// Rust writes, another divergence than #862's. Its storage list compresses its bytes as Rust
-    /// does since #855.
+    /// constant first batch that a second batch breaks, so the held run is replayed, its zone table
+    /// holding each zone's uuid min and max as Rust writes them. Its storage list compresses its
+    /// bytes as Rust does since #855.
     enum UuidColumn {
         CONSTANT(false, false),
         CONSTANT_NULLABLE(true, false),
@@ -135,23 +132,10 @@ class ExtensionStorageParityInteropIntegrationTest {
             WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, batches, WriteOptions.defaults());
 
             // Then
-            if (column.breaks) {
-                WriteParityOracle.assertSameData(result);
-                assertThat(dataFlat(result.java())).isEqualTo(dataFlat(result.jni()));
-            } else {
-                WriteParityOracle.assertSameWrite(result);
-            }
+            WriteParityOracle.assertSameWrite(result);
         } finally {
             batches.forEach(VectorSchemaRoot::close);
         }
-    }
-
-    /// The column's data flat: its encoding tree up to the zone table's flat.
-    private static List<String> dataFlat(Path file) throws IOException {
-        List<String> tree = EncodingTrees.of(file);
-        int first = tree.indexOf("    vortex.flat");
-        int zones = tree.subList(first + 1, tree.size()).indexOf("    vortex.flat") + first + 1;
-        return tree.subList(first, zones);
     }
 
     /// An all-null uuid or json chunk is a null `vortex.constant`. vortex-java decoded it as a

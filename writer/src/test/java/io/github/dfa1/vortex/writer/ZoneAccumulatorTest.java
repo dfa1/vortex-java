@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.writer;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
+import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.StructData;
 import org.junit.jupiter.api.Nested;
@@ -102,6 +103,93 @@ class ZoneAccumulatorTest {
             // Then
             assertThat(sut.aggregateIds()).containsExactly("vortex.null_count");
             assertThat(values(sut.tableData(), 0)).isEqualTo(new long[]{1});
+        }
+    }
+
+    @Nested
+    class FixedSizeBytes {
+
+        /// A fixed-size list of non-null bytes (a uuid's storage) records min and max as Rust's min/max
+        /// compares it, byte by byte unsigned, so `0x80` sorts above `0x7f`; a null row is skipped.
+        @Test
+        void listOfBytesRecordsItsUnsignedExtremes() {
+            // Given three rows of two bytes, the middle one null
+            DType dtype = new DType.FixedSizeList(DTypes.U8, 2, true);
+            ZoneAccumulator sut = new ZoneAccumulator(dtype);
+            byte[] flat = {(byte) 0x80, 0x00, 0x00, 0x01, 0x7f, (byte) 0xff};
+            sut.add(new NullableData(new FixedSizeListData(flat, 3), new boolean[]{true, false, true}), 3);
+
+            // When
+            sut.finish();
+            StructData result = sut.tableData();
+
+            // Then — fields: max, min, null_count
+            assertThat(sut.aggregateIds()).containsExactly("vortex.max", "vortex.min", "vortex.null_count");
+            assertThat(((FixedSizeListData) result.fieldArrays().get(0)).elements()).isEqualTo(new byte[]{(byte) 0x80, 0x00});
+            assertThat(((FixedSizeListData) result.fieldArrays().get(1)).elements()).isEqualTo(new byte[]{0x7f, (byte) 0xff});
+            assertThat(values(result, 2)).isEqualTo(new long[]{1});
+        }
+
+        /// A zone that straddles two batches carries its head over as flat bytes; an all-null zone between
+        /// valid ones is a null entry over zeroed bytes.
+        @Test
+        void zonesAcrossBatchesCarryTheirRowsAndNullZonesAreNull() {
+            // Given — zone 0: rows of 0x01 then, from the second batch, one 0x02 row; zone 1 all null;
+            // zone 2 its last row, 0x03
+            int zone = ZoneAccumulator.ZONE_LEN;
+            DType dtype = new DType.FixedSizeList(DTypes.U8, 1, true);
+            ZoneAccumulator sut = new ZoneAccumulator(dtype);
+            byte[] first = new byte[zone - 1];
+            Arrays.fill(first, (byte) 1);
+            boolean[] firstValid = new boolean[zone - 1];
+            Arrays.fill(firstValid, true);
+            sut.add(new NullableData(new FixedSizeListData(first, zone - 1), firstValid), zone - 1);
+            byte[] second = new byte[zone + 2];
+            second[0] = 2;
+            second[zone + 1] = 3;
+            boolean[] secondValid = new boolean[zone + 2];
+            secondValid[0] = true;
+            secondValid[zone + 1] = true;
+            sut.add(new NullableData(new FixedSizeListData(second, zone + 2), secondValid), zone + 2);
+
+            // When
+            sut.finish();
+            StructData result = sut.tableData();
+
+            // Then
+            NullableData max = (NullableData) result.fieldArrays().get(0);
+            NullableData min = (NullableData) result.fieldArrays().get(1);
+            assertThat(max.validity()).containsExactly(true, false, true);
+            assertThat(((FixedSizeListData) max.values()).elements()).isEqualTo(new byte[]{2, 0, 3});
+            assertThat(((FixedSizeListData) min.values()).elements()).isEqualTo(new byte[]{1, 0, 3});
+            assertThat(values(result, 2)).isEqualTo(new long[]{0, zone, 0});
+        }
+
+        @Test
+        void zeroWidthListsHaveEmptyBounds() {
+            // Given — lists of no bytes: Rust's min and max are empty lists
+            ZoneAccumulator sut = new ZoneAccumulator(new DType.FixedSizeList(DTypes.U8, 0, false));
+            sut.add(new FixedSizeListData(new byte[0], 3), 3);
+
+            // When
+            sut.finish();
+            StructData result = sut.tableData();
+
+            // Then
+            assertThat((byte[]) ((FixedSizeListData) result.fieldArrays().get(0)).elements()).isEmpty();
+            assertThat(((FixedSizeListData) result.fieldArrays().get(0)).outerLen()).isEqualTo(1);
+        }
+
+        @Test
+        void listOfNullableBytesRecordsOnlyNullCount() {
+            // Given elements that may be null: Rust's min/max does not compare such lists
+            ZoneAccumulator sut = new ZoneAccumulator(new DType.FixedSizeList(DTypes.U8.withNullable(true), 2, true));
+
+            // When
+            var result = sut.aggregateIds();
+
+            // Then
+            assertThat(result).containsExactly("vortex.null_count");
         }
     }
 
