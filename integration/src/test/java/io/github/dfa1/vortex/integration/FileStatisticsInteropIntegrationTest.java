@@ -73,6 +73,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -196,6 +197,27 @@ class FileStatisticsInteropIntegrationTest {
 
         // Then
         assertThat(result).isEqualTo(fileStatistics(jni, names));
+    }
+
+    /// A fixed-size list of non-null bytes: Rust's min/max compares its rows byte by byte, as for a
+    /// uuid's storage, where vortex-java recorded only the null count.
+    @Test
+    void fixedSizeByteListColumn_writesTheStatisticsJniWrites(@TempDir Path tmp) throws Exception {
+        // Given — rows of 8 bytes, every fifth row null
+        try (VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(List.of(ByteListVectors.field("b", 8))),
+                ALLOCATOR)) {
+            root.allocateNew();
+            ByteListVectors.fill((FixedSizeListVector) root.getVector("b"), ROWS, i -> i % 5 == 0, new Random(5));
+            root.setRowCount(ROWS);
+            WriteParityOracle.WrittenFiles files = WriteParityOracle.write(tmp, List.of(root), WriteOptions.defaults());
+            List<ColumnName> names = List.of(ColumnName.of("b"));
+
+            // When
+            List<String> result = fileStatistics(files.java(), names);
+
+            // Then
+            assertThat(result).isEqualTo(fileStatistics(files.jni(), names));
+        }
     }
 
     @Test

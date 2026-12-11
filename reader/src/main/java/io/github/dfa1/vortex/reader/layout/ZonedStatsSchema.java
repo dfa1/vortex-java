@@ -273,8 +273,8 @@ public final class ZonedStatsSchema {
     /// The two legitimate drops mirror the Rust reference
     /// ([vortex-array/src/aggregate_fn/fns](https://github.com/spiraldb/vortex/tree/develop/vortex-array/src/aggregate_fn/fns)):
     /// - `nan_count` returns `None` for non-float columns (`nan_count/mod.rs`);
-    /// - `min`/`max` return `None` when `minmax_supported_dtype` is false — for us that is only
-    ///       `DType.Null`, the sole column for which the min/max resolver yields null.
+    /// - `min`/`max` return `None` for a dtype Rust's min/max does not compute: null, struct,
+    ///       variant, and lists other than fixed-size lists of non-null `u8`.
     private static boolean rustAlsoOmits(Stat stat, DType columnDtype) {
         return switch (stat) {
             case NAN_COUNT -> !isFloatingColumn(columnDtype);

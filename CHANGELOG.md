@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full scans of run-end and nullable dictionary columns run faster, filling each run at once and combining validity bitmaps a byte at a time; a TPC-DS `store_sales` scan runs about 25% faster. ([#869](https://github.com/dfa1/vortex-java/pull/869))
 
 ### Fixed
+- uuid and other fixed-size byte-list columns record each zone's min and max, and a byte list its file min and max, as Rust does, so their zone tables match vortex-jni's byte for byte. ([#882](https://github.com/dfa1/vortex-java/pull/882))
 - A nullable extension column declared over a non-nullable storage dtype is written nullable, as Rust ties the two, where its file declared the column non-nullable. ([#879](https://github.com/dfa1/vortex-java/pull/879))
 - A nullable fixed-size-list or uuid column with nulls is written as a `vortex.sparse` of its valid rows when that is smaller, as Rust does, and a uuid's validity is no longer under `vortex.masked`. ([#878](https://github.com/dfa1/vortex-java/pull/878))
 - A nullable column, or a nested value in one, without a null writes no validity child, as Rust imports it all valid. ([#857](https://github.com/dfa1/vortex-java/issues/857))

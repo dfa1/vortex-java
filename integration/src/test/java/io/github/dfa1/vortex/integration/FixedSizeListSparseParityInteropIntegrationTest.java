@@ -67,7 +67,7 @@ class FixedSizeListSparseParityInteropIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(Density.class)
-    void aNullableUuidColumnWithNullsWritesTheDataTreeVortexJniWrites(Density density, @TempDir Path tmp)
+    void aNullableUuidColumnWithNullsWritesTheTreeVortexJniWrites(Density density, @TempDir Path tmp)
             throws IOException {
         // Given — random uuids, so only dropping the null rows saves bytes
         Schema schema = new Schema(List.of(Field.nullable("u", UuidType.INSTANCE)));
@@ -87,9 +87,8 @@ class FixedSizeListSparseParityInteropIntegrationTest {
             // When
             WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, List.of(root), WriteOptions.defaults());
 
-            // Then — the zone table lacks the uuid min and max Rust writes, so only the data flat
-            WriteParityOracle.assertSameData(result);
-            assertThat(dataFlat(result.java())).isEqualTo(dataFlat(result.jni()));
+            // Then — the zone table included: each zone's uuid min and max, compared byte by byte
+            WriteParityOracle.assertSameWrite(result);
             ArrowOracle.assertSameRead(result.java(), ScanOptions.all().withRowRange(ScanRowRange.of(9_001, 13_007)));
         }
     }
@@ -133,6 +132,29 @@ class FixedSizeListSparseParityInteropIntegrationTest {
         }
     }
 
+    /// A plain list of bytes gets the zone min and max a uuid does: Rust compares a fixed-size list
+    /// of non-null `u8` byte by byte, where vortex-java recorded only the null count.
+    @ParameterizedTest
+    @EnumSource(value = Density.class, names = {"HALF", "ONE_PERCENT"})
+    void aNullableListOfBytesWritesTheZoneTableVortexJniWrites(Density density, @TempDir Path tmp)
+            throws IOException {
+        // Given — eight random bytes per row
+        Random random = new Random(9);
+        try (VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(List.of(ByteListVectors.field("b", 8))),
+                ALLOCATOR)) {
+            root.allocateNew();
+            ByteListVectors.fill((FixedSizeListVector) root.getVector("b"), ROWS,
+                    i -> random.nextDouble() >= density.valid, random);
+            root.setRowCount(ROWS);
+
+            // When
+            WriteParityOracle.WrittenFiles result = WriteParityOracle.write(tmp, List.of(root), WriteOptions.defaults());
+
+            // Then
+            WriteParityOracle.assertSameWrite(result);
+        }
+    }
+
     /// A nullable uuid declared over a non-nullable storage list: Rust's extension is as nullable
     /// as its storage, so the storage is compressed and written as nullable. It went to the sparse or
     /// dense list under the non-nullable dtype, and the file declared a non-nullable column.
@@ -167,14 +189,5 @@ class FixedSizeListSparseParityInteropIntegrationTest {
 
     private static int nextInt(Random random, int bound) {
         return bound == 0 ? random.nextInt() : random.nextInt(bound);
-    }
-
-    /// The column's data flat: its encoding tree up to the zone table's flat.
-    private static List<String> dataFlat(Path file) throws IOException {
-        List<String> tree = EncodingTrees.of(file);
-        int first = tree.indexOf("    vortex.flat");
-        int zones = tree.subList(first + 1, tree.size()).indexOf("    vortex.flat") + first + 1;
-        assertThat(zones).as("a zone table flat after the data flat").isGreaterThan(first + 1);
-        return tree.subList(first, zones);
     }
 }

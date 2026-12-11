@@ -9,7 +9,6 @@ import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 import io.github.dfa1.vortex.writer.ZoneAccumulator.Extremes;
 import io.github.dfa1.vortex.writer.ZoneAccumulator.Kind;
-import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
 import io.github.dfa1.vortex.writer.encode.NodeStats;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 
@@ -32,11 +31,11 @@ import java.util.UUID;
 ///   leaves the column without a max;
 /// - the uncompressed size is the sum of each batch's ([UncompressedSize]).
 ///
-/// An extension column has its storage's min and max but no NaN count, a struct, list or
+/// An extension column has its storage's min and max but no NaN count, a struct, list or other
 /// fixed-size list only its null count and size, and a variant column no statistic at all. A
-/// `vortex.uuid` column, though its storage is a `FixedSizeList(U8, 16)`, has an exact min and max:
-/// its 16 bytes in unsigned lexicographic order, written as a list of `u8` scalars (Rust from 0.92,
-/// vortex-data/vortex#11299).
+/// fixed-size list of non-null `u8` (a `vortex.uuid`'s storage) has an exact min and max: its bytes
+/// in unsigned lexicographic order, written as a list of `u8` scalars, as Rust's min/max compares it
+/// (`is_fixed_size_bytes`); a uuid's surfaces as a `UUID` (Rust from 0.92, vortex-data/vortex#11299).
 final class FileStatsAccumulator {
 
     private final DType dtype;
@@ -86,11 +85,7 @@ final class FileStatsAccumulator {
             nullCount += rows;
             return;
         }
-        if (uuid) {
-            addUuids(batch, n);
-            return;
-        }
-        Object data = kind == Kind.NULL_COUNT_ONLY ? ZoneAccumulator.validityOnly(batch, n) : ZoneAccumulator.comparable(batch);
+        Object data = ZoneAccumulator.prepared(kind, batch, n);
         if (ptype != null && !(data instanceof NullableData)) {
             // the common case, on the writer's critical path: the vectorized kernel, no widened copy
             addPrimitive(data);
@@ -119,7 +114,8 @@ final class FileStatsAccumulator {
 
     /// The folded stats as Java values: a `Long` for an integer (a `U64` as its bits), a `Float` for
     /// an `F16`/`F32` bound and a `Double` for an `F64` one, a `Boolean`, a `BigDecimal`, a `String`
-    /// for UTF-8, a `byte[]` for binary and a `UUID` for `vortex.uuid`.
+    /// for UTF-8, a `byte[]` for binary or a fixed-size list of non-null `u8` (in unsigned byte
+    /// order), and a `UUID` for `vortex.uuid`.
     ///
     /// @return the same stats as [#stats()]; [ArrayStats#empty()] where that is [NodeStats#NONE]
     ArrayStats arrayStats() {
@@ -159,7 +155,7 @@ final class FileStatsAccumulator {
                 yield value;
             }
             case UTF8 -> new String((byte[]) value, StandardCharsets.UTF_8);
-            case NULL_COUNT_ONLY -> uuid((byte[]) value);
+            case FIXED_BYTES -> uuid ? uuid((byte[]) value) : value;
             default -> value;
         };
     }
@@ -172,43 +168,6 @@ final class FileStatsAccumulator {
             lsb = (lsb << 8) | (bytes[8 + b] & 0xFFL);
         }
         return new UUID(msb, lsb);
-    }
-
-    /// A batch of a `vortex.uuid` column: its null rows, and its valid rows' extremes as unsigned
-    /// 16-byte strings, the order Rust compares a `FixedSizeList(U8, 16)` scalar in.
-    private void addUuids(Object batch, int rows) {
-        boolean[] validity = null;
-        Object storage = batch;
-        if (batch instanceof NullableData nd) {
-            validity = nd.validity();
-            storage = nd.values();
-        }
-        byte[] flat = (byte[]) ((FixedSizeListData) storage).elements();
-        int lo = -1;
-        int hi = -1;
-        for (int row = 0; row < rows; row++) {
-            if (validity != null && !validity[row]) {
-                nullCount++;
-                continue;
-            }
-            int off = row * 16;
-            if (lo < 0 || Arrays.compareUnsigned(flat, off, off + 16, flat, lo, lo + 16) < 0) {
-                lo = off;
-            }
-            if (hi < 0 || Arrays.compareUnsigned(flat, off, off + 16, flat, hi, hi + 16) > 0) {
-                hi = off;
-            }
-        }
-        if (lo >= 0) {
-            byte[] batchMin = Arrays.copyOfRange(flat, lo, lo + 16);
-            byte[] batchMax = Arrays.copyOfRange(flat, hi, hi + 16);
-            if (min == null || Arrays.compareUnsigned(batchMin, (byte[]) min) < 0) {
-                min = batchMin;
-            }
-            if (max == null || Arrays.compareUnsigned(batchMax, (byte[]) max) > 0) {
-                max = batchMax;
-            }
-        }
     }
 
     /// Whether the min and max are the column's exact extremes: they are, but for a UTF-8 or binary
@@ -319,6 +278,7 @@ final class FileStatsAccumulator {
             case F16, FLOAT -> Double.compare((Double) a, (Double) b);
             case BOOL -> Boolean.compare((Boolean) a, (Boolean) b);
             case DECIMAL -> ((BigDecimal) a).compareTo((BigDecimal) b);
+            case FIXED_BYTES -> Arrays.compareUnsigned((byte[]) a, (byte[]) b);
             default -> throw new IllegalStateException("no order for " + kind);
         };
     }
@@ -341,16 +301,13 @@ final class FileStatsAccumulator {
             case DECIMAL -> ProtoScalarValue.ofBytesValue(littleEndian(((BigDecimal) value).unscaledValue(), decimal.byteWidth()));
             case UTF8 -> ProtoScalarValue.ofStringValue(new String((byte[]) value, StandardCharsets.UTF_8));
             case BINARY -> ProtoScalarValue.ofBytesValue((byte[]) value);
-            case NULL_COUNT_ONLY -> {
-                if (!uuid) {
-                    throw new IllegalStateException("no min or max for " + kind);
-                }
-                yield ProtoScalarValue.ofListValue(u8List((byte[]) value));
-            }
+            case FIXED_BYTES -> ProtoScalarValue.ofListValue(u8List((byte[]) value));
+            case NULL_COUNT_ONLY -> throw new IllegalStateException("no min or max for " + kind);
         };
     }
 
-    /// A `vortex.uuid` bound as Rust writes its `FixedSizeList(U8, 16)` scalar: one `u8` per byte.
+    /// A fixed-size-list-of-bytes bound (a `vortex.uuid`'s `FixedSizeList(U8, 16)`) as Rust writes
+    /// its scalar: one `u8` per byte.
     private static ProtoListValue u8List(byte[] bytes) {
         List<ProtoScalarValue> elements = new ArrayList<>(bytes.length);
         for (byte b : bytes) {
