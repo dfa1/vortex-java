@@ -7,6 +7,7 @@ import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.Float16Array;
 import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
@@ -69,6 +70,8 @@ final class Values {
             case BoolArray bo -> bo.getBoolean(i);
             case DecimalArray de -> de.getDecimal(i);
             case VarBinArray vb -> vb.getString(i);
+            // a list of bytes (a uuid's storage) as its bytes, which Compare orders unsigned
+            case FixedSizeListArray fl when fl.isByteList() -> fl.getBytes(i);
             default -> throw new VortexException(
                     "compute: no scalar accessor for array type " + data.getClass().getSimpleName());
         };

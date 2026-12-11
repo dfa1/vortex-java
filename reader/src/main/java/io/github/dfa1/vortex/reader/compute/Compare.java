@@ -6,6 +6,9 @@ import io.github.dfa1.vortex.core.model.DType;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.UUID;
 
 /// Dtype-aware three-way comparison of two boxed scalar values, the ordering primitive the compute
 /// kernels lower every value predicate and `MIN` / `MAX` reduction onto.
@@ -61,6 +64,21 @@ public final class Compare {
             }
             return Long.compare(na.longValue(), nb.longValue());
         }
+        // a list of bytes or a uuid orders by its bytes unsigned, as Rust compares a
+        // FixedSizeList(U8): not UUID#compareTo, which compares its halves signed
+        if (a instanceof UUID ua && b instanceof UUID ub) {
+            int high = Long.compareUnsigned(ua.getMostSignificantBits(), ub.getMostSignificantBits());
+            return high != 0 ? high : Long.compareUnsigned(ua.getLeastSignificantBits(), ub.getLeastSignificantBits());
+        }
+        byte[] ba = orderedBytes(a);
+        byte[] bb = orderedBytes(b);
+        if (ba != null && bb != null) {
+            if (ba.length != bb.length) {
+                // Rust compares only lists of one size: another size is another dtype
+                throw new VortexException("compute: cannot compare " + ba.length + " bytes with " + bb.length);
+            }
+            return Arrays.compareUnsigned(ba, bb);
+        }
         if (a instanceof String sa && b instanceof String sb) {
             // UTF-8 byte order, the order Rust writes string stats in, not String#compareTo's UTF-16.
             return Utf8Order.compare(sa, sb);
@@ -71,6 +89,19 @@ public final class Compare {
             throw new VortexException("compute value of type " + className(b)
                     + " is not comparable to the array value of type " + className(a), e);
         }
+    }
+
+    /// A value that orders by its bytes: a `byte[]` itself, or a [UUID] as its 16 big-endian bytes;
+    /// `null` for any other value.
+    private static byte[] orderedBytes(Object value) {
+        if (value instanceof byte[] bytes) {
+            return bytes;
+        }
+        if (value instanceof UUID uuid) {
+            return ByteBuffer.allocate(16).putLong(uuid.getMostSignificantBits())
+                    .putLong(uuid.getLeastSignificantBits()).array();
+        }
+        return null;
     }
 
     /// A decimal-column operand as a [BigDecimal]: a decimal itself, an integer of any width, or a

@@ -1,6 +1,7 @@
 package io.github.dfa1.vortex.reader.array;
 
 import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 
 import java.lang.foreign.MemorySegment;
@@ -48,6 +49,37 @@ public final class FixedSizeListArray implements Array {
     /// @return the fixed size from the dtype
     public int fixedSize() {
         return dtype.fixedSize();
+    }
+
+    /// Returns the bytes of list `i` of a list of bytes (a `vortex.uuid`'s storage), the value Rust
+    /// orders such a list by.
+    ///
+    /// @param i the list's index, `0 <= i < length()`
+    /// @return a copy of its `fixedSize()` bytes
+    /// @throws VortexException if the elements are not a non-null byte array
+    public byte[] getBytes(long i) {
+        if (!(elements instanceof ByteArray bytes) || !isU8(bytes.dtype())) {
+            throw new VortexException("FixedSizeListArray: expected non-null u8 elements, got "
+                    + elements.dtype());
+        }
+        int size = fixedSize();
+        byte[] out = new byte[size];
+        long base = i * size;
+        for (int j = 0; j < size; j++) {
+            out[j] = bytes.getByte(base + j);
+        }
+        return out;
+    }
+
+    /// Whether this is a list of non-null `u8`, the lists Rust orders by their bytes.
+    ///
+    /// @return `true` when [#getBytes(long)] reads its rows
+    public boolean isByteList() {
+        return elements instanceof ByteArray && isU8(elements.dtype());
+    }
+
+    private static boolean isU8(DType dtype) {
+        return dtype instanceof DType.Primitive(PType ptype, boolean nullable) && ptype == PType.U8 && !nullable;
     }
 
     /// Returns the elements child array.

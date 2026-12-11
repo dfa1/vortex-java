@@ -5,6 +5,7 @@ import io.github.dfa1.vortex.core.jfr.ChunkFilterEvent;
 import io.github.dfa1.vortex.core.model.ArrayStats;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.LayoutId;
 import io.github.dfa1.vortex.core.io.IoBounds;
 import io.github.dfa1.vortex.core.error.VortexException;
@@ -14,6 +15,7 @@ import io.github.dfa1.vortex.reader.compute.Compute;
 import io.github.dfa1.vortex.reader.compute.Predicate;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.ByteArray;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.CanonicalArrays;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DictIntArray;
@@ -36,6 +38,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -49,6 +52,7 @@ import java.util.NoSuchElementException;
 import java.util.SequencedMap;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.LongPredicate;
 
@@ -764,11 +768,17 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             // OutOfMemoryError vector the security contract forbids. Growing incrementally keeps
             // memory proportional to what the loop below actually produces.
             List<ArrayStats> out = new ArrayList<>();
+            // a vortex.uuid's bounds surface as UUIDs, as its rows decode
+            boolean uuid = columnDtype instanceof DType.Extension ext && ext.extensionId() == ExtensionId.VORTEX_UUID;
             for (long i = 0; i < nZones; i++) {
                 Object nullCount = boxedScalar(nullCountA, i);
                 Object nanCount = boxedScalar(nanCountA, i);
                 Object min = minA != null ? boxedScalar(minA, i) : boxedScalar(boundedMinA, i);
                 Object max = maxA != null ? boxedScalar(maxA, i) : boundedMaxScalar(boundedMaxA, i);
+                if (uuid) {
+                    min = uuidOrNull(min);
+                    max = uuidOrNull(max);
+                }
                 out.add(new ArrayStats(
                         min,
                         min != null && minA != null && !Boolean.TRUE.equals(boxedScalar(minTruncatedA, i)),
@@ -877,8 +887,18 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             case BoolArray a -> a.getBoolean(i);
             case VarBinArray a -> a.getString(i);
             case DecimalArray a -> a.getDecimal(i);
+            case FixedSizeListArray a when a.isByteList() -> a.getBytes(i);
             default -> null;
         };
+    }
+
+    /// A uuid bound's 16 bytes as a [UUID], or `null` for any other value.
+    private static UUID uuidOrNull(Object bound) {
+        if (!(bound instanceof byte[] bytes) || bytes.length != 16) {
+            return null;
+        }
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        return new UUID(buffer.getLong(), buffer.getLong());
     }
 
     /// Runs `action` on each remaining chunk inside a try-with-resources
