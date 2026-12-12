@@ -60,8 +60,12 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
         }
     }
 
-    /// Values per frame of the compact preset, as in Rust's `from_var_bin_view_without_dict(.., 3, 8192, ..)`.
+    /// Most values per frame of the compact preset: Rust's `ZSTD_VAR_BIN_VIEW_MAX_VALUES_PER_FRAME`.
     private static final long TEXT_VALUES_PER_FRAME = 8192;
+
+    /// Uncompressed bytes the compact preset aims a text frame at: Rust's
+    /// `ZSTD_VAR_BIN_VIEW_TARGET_FRAME_BYTES`.
+    private static final long TEXT_TARGET_FRAME_BYTES = 1L << 20;
 
     /// Largest uncompressed payload of one varbin frame: half the 2 GiB a reader takes per frame.
     private static final long MAX_FRAME_BYTES = 1L << 30;
@@ -81,8 +85,9 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
     }
 
     /// Creates an encoder for strings and binary only, as Rust's compact preset uses Zstd, leaving
-    /// numbers to Pco. It writes [#TEXT_VALUES_PER_FRAME] values per frame, as Rust's binary
-    /// Zstd scheme does, so a row-range scan decompresses only the frames it overlaps.
+    /// numbers to Pco. It sizes its frames as Rust 0.97's Zstd text schemes do, about 1 MiB of
+    /// values and at most [#TEXT_VALUES_PER_FRAME], so a row-range scan decompresses only the
+    /// frames it overlaps.
     ///
     /// @return a text-only encoder
     public static ZstdEncodingEncoder forText() {
@@ -168,7 +173,28 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
 
     private EncodeResult encodeVarBin(byte[][] encoded, Arena arena) {
         MemorySegment raw = buildLengthPrefixed(encoded, arena);
-        return buildResult(raw, varBinLayout(raw, encoded.length), arena);
+        return buildResult(raw, varBinLayout(raw, encoded.length, varBinValuesPerFrame(encoded)), arena);
+    }
+
+    /// The values per frame of a text payload. A text-only encoder caps its count with Rust 0.97's
+    /// `zstd_var_bin_view_values_per_frame` (vortex-data/vortex#12961): 1 MiB over the valid
+    /// values' average length, rounded up, clamped to `1..=8192`, and 8192 with no valid value, so a
+    /// wide column gets frames a selective read can skip; for [#forText()] that is exactly Rust's
+    /// count. Any other encoder keeps its own.
+    private long varBinValuesPerFrame(byte[][] valid) {
+        if (!textOnly) {
+            return valuesPerFrame;
+        }
+        long sized = TEXT_VALUES_PER_FRAME;
+        if (valid.length > 0) {
+            long bytes = 0;
+            for (byte[] value : valid) {
+                bytes += value.length;
+            }
+            long average = Math.max(Math.ceilDiv(bytes, (long) valid.length), 1);
+            sized = Math.clamp(TEXT_TARGET_FRAME_BYTES / average, 1, TEXT_VALUES_PER_FRAME);
+        }
+        return valuesPerFrame <= 0 ? sized : Math.min(valuesPerFrame, sized);
     }
 
     private EncodeResult buildResult(MemorySegment raw, FrameLayout layout, Arena arena) {
@@ -197,7 +223,8 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
         // The validity decides, not the row: a caller may hold a null row as an empty placeholder.
         byte[][] valid = stripNulls(encoded, validity);
         MemorySegment packed = buildLengthPrefixed(valid, ctx.arena());
-        return buildNullableResult(packed, varBinLayout(packed, valid.length), validity, ctx);
+        return buildNullableResult(packed, varBinLayout(packed, valid.length, varBinValuesPerFrame(valid)), validity,
+                ctx);
     }
 
     /// The zone-map bounds of a string column, ordered by the UTF-8 bytes already encoded for the
@@ -296,7 +323,7 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
         return new FrameLayout(byteLengths, valueCounts);
     }
 
-    /// Frame layout for a length-prefixed varbin payload: `valuesPerFrame` values per frame, with
+    /// Frame layout for a length-prefixed varbin payload: `perFrame` values per frame, with
     /// each frame's byte span found by walking the 4-byte length prefixes to a value boundary.
     ///
     /// A frame is also closed before its payload passes [#MAX_FRAME_BYTES] (#633): the reader
@@ -304,8 +331,8 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
     /// writer emits stays readable. A payload under the cap keeps the plain layout. A single value
     /// larger than the cap is a frame of its own; past 2 GiB it would not read back, but no Java
     /// array holds such a row.
-    private FrameLayout varBinLayout(MemorySegment raw, long nValues) {
-        boolean fitsOneFrame = valuesPerFrame <= 0 || nValues <= valuesPerFrame;
+    private FrameLayout varBinLayout(MemorySegment raw, long nValues, long perFrame) {
+        boolean fitsOneFrame = perFrame <= 0 || nValues <= perFrame;
         if (fitsOneFrame && raw.byteSize() <= maxFrameBytes) {
             return new FrameLayout(new long[]{raw.byteSize()}, new long[]{nValues});
         }
@@ -316,7 +343,7 @@ public final class ZstdEncodingEncoder implements EncodingEncoder {
         long count = 0;
         for (long v = 0; v < nValues; v++) {
             long valueBytes = 4L + raw.get(VortexFormat.LE_INT, pos);
-            boolean full = valuesPerFrame > 0 && count == valuesPerFrame;
+            boolean full = perFrame > 0 && count == perFrame;
             if (count > 0 && (full || pos - frameStart + valueBytes > maxFrameBytes)) {
                 byteLengths.add(pos - frameStart);
                 valueCounts.add(count);

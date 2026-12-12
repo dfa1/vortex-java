@@ -52,6 +52,35 @@ class ZstdEncodingEncoderTest {
         assertThat(sut.acceptsNullable(DTypes.F64)).isFalse();
         assertThat(ENCODER.accepts(DTypes.I64)).isTrue();
     }
+
+    /// Rust 0.97's `zstd_var_bin_view_values_per_frame` (vortex-data/vortex#12961): a text frame
+    /// holds about 1 MiB of values, at most 8192 of them, the average taken over valid values only.
+    @org.junit.jupiter.params.ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource({
+            // 1024 values of about 4 KiB: 256 a frame, so 4 frames
+            "wide, 1024, 4096, 0, 4",
+            // narrow values keep 8192 a frame, so one frame for 1024
+            "narrow, 1024, 14, 0, 1",
+            // 16 valid values of 128 KiB among 1008 nulls: 8 a frame, nulls not diluting it
+            "mostly null wide, 1024, 131072, 1008, 2"})
+    void forText_sizesFramesToAboutOneMebibyte(String name, int rows, int width, int nulls, int frames) {
+        // Given
+        String value = "a".repeat(width);
+        String[] values = new String[rows];
+        boolean[] validity = new boolean[rows];
+        for (int i = 0; i < rows; i++) {
+            validity[i] = i >= nulls;
+            values[i] = validity[i] ? value : "";
+        }
+        Object data = nulls == 0 ? values : new NullableData(values, validity);
+        DType dtype = nulls == 0 ? DTypes.UTF8 : DTypes.UTF8.asNullable();
+
+        // When
+        EncodeResult result = ZstdEncodingEncoder.forText().encode(dtype, data, EncodeTestHelper.testCtx());
+
+        // Then — one buffer per frame, plus none for the validity child's own node
+        assertThat(result.rootNode().bufferIndices()).hasSize(frames);
+    }
     private static final ZstdEncodingDecoder DECODER = new ZstdEncodingDecoder();
     private static final BoolEncodingEncoder BOOL_ENCODER = new BoolEncodingEncoder();
 
