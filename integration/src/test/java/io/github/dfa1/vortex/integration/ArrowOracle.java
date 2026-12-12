@@ -4,6 +4,7 @@ import dev.vortex.api.DataSource;
 import dev.vortex.api.Expression;
 import dev.vortex.api.Partition;
 import dev.vortex.api.Scan;
+import dev.vortex.api.ScanOptions.SelectionMode;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
@@ -55,7 +56,7 @@ import static org.assertj.core.api.Assertions.fail;
 /// nullability, which a value-only helper misses.
 ///
 /// The scan is described in vortex-java's vocabulary and translated to vortex-jni's: the projection
-/// and the [ScanFilter] both reach it as the equivalent expression, the row range as its own. A filter, a literal or a column
+/// and the [ScanFilter] both reach it as the equivalent expression, the row range and the selection as their own. A filter, a literal or a column
 /// dtype vortex-jni has no equivalent for fails here rather than quietly comparing something else.
 /// vortex-jni takes no limit of its own — the bundled version refuses a scan with both a filter and a
 /// limit — so the rows past a [ScanLimit] are cut here, which is what Rust's ordered scan does.
@@ -216,6 +217,8 @@ final class ArrowOracle {
         }
         options.filter().ifPresent(filter -> builder.filter(jniFilter(filter, dtype)));
         options.rowRange().ifPresent(range -> builder.rowRangeBegin(range.begin()).rowRangeEnd(range.end()));
+        options.selection().ifPresent(selection -> builder.selectionIndices(selection.rows())
+                .selectionMode(selection.isInclude() ? SelectionMode.INCLUDE : SelectionMode.EXCLUDE));
         return DataSource.open(SESSIONS.get(), file.toAbsolutePath().toUri().toString())
                 .scan(JniScans.ordered(builder.build()));
     }

@@ -97,6 +97,7 @@ class ScanOptionsTest {
         assertThatThrownBy(() -> sut.withLimit(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> sut.withArena(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> sut.withRowRange(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> sut.withSelection(null)).isInstanceOf(NullPointerException.class);
     }
 
     @Test
@@ -112,6 +113,21 @@ class ScanOptionsTest {
         // Then
         assertThat(result.rowRange()).contains(range);
         assertThat(ScanOptions.all().rowRange()).isEmpty();
+    }
+
+    @Test
+    void withSelection_survivesTheOtherSetters() {
+        // Given: a selection dropped by a later withXxx would silently read every row
+        ScanSelection selection = ScanSelection.include(1, 5);
+
+        // When
+        ScanOptions result = ScanOptions.all().withSelection(selection)
+                .withColumns(ColumnName.of("a")).withFilter(ScanFilter.gte(ColumnName.of("a"), 1L))
+                .withLimit(ScanLimit.of(5)).withRowRange(ScanRowRange.of(0, 9)).withArena(Arena.ofAuto());
+
+        // Then
+        assertThat(result.selection()).containsSame(selection);
+        assertThat(ScanOptions.all().selection()).isEmpty();
     }
 
     @ParameterizedTest

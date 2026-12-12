@@ -10,8 +10,9 @@ import java.util.Optional;
 /// Options controlling a file scan: an immutable configuration built from [#all()] or
 /// [#columns(ColumnName...)] and adjusted with the `withXxx` methods, each returning a copy.
 ///
-/// Empty `columns` = read all columns. No row range, no filter and no limit = every row. The row
-/// range, the filter and the limit are optional and apply in that order, as in Rust's `ScanBuilder`.
+/// Empty `columns` = read all columns. No row range, no selection, no filter and no limit = every
+/// row. The row range, the selection, the filter and the limit are optional and apply in that order,
+/// as in Rust's `ScanBuilder`.
 ///
 /// Projection names are validated [ColumnName]s, so a control-character name fails at the
 /// call site rather than silently matching nothing.
@@ -23,14 +24,16 @@ public final class ScanOptions {
     private final ScanFilter filter;
     private final ScanLimit limit;
     private final ScanRowRange rowRange;
+    private final ScanSelection selection;
     private final Arena arena;
 
     private ScanOptions(List<ColumnName> columns, ScanFilter filter, ScanLimit limit, ScanRowRange rowRange,
-                        Arena arena) {
+                        ScanSelection selection, Arena arena) {
         this.columns = List.copyOf(columns);
         this.filter = filter;
         this.limit = limit;
         this.rowRange = rowRange;
+        this.selection = selection;
         this.arena = arena;
     }
 
@@ -62,6 +65,13 @@ public final class ScanOptions {
         return Optional.ofNullable(rowRange);
     }
 
+    /// The rows the scan includes or excludes by position in the file; see [ScanSelection].
+    ///
+    /// @return the selection, or empty for every row
+    public Optional<ScanSelection> selection() {
+        return Optional.ofNullable(selection);
+    }
+
     /// The caller's arena that decoded buffers go into; see [#withArena(Arena)].
     ///
     /// @return the arena, or empty when each chunk owns its own
@@ -73,7 +83,7 @@ public final class ScanOptions {
     ///
     /// @return options selecting all columns
     public static ScanOptions all() {
-        return new ScanOptions(List.of(), null, null, null, null);
+        return new ScanOptions(List.of(), null, null, null, null, null);
     }
 
     /// Projects the named columns.
@@ -81,7 +91,7 @@ public final class ScanOptions {
     /// @param names column names to project
     /// @return options projecting `names`
     public static ScanOptions columns(ColumnName... names) {
-        return new ScanOptions(List.of(names), null, null, null, null);
+        return new ScanOptions(List.of(names), null, null, null, null, null);
     }
 
     /// Returns a copy projecting the named columns.
@@ -89,7 +99,7 @@ public final class ScanOptions {
     /// @param names column names to project
     /// @return a copy with `names` projected
     public ScanOptions withColumns(ColumnName... names) {
-        return new ScanOptions(List.of(names), filter, limit, rowRange, arena);
+        return new ScanOptions(List.of(names), filter, limit, rowRange, selection, arena);
     }
 
     /// Returns a copy with the given row limit.
@@ -97,7 +107,7 @@ public final class ScanOptions {
     /// @param limit the most rows to return
     /// @return a copy with the given limit
     public ScanOptions withLimit(ScanLimit limit) {
-        return new ScanOptions(columns, filter, Objects.requireNonNull(limit, "limit"), rowRange, arena);
+        return new ScanOptions(columns, filter, Objects.requireNonNull(limit, "limit"), rowRange, selection, arena);
     }
 
     /// Returns a copy reading only the rows in `rowRange`, before the filter and the limit apply.
@@ -105,7 +115,18 @@ public final class ScanOptions {
     /// @param rowRange the rows to read, by position in the file
     /// @return a copy with the given row range
     public ScanOptions withRowRange(ScanRowRange rowRange) {
-        return new ScanOptions(columns, filter, limit, Objects.requireNonNull(rowRange, "rowRange"), arena);
+        return new ScanOptions(columns, filter, limit, Objects.requireNonNull(rowRange, "rowRange"), selection,
+                arena);
+    }
+
+    /// Returns a copy reading only the rows `selection` includes, or every row but the ones it
+    /// excludes, inside the row range and before the filter and the limit apply.
+    ///
+    /// @param selection the rows to include or exclude, by position in the file
+    /// @return a copy with the given selection
+    public ScanOptions withSelection(ScanSelection selection) {
+        return new ScanOptions(columns, filter, limit, rowRange, Objects.requireNonNull(selection, "selection"),
+                arena);
     }
 
     /// Returns a copy with the given zone-map filter.
@@ -113,7 +134,7 @@ public final class ScanOptions {
     /// @param filter the filter
     /// @return a copy with the given filter
     public ScanOptions withFilter(ScanFilter filter) {
-        return new ScanOptions(columns, Objects.requireNonNull(filter, "filter"), limit, rowRange, arena);
+        return new ScanOptions(columns, Objects.requireNonNull(filter, "filter"), limit, rowRange, selection, arena);
     }
 
     /// Returns a copy that decodes into `arena`, which the caller owns, instead of a new confined
@@ -131,7 +152,7 @@ public final class ScanOptions {
     /// @param arena the arena decoded buffers are allocated in
     /// @return a copy decoding into `arena`
     public ScanOptions withArena(Arena arena) {
-        return new ScanOptions(columns, filter, limit, rowRange, Objects.requireNonNull(arena, "arena"));
+        return new ScanOptions(columns, filter, limit, rowRange, selection, Objects.requireNonNull(arena, "arena"));
     }
 
     /// Reports whether the scan reads a subset of the columns.

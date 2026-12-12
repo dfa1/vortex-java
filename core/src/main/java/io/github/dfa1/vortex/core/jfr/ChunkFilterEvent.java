@@ -19,7 +19,8 @@ public final class ChunkFilterEvent extends Event {
     @Label("Total Chunks")
     public int totalChunks;
 
-    /// The chunks skipped by zone-map pruning.
+    /// The chunks skipped without a decode: by zone-map pruning, or because the scan's row selection
+    /// keeps none of their rows.
     @Label("Chunks Pruned")
     public int chunksPruned;
 

@@ -91,6 +91,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     private final long limit;
     // the options' filter, or null for none
     private final ScanFilter filter;
+    // the options' selection, or null for none
+    private final ScanSelection selection;
     // the options' arena, lent so this scan never closes it; null for a confined arena per chunk
     private final Arena callerArena;
 
@@ -158,6 +160,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         this.options = options;
         this.limit = options.limit().map(ScanLimit::rows).orElse(Long.MAX_VALUE);
         this.filter = options.filter().orElse(null);
+        this.selection = options.selection().orElse(null);
         this.callerArena = options.arena().<Arena>map(BorrowedArena::new).orElse(null);
     }
 
@@ -353,17 +356,17 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
         while (chunkIndex < chunks.size()) {
             ChunkSpec spec = chunks.get(chunkIndex);
-            if (filter != null) {
-                if (canPruneChunk(spec, filter)) {
-                    chunksPruned++;
-                    chunkIndex++;
-                    continue;
-                }
-                if (!selectMatchingRows(spec)) {
-                    chunksWithoutMatch++;
-                    chunkIndex++;
-                    continue;
-                }
+            Mask selected = selectedRows(spec);
+            if (skips(spec, selected)) {
+                chunksPruned++;
+                chunkIndex++;
+                continue;
+            }
+            // a chunk the selection keeps whole and no filter tests is returned without a decode here
+            if ((filter != null || selected != null) && !selectMatchingRows(spec, selected)) {
+                chunksWithoutMatch++;
+                chunkIndex++;
+                continue;
             }
             peekedChunkIdx = chunkIndex;
             return true;
@@ -371,31 +374,29 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         return false;
     }
 
-    /// Decodes `spec` and keeps the rows the filter selects, up to the rows the limit still
-    /// allows, for [#next()] to return: the filter is exact, as in Rust, so the limit counts rows
-    /// after filtering.
+    /// Decodes `spec` and keeps the rows of `selected` the filter selects, up to the rows the limit
+    /// still allows, for [#next()] to return: the filter is exact, as in Rust, so the limit counts
+    /// rows after filtering.
     ///
+    /// @param selected the rows the selection keeps, or `null` for every row
     /// @return `false`, and nothing kept, when no row of `spec` matches
-    private boolean selectMatchingRows(ChunkSpec spec) {
+    private boolean selectMatchingRows(ChunkSpec spec, Mask selected) {
         // an open chunk may still read the flats eviction would free; next() evicts once it is closed
         if (openChunk == null || openChunk.isClosed()) {
             evictPassedFlats(spec);
         }
         Chunk full = chunkFor(spec, spec.rowCount());
         try {
-            if (spec.rowCount() > Integer.MAX_VALUE) {
-                throw new VortexException("scan: a filtered chunk of " + spec.rowCount()
-                        + " rows exceeds the " + Integer.MAX_VALUE + " rows a row selection holds");
+            int rows = rowsOf(spec);
+            int allowed = (int) Math.min(rows, limit - rowsReturned);
+            Mask mask = selected == null ? new Mask.AllTrue(rows) : selected;
+            if (filter != null) {
+                ScanFilter unproven = unproven(spec, filter);
+                if (unproven != null) {
+                    mask = mask.and(Compute.matcher(full, unproven).toMask(rows));
+                }
             }
-            int rows = (int) spec.rowCount();
-            int allowed = (int) Math.min(spec.rowCount(), limit - rowsReturned);
-            ScanFilter unproven = unproven(spec, filter);
-            Mask mask;
-            if (unproven == null) {
-                mask = new Mask.AllTrue(rows).limit(allowed);
-            } else {
-                mask = Compute.matcher(full, unproven).toMask(rows).limit(allowed);
-            }
+            mask = mask.limit(allowed);
             if (mask.trueCount() == 0) {
                 full.close();
                 return false;
@@ -409,17 +410,59 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         }
     }
 
-    /// Whether the filter's zone statistics or dictionary values skip chunk `index` without
-    /// decoding it: the pruning half of a filtered scan, ahead of its row test. Like
-    /// [#chunkRowCounts()], it describes the scan's plan and ignores the limit.
+    /// The rows of `spec` the selection keeps, as Rust's `Selection::row_mask`; `null` for every row,
+    /// which needs no `int`-sized mask, so a chunk past [Integer#MAX_VALUE] rows the selection lists
+    /// no row of still reads.
+    private Mask selectedRows(ChunkSpec spec) {
+        if (selection == null) {
+            return null;
+        }
+        long start = spec.windowStart();
+        if (!selection.lists(start, start + spec.rowCount())) {
+            if (selection.isInclude()) {
+                return new Mask.AllFalse(0);
+            }
+            return null;
+        }
+        Mask mask = selection.mask(start, rowsOf(spec));
+        if (mask instanceof Mask.AllTrue) {
+            return null;
+        }
+        return mask;
+    }
+
+    /// Whether `spec` is skipped without a decode: the selection keeps none of its rows, as Rust's
+    /// `selected_mask`, or the filter's zone statistics or dictionary values rule it out.
+    private boolean skips(ChunkSpec spec, Mask selected) {
+        if (selected != null && selected.trueCount() == 0) {
+            return true;
+        }
+        return filter != null && canPruneChunk(spec, filter);
+    }
+
+    /// The rows of `spec` as the `int` a [Mask] holds.
+    private static int rowsOf(ChunkSpec spec) {
+        if (spec.rowCount() > Integer.MAX_VALUE) {
+            throw new VortexException("scan: a filtered or selected chunk of " + spec.rowCount()
+                    + " rows exceeds the " + Integer.MAX_VALUE + " rows a row selection holds");
+        }
+        return (int) spec.rowCount();
+    }
+
+    /// Whether chunk `index` is skipped without decoding it: the selection keeps none of its rows, or
+    /// the filter's zone statistics or dictionary values rule it out, the pruning half of a filtered
+    /// scan ahead of its row test. Like [#chunkRowCounts()], it describes the scan's plan and ignores
+    /// the limit.
     ///
     /// @param index the chunk, in `[0, chunkCount())`
-    /// @return `true` when chunk `index` holds no row the filter can select; `false` with no filter
+    /// @return `true` when chunk `index` holds no row the selection and the filter can keep; `false`
+    ///         with neither
     public boolean isChunkPruned(int index) {
         if (chunks == null) {
             initialize();
         }
-        return filter != null && canPruneChunk(chunks.get(index), filter);
+        ChunkSpec spec = chunks.get(index);
+        return skips(spec, selectedRows(spec));
     }
 
     private static void collectColumns(ScanFilter filter, Set<ColumnName> out) {
@@ -543,8 +586,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     }
 
     /// Returns the number of chunks the scan plans, ignoring filter pruning and
-    /// `ScanOptions.limit()`; a `ScanOptions.rowRange()` drops the chunks outside it. Equal to the
-    /// length of [#chunkRowCounts()].
+    /// `ScanOptions.limit()`; a `ScanOptions.rowRange()`, and an include `ScanOptions.selection()`'s
+    /// span, drop the chunks outside them. Equal to the length of [#chunkRowCounts()].
     ///
     /// @return chunk count for the projected columns
     public int chunkCount() {
@@ -597,7 +640,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     ///
     /// Filter pruning and `ScanOptions.limit()` are not applied — the array reflects the layout's
     /// chunks, cut to `ScanOptions.rowRange()` when one is set: the chunks outside it are left out
-    /// and the ones it cuts count only their rows inside it.
+    /// and the ones it cuts count only their rows inside it. An include `ScanOptions.selection()`
+    /// cuts them to its span `[first, last + 1)` the same way; its rows inside the span are not
+    /// counted, as a filter's are not.
     ///
     /// @return row counts in chunk-index order
     public long[] chunkRowCounts() {
@@ -1010,7 +1055,8 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
         outputPositions = Chunk.positions(outputNames);
         lastCoveringFlats = new Layout[projectedNames.size()];
         List<ChunkSpec> plan = buildChunks(columnFlats);
-        chunks = options.rowRange().map(range -> clip(plan, range)).orElse(plan);
+        List<ChunkSpec> ranged = options.rowRange().map(range -> clip(plan, range)).orElse(plan);
+        chunks = options.selection().flatMap(ScanSelection::span).map(span -> clip(ranged, span)).orElse(ranged);
     }
 
     /// The windows of `plan` inside `range`, a cut one shortened and its slice offsets moved, as
