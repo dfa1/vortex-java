@@ -69,8 +69,8 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         return p.ptype() == PType.F64 || p.ptype() == PType.F32;
     }
 
-    /// A nullable array encodes every slot, keeps the validity on the encoded ints and patches
-    /// only valid exceptions, as Rust's `alp_encode` does.
+    /// A nullable array keeps the validity on the encoded ints, picks its exponents from valid rows
+    /// only and patches only valid exceptions, as Rust 0.97's `alp_encode` does.
     @Override
     public boolean acceptsNullable(DType dtype) {
         return accepts(dtype);
@@ -118,38 +118,63 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         return validity == null ? step : step.withStats(ZoneMapStats.of(dtype.withNullable(false), data));
     }
 
-    /// Rust drops the exceptions at null rows: "we remove null exceptions in order to keep the
-    /// Patches small" (`alp_encode_components_typed`). Their encoded slots keep the fill value.
-    /// Compacts `indices` and `values` in place and returns how many are kept, at the front.
-    private static int dropNullExceptions(long[] indices, double[] values, boolean[] validity) {
-        if (validity == null) {
-            return indices.length;
-        }
-        int kept = 0;
-        for (int i = 0; i < indices.length; i++) {
-            if (validity[(int) indices[i]]) {
-                indices[kept] = indices[i];
-                values[kept] = values[i];
-                kept++;
+    /// Rust's `sample_valid_values`: every valid row when there are at most `maxSample`, else
+    /// `maxSample / block` runs of `block` consecutive valid rows, the runs spread evenly over the
+    /// valid rows' ranks. A null slot's bits never reach the parameter search; ALP samples 64 rows
+    /// in runs of 8, ALP-RD 4096 in runs of 64.
+    ///
+    /// @param validity  per-row validity
+    /// @param maxSample the most rows sampled
+    /// @param block     the rows of one run
+    /// @return the sampled rows, ascending
+    static int[] sampleValidRows(boolean[] validity, int maxSample, int block) {
+        int trueCount = 0;
+        for (boolean valid : validity) {
+            if (valid) {
+                trueCount++;
             }
         }
-        return kept;
+        int[] rows = new int[Math.min(trueCount, maxSample)];
+        int k = 0;
+        if (trueCount <= maxSample) {
+            for (int i = 0; i < validity.length; i++) {
+                if (validity[i]) {
+                    rows[k++] = i;
+                }
+            }
+            return rows;
+        }
+        int blocks = Math.max(maxSample / Math.max(block, 1), 1);
+        int baseQuota = maxSample / blocks;
+        int quotaRem = maxSample % blocks;
+        int gapTotal = trueCount - maxSample;
+        int baseGap = blocks > 1 ? gapTotal / (blocks - 1) : 0;
+        int gapRem = blocks > 1 ? gapTotal % (blocks - 1) : 0;
+        int run = 0;
+        int blockStart = 0;
+        int blockEnd = baseQuota + (quotaRem > 0 ? 1 : 0);
+        int rank = 0;
+        for (int i = 0; i < validity.length && run < blocks; i++) {
+            if (!validity[i]) {
+                continue;
+            }
+            if (rank >= blockStart) {
+                rows[k++] = i;
+                if (rank + 1 == blockEnd) {
+                    blockStart = blockEnd + baseGap + (run < gapRem ? 1 : 0);
+                    run++;
+                    blockEnd = blockStart + baseQuota + (run < quotaRem ? 1 : 0);
+                }
+            }
+            rank++;
+        }
+        return rows;
     }
 
-    /// The F32 counterpart of [#dropNullExceptions(long[], double[], boolean[])].
-    private static int dropNullExceptions(long[] indices, float[] values, boolean[] validity) {
-        if (validity == null) {
-            return indices.length;
-        }
-        int kept = 0;
-        for (int i = 0; i < indices.length; i++) {
-            if (validity[(int) indices[i]]) {
-                indices[kept] = indices[i];
-                values[kept] = values[i];
-                kept++;
-            }
-        }
-        return kept;
+    /// Whether `validity` has a null, so the encode is Rust's masked one: a fully valid array takes
+    /// the plain `alp` encode, as Rust's `Mask::AllTrue` does.
+    static boolean masked(boolean[] validity) {
+        return validity != null && !BitmapCompressor.allTrue(validity);
     }
 
     /// The encoded ints, keeping the column's validity when it has one.
@@ -186,10 +211,9 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         return sample;
     }
 
-    /// Rust's `find_best_exponents` (`alp` 0.0.4): every `f <= e`, `e` descending, scored by
+    /// Rust's `find_best_exponents` (`alp` 0.0.4) over `sample`: every `f <= e`, `e` descending, scored by
     /// [#estimateEncodedSizeF64]; a tie goes to the smaller `e - f`.
-    private static int[] findExponentsF64(double[] values) {
-        double[] sample = sampleF64(values);
+    private static int[] findExponentsF64(double[] sample) {
         int bestE = 0;
         int bestF = 0;
         long bestSize = estimateEncodedSizeF64(sample, 0, 0, Long.MAX_VALUE);
@@ -250,9 +274,34 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         return Long.SIZE - Long.numberOfLeadingZeros(diff);
     }
 
-    private static AlpF64Data computeF64(double[] values) {
+    /// Rust's `alp_encode_components_typed`. With a null, the exponents come from the valid rows'
+    /// sample, only valid rows can be exceptions, and every null and exception slot takes the fill:
+    /// the first sampled value that round-trips, else the first valid one that encodes, else `0`
+    /// (`encode_masked_into`), so a null slot's bits never widen the encoded range.
+    private static AlpF64Data computeF64(double[] values, boolean[] validity) {
         int n = values.length;
-        int[] exps = findExponentsF64(values);
+        boolean masked = masked(validity);
+        int[] exps;
+        long fill = 0L;
+        boolean haveFill = false;
+        if (masked) {
+            int[] rows = sampleValidRows(validity, SAMPLE_SIZE, SAMPLE_BLOCK);
+            double[] sample = new double[rows.length];
+            for (int i = 0; i < rows.length; i++) {
+                sample[i] = values[rows[i]];
+            }
+            exps = findExponentsF64(sample);
+            for (double v : sample) {
+                long encoded = encodeF64(v, exps[0], exps[1]);
+                if (Double.doubleToRawLongBits(decodeF64(encoded, exps[0], exps[1])) == Double.doubleToRawLongBits(v)) {
+                    fill = encoded;
+                    haveFill = true;
+                    break;
+                }
+            }
+        } else {
+            exps = findExponentsF64(sampleF64(values));
+        }
         int expE = exps[0];
         int expF = exps[1];
 
@@ -263,9 +312,10 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
 
         double min = Double.MAX_VALUE;
         double max = -Double.MAX_VALUE;
-        long fill = 0L;
-        boolean haveFill = false;
         for (int i = 0; i < n; i++) {
+            if (masked && !validity[i]) {
+                continue;
+            }
             double v = values[i];
             long encoded = encodeF64(v, expE, expF);
             encodedArr[i] = encoded;
@@ -292,10 +342,18 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         }
         // Rust's encode fills every exception's slot with the first value that did encode, so the
         // encoded child keeps its range (a 0 there widened prices' frame of reference); with no
-        // such value the raw encodings stay, as in Rust.
-        if (haveFill) {
+        // such value the raw encodings stay, as in Rust. A masked encode fills the null slots too,
+        // with 0 when no valid value encodes.
+        if (haveFill || masked) {
             for (int p = 0; p < patches; p++) {
                 encodedArr[(int) patchIndices[p]] = fill;
+            }
+        }
+        if (masked) {
+            for (int i = 0; i < n; i++) {
+                if (!validity[i]) {
+                    encodedArr[i] = fill;
+                }
             }
         }
 
@@ -306,7 +364,7 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     }
 
     private static EncodeResult encodeF64(double[] values, EncodeContext ctx) {
-        AlpF64Data d = computeF64(values);
+        AlpF64Data d = computeF64(values, null);
         int n = values.length;
 
         MemorySegment encodedBuf = ctx.arena().allocate((long) n * 8, 8);
@@ -334,8 +392,8 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     }
 
     private static CascadeStep encodeCascadeF64(double[] values, boolean[] validity, EncodeContext ctx) {
-        AlpF64Data d = computeF64(values);
-        int kept = dropNullExceptions(d.patchIndices(), d.patchValues(), validity);
+        AlpF64Data d = computeF64(values, validity);
+        int kept = d.patchIndices().length;
         if (kept == 0) {
             byte[] metaBytes = new ProtoALPMetadata(d.expE(), d.expF(), null).encode();
             EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_ALP,
@@ -378,8 +436,7 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     }
 
     /// See [#findExponentsF64(double[])].
-    private static int[] findExponentsF32(float[] values) {
-        float[] sample = sampleF32(values);
+    private static int[] findExponentsF32(float[] sample) {
         int bestE = 0;
         int bestF = 0;
         long bestSize = estimateEncodedSizeF32(sample, 0, 0, Long.MAX_VALUE);
@@ -425,9 +482,31 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
         return ((long) values.length * bits + 7) / 8 + (long) patches * PATCH_BYTES_F32;
     }
 
-    private static AlpF32Data computeF32(float[] values) {
+    /// See [#computeF64(double[], boolean[])].
+    private static AlpF32Data computeF32(float[] values, boolean[] validity) {
         int n = values.length;
-        int[] exps = findExponentsF32(values);
+        boolean masked = masked(validity);
+        int[] exps;
+        int fill = 0;
+        boolean haveFill = false;
+        if (masked) {
+            int[] rows = sampleValidRows(validity, SAMPLE_SIZE, SAMPLE_BLOCK);
+            float[] sample = new float[rows.length];
+            for (int i = 0; i < rows.length; i++) {
+                sample[i] = values[rows[i]];
+            }
+            exps = findExponentsF32(sample);
+            for (float v : sample) {
+                int encoded = encodeF32(v, exps[0], exps[1]);
+                if (Float.floatToRawIntBits(decodeF32(encoded, exps[0], exps[1])) == Float.floatToRawIntBits(v)) {
+                    fill = encoded;
+                    haveFill = true;
+                    break;
+                }
+            }
+        } else {
+            exps = findExponentsF32(sampleF32(values));
+        }
         int expE = exps[0];
         int expF = exps[1];
         int[] encodedArr = new int[n];
@@ -437,9 +516,10 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
 
         float min = Float.MAX_VALUE;
         float max = -Float.MAX_VALUE;
-        int fill = 0;
-        boolean haveFill = false;
         for (int i = 0; i < n; i++) {
+            if (masked && !validity[i]) {
+                continue;
+            }
             float v = values[i];
             int encoded = encodeF32(v, expE, expF);
             encodedArr[i] = encoded;
@@ -463,9 +543,16 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
                 max = v;
             }
         }
-        if (haveFill) {
+        if (haveFill || masked) {
             for (int p = 0; p < patches; p++) {
                 encodedArr[(int) patchIndices[p]] = fill;
+            }
+        }
+        if (masked) {
+            for (int i = 0; i < n; i++) {
+                if (!validity[i]) {
+                    encodedArr[i] = fill;
+                }
             }
         }
 
@@ -478,8 +565,8 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     /// The F32 counterpart of [#encodeCascadeF64(double[], boolean[], EncodeContext)]: Rust's ALP scheme
     /// compresses the encoded `i32`s through the cascade for either width.
     private static CascadeStep encodeCascadeF32(float[] values, boolean[] validity, EncodeContext ctx) {
-        AlpF32Data d = computeF32(values);
-        int kept = dropNullExceptions(d.patchIndices(), d.patchValues(), validity);
+        AlpF32Data d = computeF32(values, validity);
+        int kept = d.patchIndices().length;
         if (kept == 0) {
             byte[] metaBytes = new ProtoALPMetadata(d.expE(), d.expF(), null).encode();
             EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_ALP,
@@ -499,7 +586,7 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     }
 
     private static EncodeResult encodeF32(float[] values, EncodeContext ctx) {
-        AlpF32Data d = computeF32(values);
+        AlpF32Data d = computeF32(values, null);
         int n = values.length;
         int expE = d.expE();
         int expF = d.expF();

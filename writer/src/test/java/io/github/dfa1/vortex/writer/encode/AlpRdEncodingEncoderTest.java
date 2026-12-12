@@ -29,6 +29,32 @@ import static org.assertj.core.api.Assertions.within;
 class AlpRdEncodingEncoderTest {
 
     @Test
+    void dirtyNullsNeitherTrainTheDictionaryNorBecomeExceptions() {
+        // Given — Rust 0.97's test_alprd_scheme_ignores_dirty_nulls: every 10th row is null and
+        // holds bits whose left parts match no valid value's; 0.96 trained on them and patched
+        // them, 0.97 samples valid rows only and splits a null into zero parts
+        double[] values = new double[4096];
+        boolean[] validity = new boolean[4096];
+        for (int row = 0; row < values.length; row++) {
+            validity[row] = row % 10 != 0;
+            if (validity[row]) {
+                values[row] = 1.0 + (row % 64) * 1e-6;
+            } else {
+                long prefix = row % 16;
+                values[row] = Double.longBitsToDouble((0x2000 + prefix * 0x0333) << 48 | 0x1234_5678_9abcL);
+            }
+        }
+
+        // When
+        EncodeResult result = new AlpRdEncodingEncoder().encode(DTypes.F64.asNullable(),
+                new NullableData(values, validity), EncodeTestHelper.testCtx());
+
+        // Then — left and right parts only, no left-part patches
+        assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_ALPRD);
+        assertThat(result.rootNode().children()).hasSize(2);
+    }
+
+    @Test
     void encode_f64_roundTrip() {
         // Given
         double[] values = {0.1, 0.2, 0.3, 0.4, 0.5};

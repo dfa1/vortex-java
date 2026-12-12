@@ -405,6 +405,54 @@ class AlpEncodingEncoderTest {
         }
 
         @Test
+        void encodeCascade_nullSlotsTakeTheFillNotTheirOwnBits() {
+            // Given — a dirty null slot holding 1e15, as Rust 0.97's masked encode ignores it: the
+            // slot takes the first sampled value's encoding (125 at two decimals), so it cannot
+            // widen the encoded ints' range for the bit-packing below
+            double[] values = {1.25, 1e15, 2.5, 3.75};
+            boolean[] validity = {true, false, true, true};
+            NullableData data = new NullableData(values, validity);
+
+            // When
+            CascadeStep result = ENCODER.encodeCascade(DTypes.F64.asNullable(), data, EncodeTestHelper.cascadingCtx());
+
+            // Then
+            long[] encoded = (long[]) ((NullableData) result.openChildren().getFirst().childData()).values();
+            assertThat(encoded).isEqualTo(new long[]{125, 125, 250, 375});
+        }
+
+        @Test
+        void sampleValidRows_skipsNullRowsAndSpreadsRunsOverTheValidOnes() {
+            // Given — 200 rows, every 4th null: 150 valid rows, more than the 64 sampled
+            boolean[] validity = new boolean[200];
+            for (int i = 0; i < validity.length; i++) {
+                validity[i] = i % 4 != 0;
+            }
+
+            // When
+            int[] result = AlpEncodingEncoder.sampleValidRows(validity, 64, 8);
+
+            // Then — 8 runs of 8 valid rows, the first run the first 8 valid rows, none null, the
+            // gaps of (150 - 64) / 7 = 12 (+1 for the first 2) valid rows between runs
+            assertThat(result).hasSize(64);
+            assertThat(java.util.Arrays.stream(result)).allMatch(row -> validity[row]);
+            assertThat(java.util.Arrays.copyOf(result, 8)).isEqualTo(new int[]{1, 2, 3, 5, 6, 7, 9, 10});
+            assertThat(result[8]).as("the second run starts at valid rank 8 + 13 = 21").isEqualTo(29);
+        }
+
+        @Test
+        void sampleValidRows_takesEveryValidRowUnderTheBudget() {
+            // Given
+            boolean[] validity = {false, true, false, true, true};
+
+            // When
+            int[] result = AlpEncodingEncoder.sampleValidRows(validity, 64, 8);
+
+            // Then
+            assertThat(result).isEqualTo(new int[]{1, 3, 4});
+        }
+
+        @Test
         void encodeCascade_f32_opensTheEncodedIntsForTheCascade() {
             // Given — Rust's ALP scheme compresses the encoded ints of either width; f32 wrote
             // them as a raw i32 buffer, which the cascade could never bit-pack
