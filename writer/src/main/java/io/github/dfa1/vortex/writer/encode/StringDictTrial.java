@@ -7,7 +7,7 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.DoubleSupplier;
+import java.util.function.ToDoubleFunction;
 
 /// Rust 0.95's string dictionary estimate (`vortex-compressor` `builtins/dict/bytes_candidate.rs`):
 /// a bounded trial dictionary of the complete input, measured exactly, instead of a sample that
@@ -60,10 +60,10 @@ final class StringDictTrial {
     /// @param ctx        the encode context
     /// @param bestRatio  the best ratio so far, `null` when none, infinite when one sampled to
     ///                   no bytes
-    /// @param sampled    the ordinary sample estimate's ratio, run on demand
+    /// @param sampled    the ordinary sample estimate's ratio for an encoder, run on demand
     /// @return a ratio when the dictionary beats `bestRatio`, else [Estimate#SKIP]
     static Estimate estimate(EncodingEncoder dict, CascadingCompressor compressor, DType dtype, ArrayAndStats input,
-                             EncodeContext ctx, Double bestRatio, DoubleSupplier sampled) {
+                             EncodeContext ctx, Double bestRatio, ToDoubleFunction<EncodingEncoder> sampled) {
         Profile profile = Profile.of(input.data());
         if (profile.validRows == 0) {
             return Estimate.SKIP;
@@ -74,25 +74,25 @@ final class StringDictTrial {
         }
         Probe probe = Probe.of(profile, PROBE_RANGE_SIZE, ctx.sampleSeed());
         if (probe == null) {
-            return verdict(sampled.getAsDouble(), bestRatio);
+            return verdict(sampled.applyAsDouble(dict), bestRatio);
         }
         switch (admit(profile, probe, bestRatio)) {
             case REJECT -> {
                 return Estimate.SKIP;
             }
             case TOO_LARGE -> {
-                return verdict(sampled.getAsDouble(), bestRatio);
+                return verdict(sampled.applyAsDouble(dict), bestRatio);
             }
             case TRIAL -> {
                 // build it below
             }
         }
         if (!fitsTrial(profile)) {
-            return verdict(sampled.getAsDouble(), bestRatio);
+            return verdict(sampled.applyAsDouble(dict), bestRatio);
         }
         EncodeResult trial = compressor.encodeWith(dict, dtype, input.data(), ctx);
         if (!trial.rootNode().encodingId().equals(EncodingId.VORTEX_DICT)) {
-            return verdict(sampled.getAsDouble(), bestRatio);
+            return verdict(sampled.applyAsDouble(dict), bestRatio);
         }
         // kept even when it loses: the compressor prefers it to a winner that comes out larger
         input.keepTrial(EncodingId.VORTEX_DICT, trial);

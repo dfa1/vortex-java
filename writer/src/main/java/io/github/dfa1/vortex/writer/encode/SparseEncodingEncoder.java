@@ -15,7 +15,6 @@ import java.lang.foreign.MemorySegment;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.List;
 
 /// Write-only encoder for `vortex.sparse`.
@@ -25,16 +24,25 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
     /// without this the cascade could sparse-encode the sparse values.
     private static final Set<EncodingId> SELF = Set.of(EncodingId.VORTEX_SPARSE);
 
-    /// Every encoding but `vortex.primitive`, so a child stays canonical.
-    private static final Set<EncodingId> ALL_BUT_PRIMITIVE =
-            Set.copyOf(EnumSet.complementOf(EnumSet.of(EncodingId.WellKnown.VORTEX_PRIMITIVE)));
-
-    /// The encodings a list's positions bar: Rust's integer dict, run-end, RLE and sparse schemes.
-    private static final Set<EncodingId> LIST_INDICES_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
+    /// The encodings strictly increasing unique positions bar, sparse's indices and a list's rows:
+    /// Rust's integer dict, run-end, RLE and sparse schemes.
+    private static final Set<EncodingId> POSITIONS_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
             EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE, EncodingId.VORTEX_SPARSE);
+
+    /// For the sample variant of the null-dominated scheme, the narrowest index type the whole
+    /// array needs, which the sample's indices are widened to; `null` for the scheme itself.
+    private final PType minIndexPType;
 
     /// Creates the encoder.
     public SparseEncodingEncoder() {
+        this(null);
+    }
+
+    /// Rust's `NullDominatedSparseSampleScheme`: the null-dominated encode on a sample, its indices
+    /// at least as wide as `minIndexPType`, so a sample of an array past 65,536 rows is not priced
+    /// with `u16` indices its array cannot have.
+    private SparseEncodingEncoder(PType minIndexPType) {
+        this.minIndexPType = minIndexPType;
     }
 
     @Override
@@ -68,33 +76,68 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         if (!(dtype instanceof DType.Primitive p)) {
             return Estimate.COMPLETE;
         }
-        // Rust's SparseScheme takes a mostly-null array whatever its values: only the valid rows
-        // are stored. An all-null array is a null constant, decided before any scheme.
+        // An all-null array is a null constant, decided before any scheme
         int len = data.length();
         int nulls = data.nullCount();
-        if (nulls > 0) {
-            if (nulls == len) {
-                return Estimate.SKIP;
-            }
-            if ((double) nulls / len > 0.9) {
-                return Estimate.ratio((double) len / (len - nulls));
-            }
+        int valueCount = len - nulls;
+        if (valueCount == 0) {
+            return Estimate.SKIP;
+        }
+        int elemBytes = p.ptype().byteSize();
+        // Rust 0.97 estimates a more than 90% null array on the shared sample, for integers and
+        // floats alike, so sparse competes with the other schemes there with its children compressed
+        if ((double) nulls / len > 0.9) {
+            return nullDominatedEstimate(len, elemBytes, valueCount);
         }
         // Rust's float sparse scheme (NullDominatedSparseScheme) only takes the null-dominated
         // arrays above
         if (p.ptype().isFloating()) {
             return Estimate.SKIP;
         }
-        // Rust's SparseScheme (schemes/integer/sparse.rs): the most frequent value, whatever it
-        // is, becomes the fill once it covers 90% of the array, and only the rest is stored. A
-        // capped scan proves no value reaches half, let alone 90%.
+        // Rust's SparseScheme (schemes/integer/sparse.rs): the most frequent value becomes the fill
+        // once it covers 90% of the valid rows. A capped scan proves no value reaches half.
         ArrayStats stats = data.stats();
-        long n = stats.valueCount();
         long top = stats.topFrequency();
-        if (n == 0 || stats.distinctCapped() || top == n || (double) top / n < 0.9) {
+        if (stats.distinctCapped() || top == valueCount || (double) top / valueCount < 0.9) {
             return Estimate.SKIP;
         }
-        return Estimate.ratio((double) n / (n - top));
+        // nulls outnumbering the top value make a null fill, storing only the valid rows with no
+        // patch bitmap; else every other row, null or not, is a patch keeping its validity
+        boolean hasNulls = nulls > 0;
+        if (nulls > top) {
+            return sparseByteRatio(len, elemBytes, hasNulls, valueCount, false);
+        }
+        return sparseByteRatio(len, elemBytes, hasNulls, (int) (len - top), hasNulls);
+    }
+
+    /// Rust's `sparse_byte_ratio`: each patch costs its element plus an index as wide as the row
+    /// count needs, and a bitmap when the patches keep their validity, against the array's
+    /// elements and validity.
+    static Estimate sparseByteRatio(int len, int elemBytes, boolean hasNulls, int patchCount,
+                                    boolean patchHasValidity) {
+        long validityBytes = hasNulls ? (len + 7L) / 8 : 0;
+        long uncompressed = (long) len * elemBytes + validityBytes;
+        int indexBytes = PType.narrowestUnsigned(Math.max(len - 1, 0)).byteSize();
+        long patchValidity = patchHasValidity ? (patchCount + 7L) / 8 : 0;
+        long compressed = (long) patchCount * (elemBytes + indexBytes) + patchValidity;
+        if (compressed == 0 || compressed >= uncompressed) {
+            return Estimate.SKIP;
+        }
+        return Estimate.ratio((double) uncompressed / compressed);
+    }
+
+    /// Rust's `null_dominated_sparse_estimate`: the null-filled sparse measured on the shared
+    /// sample, its indices as wide as the whole array's; when no valid row falls in the sample,
+    /// [#sparseByteRatio(int, int, boolean, int, boolean)] over the valid rows.
+    private static Estimate nullDominatedEstimate(int len, int elemBytes, int valueCount) {
+        SparseEncodingEncoder sample = new SparseEncodingEncoder(PType.narrowestUnsigned(Math.max(len - 1, 0)));
+        return new TrialEstimate((compressor, dtype, input, ctx, bestRatio, sampled) -> {
+            double ratio = sampled.applyAsDouble(sample);
+            if (Double.isNaN(ratio)) {
+                return sparseByteRatio(len, elemBytes, true, valueCount, false);
+            }
+            return Estimate.ratio(ratio);
+        });
     }
 
     /// Cascade gate: skip unless analytic sparse size beats raw-bitpacked size.
@@ -113,6 +156,10 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         }
         if (data instanceof NullableData nullable) {
             return encodeNullableCascade(p, nullable, ctx);
+        }
+        if (minIndexPType != null) {
+            // the sample variant prices a null fill, which an array without nulls cannot take
+            return CascadeStep.notApplicable();
         }
         // `data` is the whole logical column -- the fill value and patch positions are derived
         // from it below -- so the column's bounds are just its bounds, patches included.
@@ -153,33 +200,37 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
                 idxPtype, valArr, stats, ctx);
     }
 
-    /// Rust's `Sparse::encode` on a nullable array (`encodings/sparse`). When more than 90% of
-    /// the rows are null the fill is null and the valid rows are the patches, their values keeping
-    /// an all-valid bitmap as Rust's filtered array does. Otherwise the most frequent valid value is
-    /// the fill and every other row, null or not, is a patch, the values keeping the validity.
-    private static CascadeStep encodeNullableCascade(DType.Primitive dtype, NullableData data, EncodeContext ctx) {
+    /// Rust 0.97's sparse schemes on a nullable array. A float (only ever null-dominated here), the
+    /// sample variant, and an integer whose nulls outnumber its most frequent value take a null fill:
+    /// the valid rows are the patches, their values all valid, their indices narrowed to the last
+    /// one (widened to [#minIndexPType] on a sample). Otherwise the most frequent valid value is the
+    /// fill and every other row, null or not, is a patch, the values keeping the validity.
+    private CascadeStep encodeNullableCascade(DType.Primitive dtype, NullableData data, EncodeContext ctx) {
         PType ptype = dtype.ptype();
         boolean[] validity = data.validity();
         int n = validity.length;
         int nulls = data.nullCount();
+        if (nulls == n) {
+            return CascadeStep.notApplicable();
+        }
         MinMax stats = ZoneMapStats.of(dtype.withNullable(false), data);
-        PType idxPtype = PType.narrowestUnsigned(n);
-        if (nulls > 0.9 * n) {
+        ArrayStats valueStats = ArrayStats.compute(ptype, data.validValues(),
+                StatsOptions.defaults().withTrackMostFrequent(true));
+        if (ptype.isFloating() || minIndexPType != null || nulls > valueStats.topFrequency()) {
             int[] idx = data.validIndices(nulls);
+            PType idxPtype = PType.narrowestUnsigned(idx[idx.length - 1]);
+            if (minIndexPType != null && idxPtype.byteSize() < minIndexPType.byteSize()) {
+                idxPtype = minIndexPType;
+            }
             boolean[] allValid = new boolean[idx.length];
             Arrays.fill(allValid, true);
             ProtoScalarValue nullFill = ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE);
-            Object patchValues = new NullableData(data.validValues(), allValid);
-            if (ptype.isFloating()) {
-                // Rust's float sparse scheme stores the values as Sparse::encode leaves them, so the
-                // compressor never drops their all-valid bitmap as it drops an integer's
-                patchValues = new PrimitiveEncodingEncoder().encode(dtype, data.validValues(), ctx)
-                        .withPlainValidity(allValid, ctx);
-            }
-            return cascadeStep(dtype, nullFill, idx, idxPtype, patchValues, stats, ctx);
+            return cascadeStep(dtype, nullFill, idx, idxPtype, new NullableData(data.validValues(), allValid),
+                    stats, ctx);
         }
+        PType idxPtype = PType.narrowestUnsigned(n);
         Object values = data.values();
-        long fill = fillBits(ptype, data.validValues());
+        long fill = valueStats.mostFrequentBits();
         int count = 0;
         for (int i = 0; i < n; i++) {
             if (!validity[i] || readBits(values, ptype, i) != fill) {
@@ -206,12 +257,12 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
     }
 
     /// The sparse node with its fill scalar as the one owned buffer and the patch indices and
-    /// values as open children, so the cascade compresses both.
+    /// values as open children, so the cascade compresses both: the indices bar the schemes
+    /// pointless on increasing unique positions, the values sparse itself.
     private static CascadeStep cascadeStep(DType dtype, ProtoScalarValue fillScalar, int[] patchIdx, PType idxPtype,
                                            Object patchValues, MinMax stats, EncodeContext ctx) {
-        // Rust's float sparse scheme compresses only the indices: the values stay as they are
-        Set<EncodingId> valuesExcluded = ((DType.Primitive) dtype).ptype().isFloating() ? ALL_BUT_PRIMITIVE : SELF;
-        return cascadeStep(dtype, fillScalar, patchIdx, idxPtype, SELF, patchValues, valuesExcluded, stats, ctx);
+        return cascadeStep(dtype, fillScalar, patchIdx, idxPtype, POSITIONS_EXCLUDED, patchValues, SELF, stats,
+                ctx);
     }
 
     /// [#cascadeStep(DType, ProtoScalarValue, int[], PType, Object, MinMax, EncodeContext)] with the
@@ -247,7 +298,7 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
     /// @return the step whose open child is the positions
     static CascadeStep nullFilledList(DType dtype, int[] validRows, EncodeResult values, EncodeContext ctx) {
         return cascadeStep(dtype, ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE), validRows,
-                PType.narrowestUnsigned(validRows[validRows.length - 1]), LIST_INDICES_EXCLUDED, values, Set.of(),
+                PType.narrowestUnsigned(validRows[validRows.length - 1]), POSITIONS_EXCLUDED, values, Set.of(),
                 null, ctx);
     }
 

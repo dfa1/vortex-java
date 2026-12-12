@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.DoubleSupplier;
+import java.util.function.ToDoubleFunction;
 import java.util.function.IntToLongFunction;
 import java.util.function.Supplier;
 
@@ -1278,12 +1278,12 @@ public final class CascadingCompressor {
             if (best != null) {
                 bestRatio = bestSize == 0 ? Double.POSITIVE_INFINITY : baseline / bestSize;
             }
-            DoubleSupplier sampled = () -> {
-                CascadeStep step = enc.encodeCascade(dtype, measuredSample.get(), sampleCtx);
+            ToDoubleFunction<EncodingEncoder> sampled = scheme -> {
+                CascadeStep step = scheme.encodeCascade(dtype, measuredSample.get(), sampleCtx);
                 if (!step.applicable()) {
                     return Double.NaN;
                 }
-                long size = measureStep(enc, step, sampleCtx);
+                long size = measureStep(scheme, step, sampleCtx);
                 return size == 0 ? Double.NaN : (double) baseline / size;
             };
             Estimate est = callbacks.get(c).trial().run(this, dtype, input, ctx, bestRatio, sampled);

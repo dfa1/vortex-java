@@ -28,7 +28,7 @@ class StringDictTrialTest {
 
         // When
         Estimate result = StringDictTrial.estimate(new DictEncodingEncoder(), COMPRESSOR, DTypes.UTF8, input,
-                EncodeTestHelper.cascadingCtx(), null, () -> {
+                EncodeTestHelper.cascadingCtx(), null, scheme -> {
                     throw new AssertionError("the head probe should reject before any sample");
                 });
 
@@ -49,7 +49,7 @@ class StringDictTrialTest {
 
         // When
         Estimate result = StringDictTrial.estimate(new DictEncodingEncoder(), COMPRESSOR, DTypes.UTF8, input,
-                EncodeTestHelper.cascadingCtx(), null, () -> {
+                EncodeTestHelper.cascadingCtx(), null, scheme -> {
                     throw new AssertionError("the trial should run, not the sample");
                 });
 

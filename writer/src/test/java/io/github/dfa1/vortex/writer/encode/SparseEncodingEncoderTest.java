@@ -510,7 +510,7 @@ class SparseEncodingEncoderTest {
 
             // When
             Estimate result = ((TrialEstimate) estimate).trial().run(compressor, DTypes.UTF8, input,
-                    EncodeTestHelper.cascadingCtx(), 161.25, () -> Double.NaN);
+                    EncodeTestHelper.cascadingCtx(), 161.25, scheme -> Double.NaN);
 
             // Then
             assertThat(result).isEqualTo(Estimate.SKIP);

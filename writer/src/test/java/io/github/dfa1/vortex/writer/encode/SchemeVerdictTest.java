@@ -401,8 +401,9 @@ class SchemeVerdictTest {
             // When
             Estimate result = sut.expectedRatio(DTypes.I64, data, REAL);
 
-            // Then: Rust's value_count / (value_count - top) = 100 / 5
-            assertThat(result).isEqualTo(Estimate.ratio(20.0));
+            // Then: Rust 0.97's sparse_byte_ratio, 800 bytes of i64 against 5 patches of an 8-byte
+            // value and a u8 index
+            assertThat(result).isEqualTo(Estimate.ratio(800.0 / 45));
         }
 
         @Test
