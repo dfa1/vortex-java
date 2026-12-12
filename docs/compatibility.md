@@ -394,7 +394,7 @@ guarantee once frozen (ADR 0023) — a write-time/read-time policy, not part of 
 | `core2026.08.3` | `core` | `vortex.variant`, `vortex.parquet.variant` (read only) — **default write target** |
 | `preview2026.08.0` | `preview` | `fastlanes.delta` |
 | `preview2026.11.0` | `preview` | `vortex.decimal_byte_parts.v2`, `vortex.widen` (both read only) |
-| `unstable2026.10.0` | `unstable` | no encoding; the `vortex.duration` dtype. A draft that never freezes |
+| `unstable2026.10.0` | `unstable` | the `vortex.duration` dtype, which vortex-java writes; `vortex.fixed_size_binary`, `vortex.patched.{bool,float,integer}` and the `vortex.enum` dtype, which it neither reads nor writes yet. A draft that never freezes |
 | `zstd2026.02.0` | `zstd` | `vortex.zstd_buffers` (read only; buffer-level Zstd for GPU decode; declared by Rust's `vortex-zstd` plugin, opt-in) |
 
 Mirrors Rust's `vortex-edition` declarations at the pinned vortex-jni release (0.97.0);

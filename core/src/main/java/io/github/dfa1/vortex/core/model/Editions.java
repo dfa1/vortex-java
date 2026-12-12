@@ -92,12 +92,15 @@ public final class Editions {
             new EditionId(EditionFamily.PREVIEW, YearMonth.of(2026, 11), 0),
             Set.of(EncodingId.VORTEX_DECIMAL_BYTE_PARTS_V2, EncodingId.VORTEX_WIDEN));
 
-    /// The draft edition of the `unstable` family, which never freezes. It adds no encoding, only
-    /// the `vortex.duration` extension dtype, which a writer may emit only with this edition enabled.
+    /// The draft edition of the `unstable` family, which never freezes, as Rust 0.97 declares it:
+    /// the `vortex.duration` extension dtype, which a writer may emit only with this edition enabled,
+    /// plus members vortex-java neither reads nor writes (`vortex.fixed_size_binary`, Rust 0.97's
+    /// `vortex.patched.*` wire ids and the `vortex.enum` dtype), listed so the catalog matches Rust's.
     public static final Edition UNSTABLE_2026_10_0 = new Edition(
             new EditionId(EditionFamily.UNSTABLE, YearMonth.of(2026, 10), 0),
-            Set.of(),
-            Set.of(ExtensionId.VORTEX_DURATION));
+            Set.of(EncodingId.parse("vortex.fixed_size_binary"), EncodingId.parse("vortex.patched.bool"),
+                    EncodingId.parse("vortex.patched.float"), EncodingId.parse("vortex.patched.integer")),
+            Set.of(ExtensionId.VORTEX_DURATION, ExtensionId.parse("vortex.enum")));
 
     /// The February 2026 draft edition of the `zstd` family, declared by Rust's `vortex-zstd` plugin:
     /// buffer-level Zstd that keeps an array's buffer layout for GPU decompression. vortex-java

@@ -121,13 +121,15 @@ class EditionsTest {
         }
 
         @Test
-        void unstable_hasNoEncodingMembers() {
-            // Given — Rust's unstable edition adds only the vortex.duration dtype
+        void unstable_hasRust097sEncodingMembers() {
+            // Given — Rust 0.97's unstable edition adds fixed-size binary and the patched wire ids
             // When
             Set<EncodingId> result = Editions.cumulativeMembers(Editions.UNSTABLE_2026_10_0);
 
             // Then
-            assertThat(result).isEmpty();
+            assertThat(result).containsExactlyInAnyOrder(EncodingId.parse("vortex.fixed_size_binary"),
+                    EncodingId.parse("vortex.patched.bool"), EncodingId.parse("vortex.patched.float"),
+                    EncodingId.parse("vortex.patched.integer"));
         }
 
         @Test
@@ -175,7 +177,8 @@ class EditionsTest {
             // Then
             assertThat(core).containsExactlyInAnyOrder(ExtensionId.VORTEX_DATE, ExtensionId.VORTEX_TIME,
                     ExtensionId.VORTEX_TIMESTAMP, ExtensionId.VORTEX_UUID);
-            assertThat(unstable).containsExactly(ExtensionId.VORTEX_DURATION);
+            assertThat(unstable).containsExactlyInAnyOrder(ExtensionId.VORTEX_DURATION,
+                    ExtensionId.parse("vortex.enum"));
         }
 
         @Test
