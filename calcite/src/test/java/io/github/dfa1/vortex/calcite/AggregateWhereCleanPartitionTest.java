@@ -52,26 +52,27 @@ class AggregateWhereCleanPartitionTest {
 
     @BeforeAll
     static void write() throws Exception {
-        file = tmp.resolve("clustered.vortex");
-        DType.Struct schema = DType.structBuilder()
-                .field(ColumnName.of("id"), DTypes.I64)
-                .field(ColumnName.of("val"), DTypes.I64)
-                .build();
-        // enableZoneMaps=true emits the per-chunk min/max/sum/null-count the fold reads.
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-            for (int c = 0; c < CHUNKS; c++) {
-                long[] id = new long[CHUNK];
-                long[] val = new long[CHUNK];
-                for (int i = 0; i < CHUNK; i++) {
-                    long v = (long) c * CHUNK + i;
-                    id[i] = v;
-                    val[i] = v;
+        file = LegacyFiles.file("clean-clustered.vortex", target -> {
+            DType.Struct schema = DType.structBuilder()
+                    .field(ColumnName.of("id"), DTypes.I64)
+                    .field(ColumnName.of("val"), DTypes.I64)
+                    .build();
+            // enableZoneMaps=true emits the per-chunk min/max/sum/null-count the fold reads.
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+                for (int c = 0; c < CHUNKS; c++) {
+                    long[] id = new long[CHUNK];
+                    long[] val = new long[CHUNK];
+                    for (int i = 0; i < CHUNK; i++) {
+                        long v = (long) c * CHUNK + i;
+                        id[i] = v;
+                        val[i] = v;
+                    }
+                    writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("val"), val));
                 }
-                writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("val"), val));
             }
-        }
+        });
     }
 
     @Test
@@ -161,8 +162,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.I32, false), new DType.Primitive(PType.I32, false)),
                 false);
-        Path f = tmp.resolve("i32.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("i32.vortex", schema,
                 Map.of(ColumnName.of("id"), new int[]{0, 1, 2, 3}, ColumnName.of("val"), new int[]{0, 1, 2, 3}),
                 Map.of(ColumnName.of("id"), new int[]{10, 11, 12, 13}, ColumnName.of("val"), new int[]{10, 11, 12, 13}));
 
@@ -191,8 +191,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Primitive(PType.I64, true)),
                 false);
-        Path f = tmp.resolve("nullable.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("nullable.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3},
                         ColumnName.of("val"), new NullableData(new long[]{10, 0, 30, 0}, new boolean[]{true, false, true, false})),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13},
@@ -223,8 +222,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.U64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("u64.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("u64.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3}, ColumnName.of("val"), new long[]{0, 1, 2, 3}),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13}, ColumnName.of("val"), new long[]{10, 11, 12, 13}));
 
@@ -253,8 +251,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.U32, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("u32.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("u32.vortex", schema,
                 Map.of(ColumnName.of("id"), new int[]{0, 1, 2, 3}, ColumnName.of("val"), new long[]{0, 1, 2, 3}),
                 Map.of(ColumnName.of("id"), new int[]{
                                 (int) 3_000_000_000L, (int) 3_000_000_001L, (int) 3_000_000_002L, (int) 3_000_000_003L},
@@ -285,8 +282,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("price"), ColumnName.of("vol")),
                 List.of(new DType.Primitive(PType.F64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("floating-out.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("floating-out.vortex", schema,
                 Map.of(ColumnName.of("price"), new double[]{1.0, 2.0, 3.0, 4.0},
                         ColumnName.of("vol"), new long[]{10, 20, 30, 40}),
                 Map.of(ColumnName.of("price"), new double[]{5.0, 6.0, 7.0, 8.0},
@@ -319,14 +315,16 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("price"), ColumnName.of("vol")),
                 List.of(new DType.Primitive(PType.F64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("floating-nan.vortex");
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(f, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-            writer.writeChunk(Map.of(
-                    ColumnName.of("price"), new double[]{1.0, Double.NaN, 3.0, 4.0},
-                    ColumnName.of("vol"), new long[]{10, 999, 30, 40}));
-        }
+        Path f = LegacyFiles.file("clean-floating-nan.vortex", target -> {
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false)
+                    .withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+                writer.writeChunk(Map.of(
+                        ColumnName.of("price"), new double[]{1.0, Double.NaN, 3.0, 4.0},
+                        ColumnName.of("vol"), new long[]{10, 999, 30, 40}));
+            }
+        });
 
         try (Connection conn = connect(f)) {
             // When summing vol over rows where price >= 0 — every ordinary row matches, and so does
@@ -404,8 +402,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Primitive(PType.I64, true)),
                 false);
-        Path f = tmp.resolve("isnotnull-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("isnotnull-boundary.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3},
                         ColumnName.of("val"), new NullableData(new long[]{5, 0, 7, 0}, new boolean[]{true, false, true, false})),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13},
@@ -516,8 +513,7 @@ class AggregateWhereCleanPartitionTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Primitive(PType.I64, true)),
                 false);
-        Path f = tmp.resolve(name);
-        writeChunks(f, schema,
+        Path f = writeChunks(name, schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3},
                         ColumnName.of("val"), new NullableData(new long[]{0, 0, 0, 0}, new boolean[]{false, false, false, false})),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13},
@@ -525,15 +521,18 @@ class AggregateWhereCleanPartitionTest {
         return f;
     }
 
-    private static void writeChunks(Path file, DType.Struct schema, Map<ColumnName, Object> chunk0,
+    /// A legacy two-batch file, one zone per batch: the fixture `name`.
+    private static Path writeChunks(String name, DType.Struct schema, Map<ColumnName, Object> chunk0,
                                     Map<ColumnName, Object> chunk1) throws Exception {
-        // chunkSize large so each writeChunk is exactly one chunk (one zone).
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-            writer.writeChunk(chunk0);
-            writer.writeChunk(chunk1);
-        }
+        return LegacyFiles.file("clean-" + name, file -> {
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false)
+                    .withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+                writer.writeChunk(chunk0);
+                writer.writeChunk(chunk1);
+            }
+        });
     }
 
     private static Connection connect(Path f) throws Exception {

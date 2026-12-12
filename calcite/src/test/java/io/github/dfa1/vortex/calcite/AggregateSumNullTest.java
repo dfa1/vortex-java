@@ -25,7 +25,6 @@ import org.apache.calcite.tools.Planner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -45,16 +44,18 @@ class AggregateSumNullTest {
 
     /// Single nullable `I64` column `v`, written as one chunk (one zone) so the file carries exactly
     /// one per-zone SUM row. `values` holds the raw longs; `valid[i] == false` marks row `i` null.
-    private SchemaPlus tableOf(long[] values, boolean[] valid) throws IOException {
+    private SchemaPlus tableOf(String name, long[] values, boolean[] valid) throws Exception {
         DType.Struct schema = new DType.Struct(
                 List.of(ColumnName.of("v")), List.of(new DType.Primitive(PType.I64, true)), false);
-        Path file = tmp.resolve("sum-nulls.vortex");
-        // Large chunk so the whole column is one chunk; zone maps on so the SUM stat is emitted.
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var writer = VortexWriter.create(ch, schema, opts)) {
-            writer.writeChunk(Map.of(ColumnName.of("v"), new NullableData(values, valid)));
-        }
+        // a legacy file, one batch one zone, whose zone sum the rule reads
+        Path file = LegacyFiles.file("sum-nulls-" + name + ".vortex", target -> {
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false)
+                    .withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var writer = VortexWriter.create(ch, schema, opts)) {
+                writer.writeChunk(Map.of(ColumnName.of("v"), new NullableData(values, valid)));
+            }
+        });
         SchemaPlus root = Frameworks.createRootSchema(true);
         return root.add("vtx", new VortexSchema(Map.of("t", file)));
     }
@@ -63,7 +64,7 @@ class AggregateSumNullTest {
     void sumOverAllNullColumn_rewritesToNullNotZero() throws Exception {
         // Given a column whose every row is null — SQL SUM is NULL, yet the writer records the zone
         // sum as a sum-neutral 0; the null-count guard must override the 0 fold
-        SchemaPlus schema = tableOf(new long[]{0, 0, 0}, new boolean[]{false, false, false});
+        SchemaPlus schema = tableOf("all-null", new long[]{0, 0, 0}, new boolean[]{false, false, false});
 
         // When the rule runs over SUM(v)
         Values values = pushDown(schema, "select sum(v) from t");
@@ -78,7 +79,7 @@ class AggregateSumNullTest {
     void sumOverGenuineZero_rewritesToZeroLiteral() throws Exception {
         // Given a column with no nulls whose values cancel to 0 (1 + -1) — the fold is 0 but the
         // null count is 0, so the guard must NOT mistake it for all-null; SUM is the literal 0
-        SchemaPlus schema = tableOf(new long[]{1, -1}, new boolean[]{true, true});
+        SchemaPlus schema = tableOf("genuine-zero", new long[]{1, -1}, new boolean[]{true, true});
 
         // When the rule runs over SUM(v)
         Values values = pushDown(schema, "select sum(v) from t");

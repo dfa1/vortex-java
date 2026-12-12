@@ -170,8 +170,7 @@ codes), the rest becoming the last chunk. Blocks count from the column's first r
 batches, and are measured as Rust measures them: a string of at most 12 bytes costs only its 16-byte
 view, a list 16 bytes a row plus the elements its valid rows use, and a block without nulls no
 validity. A fixed-size list wider than 128 bytes a row takes blocks of `ceil(1 MiB / width)` rows,
-each its own chunk. Variant columns, and targets before `core2026.08.0` (legacy `vortex.stats`
-zones), keep one chunk per batch.
+each its own chunk. Variant columns, and writes without zone maps, keep one chunk per batch.
 
 A column whose rows all hold one value, null included, is one flat `vortex.constant` with no
 chunks, zone map or dictionary, as Rust 0.95's `ConstantStrategy` writes it. The writer holds a
@@ -222,7 +221,7 @@ A plain final class: start from a factory below and adjust with the `withXxx` me
 
 | Method | Notes |
 |--------|-------|
-| `withZoneMaps(boolean)` | Toggle zone-map statistics. By default Rust's `vortex.zoned`: one zone per 8192 rows regardless of `writeChunk` batches, with max/min (strings: 64-byte bounds), `nan_count` for floats and `null_count`, no sum. An edition before `core2026.08.0` gets the legacy `vortex.stats`: one zone per batch with a sum, pruned by vortex-jni only when every batch but the last has the same row count |
+| `withZoneMaps(boolean)` | Toggle zone-map statistics. By default Rust's `vortex.zoned`: one zone per 8192 rows regardless of `writeChunk` batches, with max/min (strings: 64-byte bounds), `nan_count` for floats and `null_count`, no sum. An edition before `core2026.08.0` gets the legacy `vortex.stats` table over the same zones, as Rust 0.96 writes it: max, min (with `_is_truncated` flags), null count, NaN count for floats, no sum |
 | `withGlobalDict(boolean)` | Toggle the shared cross-chunk dictionary |
 | `withCompact(boolean)` | Rust's compact preset (`with_compact`): Zstandard for strings and binary and Pco for integers and floats compete in the cascade. Requires `allowedCascading > 0`; `compact()` reads it back |
 | `withGlobalDictMaxRetainedBytes(long)` | Aggregate heap budget for buffered global-dict candidate columns |
@@ -847,9 +846,9 @@ Column types map as follows. Unsigned integers widen to the next signed type (`U
 `count`/`min`/`max`/`sum` (and `avg`, reduced to `sum`/`count`; `min`/`max` of dates, times and timestamps too) are answered from zone-map
 statistics via `VortexAggregatePushDownRule` where possible, with or without a `WHERE` of
 column-vs-literal comparisons, `IN` lists, `IS [NOT] NULL` and prefix `LIKE` joined by `AND`: zones the filter selects entirely fold from their statistics, and only
-the rows of zones it cuts are decoded. `sum` needs a per-zone sum, which only the legacy
-`vortex.stats` zone map records (writes targeting an edition before `core2026.08.0`); with Rust's
-`vortex.zoned` — the default since #447, and every Rust-written file — `sum` is answered by a scan.
+the rows of zones it cuts are decoded. `sum` needs a per-zone sum, which only files from older
+writers record (vortex-java up to 0.22 and older Rust, in the legacy `vortex.stats` zone map);
+files written today, by vortex-java or Rust, have none, and their `sum` is answered by a scan.
 A `sum` of a decimal column (precision up to 18) is totalled in that scan as unscaled longs, not by
 Calcite with a `BigDecimal` per row, and is exact.
 A `GROUP BY` on one column (a dictionary-encoded string, a boolean, or an integer other than

@@ -1367,21 +1367,32 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// of the last zone), or `null` when the layout does not describe exactly `zoneCount` non-empty
     /// zones. The three `vortex.zoned`-family shapes place their zones differently:
     ///
-    /// - Rust's `vortex.zoned` declares a uniform **zone length** independent of chunk boundaries,
-    ///   dictionary columns included;
-    /// - this writer's legacy `vortex.stats` dictionary column has one zone per **code chunk**
-    ///   ([#dictCodeChunkStarts]) — the dict node above them is decoded as a unit, so chunk planning
-    ///   sees one full-range chunk;
-    /// - this writer's legacy `vortex.stats` emits one zone per **physical chunk**, in chunk order
-    ///   (`VortexWriter#flushZoneMaps`). Its declared zone length only caps a chunk's size (a batch
-    ///   smaller than the cap becomes its own, smaller chunk), so it cannot drive arithmetic.
+    /// - Rust's `vortex.zoned` and legacy `vortex.stats` (and this writer's since 0.23) declare a
+    ///   uniform **zone length** independent of chunk boundaries, dictionary columns included;
+    /// - vortex-java up to 0.22 wrote legacy `vortex.stats` (5-byte metadata) with one zone per
+    ///   batch: a dictionary column's per **code chunk** ([#dictCodeChunkStarts]), whose dict node
+    ///   above them is decoded as a unit, so chunk planning sees one full-range chunk;
+    /// - and any other column's per **physical chunk**, in chunk order. Its declared length was the
+    ///   chunk-size cap before 0.15.1, later the shared batch length or 0, so it cannot drive
+    ///   arithmetic.
     private static long[] zoneStarts(Layout zoned, int zoneCount) {
         long[] starts;
         if (zoned.layoutId() == LayoutId.ZONED) {
             // Always a stride, whatever the data child: Rust's zones never follow dict code chunks.
             starts = strideStarts(ZonedStatsSchema.aggregateZoneLength(zoned.metadata()), zoned.rowCount(), zoneCount);
         } else {
-            starts = dictCodeChunkStarts(zoned);
+            // A legacy zone length is a stride too, as Rust reads it: Rust writes 8192-row zones over
+            // any chunks. vortex-java up to 0.22 wrote one zone per batch under a 5-byte metadata
+            // (a 1-byte stat bitset, Rust's is 2), declaring a length that is not always a stride:
+            // before 0.15.1 its chunk size whatever the batches, later the shared batch length or 0.
+            // Those zones follow the chunks.
+            starts = null;
+            if (!ZonedStatsSchema.isJavaLegacyMetadata(zoned.metadata())) {
+                starts = strideStarts(ZonedStatsSchema.legacyZoneLength(zoned.metadata()), zoned.rowCount(), zoneCount);
+            }
+            if (starts == null) {
+                starts = dictCodeChunkStarts(zoned);
+            }
         }
         if (starts == null && zoned.layoutId() != LayoutId.ZONED && !zoned.children().isEmpty()) {
             List<Layout> flats = new ArrayList<>();

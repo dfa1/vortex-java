@@ -14,7 +14,7 @@ import io.github.dfa1.vortex.core.model.PType;
 /// encoding's own writer already does in reverse. On the write side there's no need to
 /// decode anything to get there: the pre-split values are already sitting in the carrier.
 ///
-/// `ZoneMapStatCodec#columnMinMax` (writer package) checks for this before falling back to
+/// `ColumnMinMax#of` (writer package) checks for this before falling back to
 /// dtype-shape dispatch.
 public interface ComparableValues {
 

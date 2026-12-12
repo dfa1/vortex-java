@@ -142,7 +142,7 @@ class OhlcSqlDemoTest {
         try (Connection conn = DriverManager.getConnection("jdbc:calcite:", info)) {
             conn.unwrap(CalciteConnection.class).getRootSchema().add("vtx", schema);
 
-            // A narrow date window: ~101 days out of ~33,333, landing in a single 10k-row chunk. The
+            // A narrow date window: ~101 days out of ~33,333, landing in a single chunk. The
             // query projects rows (no aggregate) so it exercises filter push-down — zone-map chunk
             // pruning during the scan — rather than the aggregate fold, which would answer a
             // `count(*)/max(high)` over this window by decoding only the boundary chunk at plan time
@@ -193,8 +193,9 @@ class OhlcSqlDemoTest {
             plan.lines().forEach(l -> System.out.println("    " + l));
 
             // Then the windowed scan touched far fewer chunks than the full scan, exact result intact
-            assertThat(chunksFull).isEqualTo(ROWS / CHUNK);
-            assertThat(chunksPruned).isLessThanOrEqualTo(3);
+            // (the writer coalesces the batches into ~1 MB chunks, as Rust's does)
+            assertThat(chunksFull).isGreaterThan(1);
+            assertThat(chunksPruned).isLessThan(chunksFull).isLessThanOrEqualTo(3);
             assertThat(windowCount).isBetween(2900L, 3100L);
             assertThat(windowMaxHigh).isLessThanOrEqualTo(5347.11);
             // And the plan is a Bindable scan carrying pushed filters

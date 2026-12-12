@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full scans of run-end and nullable dictionary columns run faster, filling each run at once and combining validity bitmaps a byte at a time; a TPC-DS `store_sales` scan runs about 25% faster. ([#869](https://github.com/dfa1/vortex-java/pull/869))
 
 ### Fixed
+- A write targeting an edition before `core2026.08.0` writes the legacy `vortex.stats` zone map as Rust 0.96 does, byte for byte as vortex-jni writes it, and reads such zones on their stride. ([#885](https://github.com/dfa1/vortex-java/pull/885))
 - Filtered scans on a uuid or fixed-size byte-list column work, ordering the bytes unsigned as Rust does, prune zones on their min and max, and `columnStats()`/`columnZoneStats()` report those bounds, where the filter threw and the bounds were missing. ([#884](https://github.com/dfa1/vortex-java/pull/884))
 - `ArrayStats` compares, hashes and prints a `byte[]` min, max or sum by content, so two summaries of the same binary or byte-list column are equal. ([#883](https://github.com/dfa1/vortex-java/pull/883))
 - uuid and other fixed-size byte-list columns record each zone's min and max, and a byte list its file min and max, as Rust does, so their zone tables match vortex-jni's byte for byte. ([#882](https://github.com/dfa1/vortex-java/pull/882))

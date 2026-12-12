@@ -19,7 +19,6 @@ import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.LayoutId;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.writer.SegmentEncoder.EncodedSegment;
-import io.github.dfa1.vortex.writer.SegmentEncoder.SegmentStats;
 import io.github.dfa1.vortex.writer.encode.EncodeNode;
 import io.github.dfa1.vortex.writer.encode.EncodeTrace;
 import io.github.dfa1.vortex.writer.encode.EncodeResult;
@@ -117,7 +116,7 @@ final class SegmentSink {
         EncodeResult result = EncodeResult.simple(EncodingId.VORTEX_CONSTANT,
                 EncodedBuffer.bytes(MemorySegment.ofArray(scalar.encode())));
         pending.add(CompletableFuture.completedFuture(
-                new EncodedSegment(result, Arena.ofShared(), new SegmentStats(null, null, null, 0))));
+                new EncodedSegment(result, Arena.ofShared())));
         segColumns.add(column);
         submittedSegments++;
         drain(MAX_IN_FLIGHT_SEGMENTS);
@@ -127,11 +126,6 @@ final class SegmentSink {
     /// Writes every in-flight segment.
     void drain() throws IOException {
         drain(0);
-    }
-
-    /// The zone-map stats of a segment already written; [#drain()] first to be sure it is.
-    SegmentStats stats(int segIdx) {
-        return segs.get(segIdx).stats();
     }
 
     /// Writes the remaining segments, then the footer, `dtype`, `layout`, file statistics,
@@ -288,7 +282,7 @@ final class SegmentSink {
         write(fbBuf);
         write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, fbLen));
 
-        segs.add(new SegRef(offset, bytesWritten - offset, encoded.stats(), alignment));
+        segs.add(new SegRef(offset, bytesWritten - offset, alignment));
     }
 
     /// Rust's writer starts the file with the magic bytes, so the first segment follows them.
@@ -549,6 +543,6 @@ final class SegmentSink {
         return fbb.dataSegment().asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
     }
 
-    private record SegRef(long offset, long len, SegmentStats stats, int alignment) {
+    private record SegRef(long offset, long len, int alignment) {
     }
 }

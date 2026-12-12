@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.calcite;
 
+import io.github.dfa1.vortex.core.model.Editions;
+
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -49,23 +51,26 @@ class SortStringKeysTest {
     static void writeFiles() throws Exception {
         // `t` ascends with the rows in runs of seven equal values; 1,000 rows a chunk is not a
         // multiple of 7, so a run straddles every chunk edge
-        events = tmp.resolve("events.vortex");
         DType.Struct schema = DType.structBuilder()
                 .field(ColumnName.of("id"), DTypes.I64)
                 .field(ColumnName.of("t"), DTypes.UTF8)
                 .build();
-        try (var ch = FileChannel.open(events, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var writer = VortexWriter.create(ch, schema, LegacyZoneMaps.OPTIONS)) {
-            for (int batch = 0; batch < 3; batch++) {
-                long[] id = new long[BATCH_ROWS];
-                String[] t = new String[BATCH_ROWS];
-                for (int i = 0; i < BATCH_ROWS; i++) {
-                    id[i] = (long) batch * BATCH_ROWS + i;
-                    t[i] = "K%05d".formatted(id[i] / 7);
+        // a legacy file, one chunk per batch: today's writer coalesces small batches into one chunk
+        events = LegacyFiles.file("sort-events.vortex", target -> {
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var writer = VortexWriter.create(ch, schema,
+                         WriteOptions.defaults().withEdition(Editions.CORE_2025_10_0))) {
+                for (int batch = 0; batch < 3; batch++) {
+                    long[] id = new long[BATCH_ROWS];
+                    String[] t = new String[BATCH_ROWS];
+                    for (int i = 0; i < BATCH_ROWS; i++) {
+                        id[i] = (long) batch * BATCH_ROWS + i;
+                        t[i] = "K%05d".formatted(id[i] / 7);
+                    }
+                    writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("t"), t));
                 }
-                writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("t"), t));
             }
-        }
+        });
         try (VortexReader reader = VortexReader.open(events);
              var scan = reader.scan(ScanOptions.all())) {
             edge = scan.chunkRowCounts()[0];

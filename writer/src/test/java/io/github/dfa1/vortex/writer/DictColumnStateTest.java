@@ -2,7 +2,6 @@ package io.github.dfa1.vortex.writer;
 
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,7 +10,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
-import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,7 +38,7 @@ class DictColumnStateTest {
             case F64 -> new double[]{7, 8, 0, 7, 9};
         };
         boolean[] validity = {true, true, false, true, true};
-        var sut = new DictColumnState(new DType.Primitive(ptype, true), true);
+        var sut = new DictColumnState(new DType.Primitive(ptype, true));
 
         // When
         int ingested = sut.ingestDictChunk(new NullableData(values, validity));
@@ -135,7 +133,7 @@ class DictColumnStateTest {
     @Test
     void ingestDictChunk_binary_dedupsByContentAndReconstructs() {
         // Given — a nullable Binary column whose equal values arrive as distinct byte[] instances
-        var sut = new DictColumnState(new DType.Binary(true), true);
+        var sut = new DictColumnState(new DType.Binary(true));
         byte[][] values = {{1, 2}, {3}, null, {1, 2}, {3}};
         boolean[] validity = {true, true, false, true, true};
 
@@ -161,7 +159,7 @@ class DictColumnStateTest {
         // at its first appearance. The dominant 0.0 arrives after a rare value: a frequency ranking
         // (the old remap) would make it code 0 and push null to the end, so the codes reaching the
         // cascade differed from Rust's.
-        var sut = new DictColumnState(new DType.Primitive(PType.F64, true), true);
+        var sut = new DictColumnState(new DType.Primitive(PType.F64, true));
         double[] values = {1.75, 0.0, 0.0, 0.0, 0.0, -1.75};
         boolean[] validity = {true, true, false, true, false, true};
 
@@ -179,7 +177,7 @@ class DictColumnStateTest {
     @Test
     void ingestDictChunk_stopsAtTheNullEntryThatNoLongerFits() {
         // Given — a dictionary filled to u16::MAX entries; the next chunk's first row is a null
-        var sut = new DictColumnState(new DType.Primitive(PType.I64, true), true);
+        var sut = new DictColumnState(new DType.Primitive(PType.I64, true));
         long[] full = new long[DictColumnState.MAX_ENTRIES];
         for (int i = 0; i < full.length; i++) {
             full[i] = i;
@@ -198,9 +196,9 @@ class DictColumnStateTest {
     }
 
     @Test
-    void ingestDictChunk_stopsAtTheValueThatNoLongerFitsAndKeepsThePrefixStats() {
+    void ingestDictChunk_stopsAtTheValueThatNoLongerFits() {
         // Given — a dictionary filled to u16::MAX entries
-        var sut = new DictColumnState(new DType.Primitive(PType.I64, false), true);
+        var sut = new DictColumnState(new DType.Primitive(PType.I64, false));
         long[] full = new long[DictColumnState.MAX_ENTRIES];
         for (int i = 0; i < full.length; i++) {
             full[i] = i;
@@ -210,11 +208,9 @@ class DictColumnStateTest {
         // When — known values still fit; the first new one ends the prefix
         int result = sut.ingestDictChunk(new long[]{5, 6, -1, 7});
 
-        // Then — and the prefix's own bounds are recorded, not the whole chunk's
+        // Then
         assertThat(result).isEqualTo(2);
         assertThat(sut.chunkRowCounts()).containsExactly((long) full.length, 2L);
-        assertThat(sut.chunkStatsMin().getLast()).isEqualTo(ProtoScalarValue.ofInt64Value(5L));
-        assertThat(sut.chunkStatsMax().getLast()).isEqualTo(ProtoScalarValue.ofInt64Value(6L));
     }
 
     @ParameterizedTest
@@ -222,7 +218,7 @@ class DictColumnStateTest {
     void ingestDictChunk_aNullableEightBitDictionaryHoldsEveryValueAndANull(PType ptype) {
         // Given — every byte value, then a null: 257 entries, which U8 codes could not name, so
         // the codes are U16 (Rust 0.91 counts the null entry when it sizes them)
-        var sut = new DictColumnState(new DType.Primitive(ptype, true), true);
+        var sut = new DictColumnState(new DType.Primitive(ptype, true));
         byte[] all = new byte[257];
         boolean[] validity = new boolean[257];
         for (int i = 0; i < 256; i++) {
@@ -243,7 +239,7 @@ class DictColumnStateTest {
     @EnumSource(value = PType.class, names = {"I8", "U8"})
     void codesPType_isU8OverNonNullableEightBitValues(PType ptype) {
         // Given
-        var sut = new DictColumnState(new DType.Primitive(ptype, false), true);
+        var sut = new DictColumnState(new DType.Primitive(ptype, false));
 
         // When
         PType result = sut.codesPType();
@@ -256,7 +252,7 @@ class DictColumnStateTest {
     @EnumSource(value = PType.class, names = {"I16", "U16", "I32", "F64"})
     void codesPType_isU16AboveEightBits(PType ptype) {
         // Given
-        var sut = new DictColumnState(new DType.Primitive(ptype, false), true);
+        var sut = new DictColumnState(new DType.Primitive(ptype, false));
 
         // When
         PType result = sut.codesPType();
@@ -307,32 +303,6 @@ class DictColumnStateTest {
         assertThat(result).isEqualTo(expected);
     }
 
-    // ── ingestDictChunk (string min/max per chunk) ───────────────────────────────
-
-    /// Min/max are taken once per distinct code per chunk, not per row. This pins that each chunk
-    /// still reports its own extremes: chunk 3 reuses codes chunk 1 already saw (a stale "seen"
-    /// mark would drop them), chunk 2 holds none of them, and the emoji sorts above U+FF21 only in
-    /// UTF-8 order (String#compareTo says the opposite).
-    @Test
-    void ingestDictChunkReportsPerChunkStringMinMax() {
-        // Given
-        DictColumnState sut = new DictColumnState(new DType.Utf8(true), true);
-        String emoji = new String(Character.toChars(0x1F600));
-
-        // When
-        sut.ingestVarBinChunk(new String[]{"b", "a", "b", "Ａ", emoji, "a"});
-        sut.ingestVarBinChunk(new String[]{"c", null, "c", "d"});
-        sut.ingestVarBinChunk(new String[]{"b", "a", "b"});
-
-        // Then
-        assertThat(decodeStrings(sut.chunkStatsMin())).containsExactly("a", "c", "a");
-        assertThat(decodeStrings(sut.chunkStatsMax())).containsExactly(emoji, "d", "b");
-    }
-
-    private static List<String> decodeStrings(List<ProtoScalarValue> scalars) {
-        return scalars.stream().map(ProtoScalarValue::string_value).toList();
-    }
-
     /// Builds a long[] with exactly `distinct` distinct values, each repeated 4× (so the array is
     /// comfortably under the 50%-unique ratio gate and only the cardinality guard is in play).
     private static long[] distinctThenRepeat(int distinct) {
@@ -366,7 +336,7 @@ class DictColumnStateTest {
     @Test
     void ingestVarBinChunk_stopsAtTheEntryThatNoLongerFits() {
         // Given — a dictionary filled to u16::MAX entries
-        DictColumnState sut = new DictColumnState(new DType.Utf8(false), true);
+        DictColumnState sut = new DictColumnState(new DType.Utf8(false));
         String[] full = new String[DictColumnState.MAX_ENTRIES];
         for (int i = 0; i < full.length; i++) {
             full[i] = "v" + i;
@@ -386,7 +356,7 @@ class DictColumnStateTest {
     void ingestVarBinChunk_countsViewsAndOutOfLineBytesAgainstTheByteLimit() {
         // Given — 20-byte values cost a 16-byte view plus themselves: 36 bytes, so 58254 fit in 2 MiB,
         // below the 65,535-entry limit, so the bytes are what stops the dictionary
-        DictColumnState sut = new DictColumnState(new DType.Utf8(false), true);
+        DictColumnState sut = new DictColumnState(new DType.Utf8(false));
         String[] values = new String[65_000];
         for (int i = 0; i < values.length; i++) {
             values[i] = String.format("%020d", i);
@@ -402,7 +372,7 @@ class DictColumnStateTest {
     @Test
     void ingestVarBinChunk_admitsTheFirstEntryWhateverItsSize() {
         // Given — one value past the byte limit on its own
-        DictColumnState sut = new DictColumnState(new DType.Utf8(false), true);
+        DictColumnState sut = new DictColumnState(new DType.Utf8(false));
         String huge = "x".repeat((int) DictColumnState.MAX_DICT_BYTES + 1);
 
         // When
@@ -415,7 +385,7 @@ class DictColumnStateTest {
     @Test
     void ingestVarBinChunk_aFullDictionaryTakesNothingNew() {
         // Given
-        DictColumnState sut = new DictColumnState(new DType.Utf8(false), true);
+        DictColumnState sut = new DictColumnState(new DType.Utf8(false));
         sut.ingestVarBinChunk(new String[]{"x".repeat((int) DictColumnState.MAX_DICT_BYTES + 1)});
 
         // When
@@ -430,7 +400,7 @@ class DictColumnStateTest {
     void ingestDecimalChunk_codesEachValueOnceAndNullsAsOneEntry() {
         // Given — Rust 0.95 dict-encodes decimals: equal values share a code, every null the null entry
         DType.Decimal dtype = new DType.Decimal((byte) 15, (byte) 2, true);
-        DictColumnState sut = new DictColumnState(dtype, false);
+        DictColumnState sut = new DictColumnState(dtype);
         BigDecimal[] values = {new BigDecimal("1.50"), null, new BigDecimal("2.00"), new BigDecimal("1.50"), null};
         boolean[] validity = {true, false, true, true, false};
 
@@ -452,7 +422,7 @@ class DictColumnStateTest {
     void decimalCodesAreU8OnlyOverNonNullableByteValues(int precision, boolean nullable, PType expected) {
         // Given — a decimal's values are those of the integer it is stored in: a non-nullable i8 has at
         // most 256, which U8 codes name; a nullable one may need a 257th entry for null
-        DictColumnState sut = new DictColumnState(new DType.Decimal((byte) precision, (byte) 0, nullable), false);
+        DictColumnState sut = new DictColumnState(new DType.Decimal((byte) precision, (byte) 0, nullable));
 
         // When
         PType result = sut.codesPType();

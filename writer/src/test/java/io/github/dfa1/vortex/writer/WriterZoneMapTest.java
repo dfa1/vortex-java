@@ -1,593 +1,296 @@
 package io.github.dfa1.vortex.writer;
 
-import static io.github.dfa1.vortex.core.io.VortexFormat.LE_FLOAT;
-import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
-import static io.github.dfa1.vortex.core.io.VortexFormat.LE_SHORT;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-
+import io.github.dfa1.vortex.core.model.ArrayStats;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.ExtensionId;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.Editions;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.reader.layout.Layout;
-import io.github.dfa1.vortex.core.model.ArrayStats;
+import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.ScanOptions;
-import io.github.dfa1.vortex.reader.SegmentSpec;
-import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
-import io.github.dfa1.vortex.reader.array.DoubleArray;
-import io.github.dfa1.vortex.reader.array.LongArray;
-import io.github.dfa1.vortex.reader.array.MaskedArray;
-import io.github.dfa1.vortex.reader.array.StructArray;
-import io.github.dfa1.vortex.reader.array.VarBinArray;
+import io.github.dfa1.vortex.reader.layout.Layout;
+import io.github.dfa1.vortex.writer.encode.NullableData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
+import static io.github.dfa1.vortex.core.io.VortexFormat.LE_SHORT;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Round-trip coverage for writer-side `vortex.stats` (zone-map) emission.
+/// The legacy `vortex.stats` zone map, written for an edition before `core2026.08.0` as Rust 0.96
+/// writes it: the 8192-row zones of `vortex.zoned`, independent of batches, each with max, min (and
+/// their `_is_truncated` flags), null count and, for floats, NaN count; no sum. vortex-jni parity of
+/// the same table is checked by `LegacyZoneMapParityInteropIntegrationTest`.
 class WriterZoneMapTest {
 
-    private static final DType.Struct SCHEMA = new DType.Struct(
-            List.of(ColumnName.of("v")), List.of(DTypes.I64), false);
-
-    // Three zones of four rows: [0..3], [4..7], [8..11].
-    private static Path write(Path tmp, boolean zoneMaps) throws IOException {
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(zoneMaps).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("zoned-" + zoneMaps + ".vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, SCHEMA, opts)) {
-            for (int z = 0; z < 3; z++) {
-                long[] v = new long[4];
-                for (int i = 0; i < 4; i++) {
-                    v[i] = z * 4L + i;
-                }
-                sut.writeChunk(Map.of(ColumnName.of("v"), v));
-            }
-        }
-        return file;
-    }
+    private static final int ZONE = 8192;
+    private static final ColumnName V = ColumnName.of("v");
+    private static final WriteOptions LEGACY = WriteOptions.defaults().withEdition(Editions.CORE_2025_10_0);
 
     @Test
-    void enableZoneMaps_wrapsColumnInZonedLayoutWithMetadata(@TempDir Path tmp) throws IOException {
-        // Given a file written with zone maps on
-        Path file = write(tmp, true);
+    void legacyLayout_metadataIsTheZoneLengthAndTheStatBitset(@TempDir Path tmp) throws IOException {
+        // Given — two batches that do not fill a zone each: zones follow the rows, not the batches
+        Path file = write(tmp, DTypes.I64, LEGACY, range(0, 5_000), range(5_000, 20_000));
 
         // When
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout column = reader.layout().children().getFirst();
+        Layout result = column(file);
 
-            // Then the column is a vortex.stats layout: [data, zones], zone_len=4, MAX+MIN+NULL_COUNT
-            assertThat(column.isZoned()).isTrue();
-            assertThat(column.children()).hasSize(2);
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(LE_INT, 0)).isEqualTo(4);           // zone_len
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x78); // bits 3(MAX)+4(MIN)+5(SUM)+6(NULL_COUNT)
-        }
+        // Then — Rust's metadata: zone length u32 LE, then MAX(3)+MIN(4)+NULL_COUNT(6) as two bytes
+        assertThat(result.isZoned()).isTrue();
+        assertThat(result.metadata().byteSize()).isEqualTo(6);
+        assertThat(result.metadata().get(LE_INT, 0)).isEqualTo(ZONE);
+        assertThat(result.metadata().get(LE_SHORT, 4)).isEqualTo((short) 0x58);
+        assertThat(result.children().get(1).rowCount()).isEqualTo(3);
     }
 
     @Test
     void disableZoneMaps_leavesColumnUnwrapped(@TempDir Path tmp) throws IOException {
-        // Given zone maps off
-        Path file = write(tmp, false);
+        // Given
+        Path file = write(tmp, DTypes.I64, LEGACY.withZoneMaps(false), range(0, 100));
 
-        // When / Then the column is the plain chunked data layout
-        try (VortexReader reader = VortexReader.open(file)) {
-            assertThat(reader.layout().children().getFirst().isZoned()).isFalse();
-        }
+        // When
+        Layout result = column(file);
+
+        // Then
+        assertThat(result.isZoned()).isFalse();
     }
 
     @Test
     void zoneMaps_dataStillRoundTrips(@TempDir Path tmp) throws IOException {
-        // Given a zone-mapped file
-        Path file = write(tmp, true);
+        // Given
+        Path file = write(tmp, DTypes.I64, LEGACY, range(0, 5_000), range(5_000, 20_000));
 
-        // When the data is scanned (the zoned wrapper is transparent for reads)
-        long[] all;
+        // When
+        long[] result;
         try (VortexReader reader = VortexReader.open(file)) {
-            all = VortexReads.readAllLongs(reader, "v");
+            result = VortexReads.readAllLongs(reader, "v");
         }
 
-        // Then every row is intact
-        assertThat(all).containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+        // Then
+        assertThat(result).isEqualTo(range(0, 20_000));
     }
 
     @Test
-    void zoneMaps_statsPayloadDecodesPerZoneMinMax(@TempDir Path tmp) throws IOException {
-        // Given a zone-mapped file (3 zones of 4 rows)
-        Path file = write(tmp, true);
+    void perZoneMinMaxAndNullCount_noSum(@TempDir Path tmp) throws IOException {
+        // Given — rows 0..19999 across two batches: zones [0, 8191], [8192, 16383], [16384, 19999]
+        Path file = write(tmp, DTypes.I64, LEGACY, range(0, 5_000), range(5_000, 20_000));
 
-        // When the per-zone stats table is decoded the way the inspector decodes Rust files
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout zonesFlat = reader.layout().children().getFirst().children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, numericStatsTableDtype(), 3, arena);
-                LongArray max = (LongArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                LongArray min = (LongArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                LongArray sum = (LongArray) ((MaskedArray) stats.field(ColumnName.of("sum"))).inner();
-                LongArray nullCount = (LongArray) ((MaskedArray) stats.field(ColumnName.of("null_count"))).inner();
+        // When
+        List<ArrayStats> result = zoneStats(file);
 
-                // Then min/max/sum per zone match the source data; the column is non-nullable so
-                // every zone reports zero nulls
-                assertThat(min.getLong(0)).isZero();
-                assertThat(max.getLong(0)).isEqualTo(3);
-                assertThat(min.getLong(1)).isEqualTo(4);
-                assertThat(max.getLong(1)).isEqualTo(7);
-                assertThat(min.getLong(2)).isEqualTo(8);
-                assertThat(max.getLong(2)).isEqualTo(11);
-                assertThat(sum.getLong(0)).isEqualTo(0 + 1 + 2 + 3);
-                assertThat(sum.getLong(1)).isEqualTo(4 + 5 + 6 + 7);
-                assertThat(sum.getLong(2)).isEqualTo(8 + 9 + 10 + 11);
-                assertThat(nullCount.getLong(0)).isZero();
-                assertThat(nullCount.getLong(1)).isZero();
-                assertThat(nullCount.getLong(2)).isZero();
-            }
-        }
+        // Then
+        assertThat(result).extracting(ArrayStats::min).containsExactly(0L, 8192L, 16384L);
+        assertThat(result).extracting(ArrayStats::max).containsExactly(8191L, 16383L, 19999L);
+        assertThat(result).extracting(ArrayStats::nullCount).containsExactly(0L, 0L, 0L);
+        assertThat(result).extracting(ArrayStats::sum).containsOnlyNulls();
+        assertThat(result).allSatisfy(s -> assertThat(s.minExact() && s.maxExact()).isTrue());
     }
 
     @Test
-    void zoneMaps_nullableColumn_recordsPerZoneNullCount(@TempDir Path tmp) throws IOException {
-        // Given a nullable I64 column across two zones of two rows: zone 0 = [10, null],
-        // zone 1 = [null, null]
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("v")), List.of(new DType.Primitive(PType.I64, true)), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("nullable.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), new io.github.dfa1.vortex.writer.encode.NullableData(
-                    new long[]{10L, 0L}, new boolean[]{true, false})));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new io.github.dfa1.vortex.writer.encode.NullableData(
-                    new long[]{0L, 0L}, new boolean[]{false, false})));
-        }
+    void nullableColumn_recordsPerZoneNullCount_andAnAllNullZoneHasNoBounds(@TempDir Path tmp) throws IOException {
+        // Given — zone 0 holds one value (10) among nulls, zone 1 is all null
+        long[] values = new long[2 * ZONE];
+        boolean[] validity = new boolean[2 * ZONE];
+        values[0] = 10;
+        validity[0] = true;
+        Path file = write(tmp, new DType.Primitive(PType.I64, true), LEGACY, new NullableData(values, validity));
 
-        // When the per-zone stats table is decoded
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout zonesFlat = reader.layout().children().getFirst().children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, numericStatsTableDtype(), 2, arena);
-                LongArray nullCount = (LongArray) ((MaskedArray) stats.field(ColumnName.of("null_count"))).inner();
-                LongArray sum = (LongArray) ((MaskedArray) stats.field(ColumnName.of("sum"))).inner();
+        // When
+        List<ArrayStats> result = zoneStats(file);
 
-                // Then each zone's null count is recorded (1 and 2). Sum skips nulls (zero
-                // placeholders are sum-neutral): zone 0 = 10, zone 1 = 0
-                assertThat(nullCount.getLong(0)).isEqualTo(1);
-                assertThat(nullCount.getLong(1)).isEqualTo(2);
-                assertThat(sum.getLong(0)).isEqualTo(10);
-                assertThat(sum.getLong(1)).isZero();
-            }
-        }
+        // Then
+        assertThat(result).extracting(ArrayStats::nullCount).containsExactly((long) ZONE - 1, (long) ZONE);
+        assertThat(result).extracting(ArrayStats::min).containsExactly(10L, null);
+        assertThat(result).extracting(ArrayStats::max).containsExactly(10L, null);
+    }
+
+    @Test
+    void floatColumn_recordsNanCount(@TempDir Path tmp) throws IOException {
+        // Given — a NaN among the values: max and min skip it, nan_count counts it
+        Path file = write(tmp, DTypes.F64, LEGACY, new double[]{1.5, Double.NaN, -2.5});
+
+        // When
+        List<ArrayStats> result = zoneStats(file);
+
+        // Then — MAX+MIN+NULL_COUNT and NAN_COUNT(8)
+        assertThat(column(file).metadata().get(LE_SHORT, 4)).isEqualTo((short) 0x158);
+        assertThat(result.getFirst().min()).isEqualTo(-2.5);
+        assertThat(result.getFirst().max()).isEqualTo(1.5);
+        assertThat(result.getFirst().nanCount()).isEqualTo(1L);
+    }
+
+    @Test
+    void longStrings_areCutTo64BytesAndFlaggedTruncated(@TempDir Path tmp) throws IOException {
+        // Given — strings past 64 bytes: Rust's TruncatedStatsBuilder cuts the bounds and sets
+        // the `_is_truncated` flags, so the reader takes them as inexact
+        String low = "a".repeat(100);
+        String high = "b".repeat(100);
+        Path file = write(tmp, DTypes.UTF8, LEGACY, (Object) new String[]{high, low});
+
+        // When
+        ArrayStats result = zoneStats(file).getFirst();
+
+        // Then
+        assertThat(result.min()).isEqualTo("a".repeat(64));
+        assertThat(result.minExact()).isFalse();
+        assertThat(result.max()).isEqualTo("b".repeat(63) + "c");
+        assertThat(result.maxExact()).isFalse();
+    }
+
+    @Test
+    void shortStrings_areExactBounds(@TempDir Path tmp) throws IOException {
+        // Given
+        Path file = write(tmp, DTypes.UTF8, LEGACY, (Object) new String[]{"cherry", "apple", "date"});
+
+        // When
+        ArrayStats result = zoneStats(file).getFirst();
+
+        // Then
+        assertThat(result.min()).isEqualTo("apple");
+        assertThat(result.max()).isEqualTo("date");
+        assertThat(result.minExact() && result.maxExact()).isTrue();
     }
 
     @ParameterizedTest
     @EnumSource(PType.class)
     void everyPrimitiveType_emitsZonedLayout(PType ptype, @TempDir Path tmp) throws IOException {
-        // Given a two-zone file of the given primitive type (globalDict off so the column stays
-        // a plain primitive, not a dict). Every fixed-width primitive carries min/max stats, so
-        // every one gets a vortex.stats layout — exercising each per-ptype stat-column arm.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("v")), List.of(new DType.Primitive(ptype, false)), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("ptype-" + ptype + ".vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), sample(ptype, 0)));
-            sut.writeChunk(Map.of(ColumnName.of("v"), sample(ptype, 2)));
-        }
+        // Given — every fixed-width primitive carries min/max, so each gets a vortex.stats layout
+        Path file = write(tmp, new DType.Primitive(ptype, false), LEGACY, sample(ptype));
 
-        // When / Then
-        try (VortexReader reader = VortexReader.open(file)) {
-            assertThat(reader.layout().children().getFirst().isZoned())
-                    .as("ptype %s zoned", ptype)
-                    .isTrue();
-        }
+        // When
+        Layout result = column(file);
+
+        // Then
+        assertThat(result.isZoned()).as("ptype %s zoned", ptype).isTrue();
     }
 
     @Test
     void noChunks_emitsNoZoneMap(@TempDir Path tmp) throws IOException {
-        // Given a file closed without any writeChunk: the column has no chunks, so ZoneMapWriter#flush
-        // skips it (the empty-chunks guard) and emits no zone-map.
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("empty.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, SCHEMA, opts)) {
-            // no writeChunk
-            assertThat(sut).isNotNull();
-        }
+        // Given — a file closed without any batch: no zone, no zone map
+        Path file = write(tmp, DTypes.I64, LEGACY);
 
-        // When / Then
-        try (VortexReader reader = VortexReader.open(file)) {
-            assertThat(reader.layout().children().getFirst().isZoned()).isFalse();
-        }
+        // When
+        Layout result = column(file);
+
+        // Then
+        assertThat(result.isZoned()).isFalse();
     }
 
     @Test
-    void chunkWithoutStats_marksOnlyThatZoneInvalid(@TempDir Path tmp) throws IOException {
-        // Given a column with one normal chunk and one empty chunk (no min/max stats): MIN/MAX is
-        // still emitted for the column (I64 always resolves a min/max dtype) — only the empty
-        // chunk's own zone is recorded as invalid, not the whole column's MIN/MAX. This is the
-        // #378 fix: a single stats-less chunk (e.g. all-null) must not blank out zone-map pruning
-        // for every other chunk in the column.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("v")), List.of(DTypes.I64), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("partial.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), new long[]{1L, 2L}));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new long[]{}));
-        }
+    void extensionColumn_recordsItsStorageBounds(@TempDir Path tmp) throws IOException {
+        // Given — an extension over I64 storage, written as raw longs
+        DType ext = new DType.Extension(ExtensionId.parse("test.ext"), DTypes.I64, OpaqueMetadata.EMPTY, false);
+        Path file = write(tmp, ext, LEGACY, new long[]{21, 10, 20, 11});
 
-        // When / Then — zoned with the full MAX+MIN+SUM+NULL_COUNT bitset (0x78): zone 0 carries a
-        // valid min/max from its data, zone 1 (the empty chunk) carries an invalid (null) min/max.
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout column = reader.layout().children().getFirst();
-            assertThat(column.isZoned()).isTrue();
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x78);
-
-            Layout zonesFlat = column.children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, numericStatsTableDtype(), 2, arena);
-                MaskedArray min = (MaskedArray) stats.field(ColumnName.of("min"));
-                MaskedArray max = (MaskedArray) stats.field(ColumnName.of("max"));
-                assertThat(min.isValid(0)).isTrue();
-                assertThat(max.isValid(0)).isTrue();
-                assertThat(((LongArray) min.inner()).getLong(0)).isEqualTo(1L);
-                assertThat(((LongArray) max.inner()).getLong(0)).isEqualTo(2L);
-                assertThat(min.isValid(1)).isFalse();
-                assertThat(max.isValid(1)).isFalse();
-            }
-        }
-    }
-
-    @Test
-    void utf8Column_emitsStringMinMaxZoneMap(@TempDir Path tmp) throws IOException {
-        // Given a Utf8 column across two zones of two rows: zone 0 = ["apple", "banana"],
-        // zone 1 = ["cherry", "date"]. vortex.varbin records full string min/max per chunk, so
-        // the zone-map carries MAX+MIN+NULL_COUNT (string min/max), not null_count alone.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("s")), List.of(DTypes.UTF8), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("utf8.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("s"), new String[]{"apple", "banana"}));
-            sut.writeChunk(Map.of(ColumnName.of("s"), new String[]{"cherry", "date"}));
-        }
-
-        // When / Then the column is zoned with MAX+MIN+NULL_COUNT and string min/max decode per zone
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout column = reader.layout().children().getFirst();
-            assertThat(column.isZoned()).isTrue();
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x58); // MAX+MIN+NULL_COUNT
-
-            Layout zonesFlat = column.children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats =
-                        (StructArray) reader.decodeSegment(spec, utf8StatsTableDtype(), 2, arena);
-                VarBinArray max = (VarBinArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                VarBinArray min = (VarBinArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                assertThat(min.getString(0)).isEqualTo("apple");
-                assertThat(max.getString(0)).isEqualTo("banana");
-                assertThat(min.getString(1)).isEqualTo("cherry");
-                assertThat(max.getString(1)).isEqualTo("date");
-            }
-        }
-    }
-
-    @Test
-    void extensionColumn_emitsStorageMinMaxZoneMap(@TempDir Path tmp) throws IOException {
-        // Given an extension column over I64 storage written as a raw long[] (no spec auto-route),
-        // two zones of two rows: zone 0 = [10, 11], zone 1 = [20, 21]. ExtEncoding propagates the
-        // storage primitive's min/max, so the zone-map carries MAX+MIN+NULL_COUNT — same as I64.
-        DType ext = new DType.Extension(
-                ExtensionId.parse("test.ext"), DTypes.I64, io.github.dfa1.vortex.core.model.OpaqueMetadata.EMPTY, false);
-        DType.Struct schema = new DType.Struct(List.of(ColumnName.of("t")), List.of(ext), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("ext.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("t"), new long[]{10, 11}));
-            sut.writeChunk(Map.of(ColumnName.of("t"), new long[]{20, 21}));
-        }
-
-        // When / Then the column is zoned with MAX+MIN+NULL_COUNT and the stats decode per zone;
-        // test.ext has no decoder, so the file opens only with unknown ids allowed (Rust parity)
+        // When — test.ext has no decoder, so the file opens only with unknown ids allowed
+        List<ArrayStats> result;
         ReadRegistry allowUnknown = ReadRegistry.builder().registerDefaults().allowUnknown().build();
-        try (VortexReader reader = VortexReader.open(file, allowUnknown)) {
-            Layout column = reader.layout().children().getFirst();
-            assertThat(column.isZoned()).isTrue();
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x58); // MAX+MIN+NULL_COUNT
-
-            Layout zonesFlat = column.children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, statsTableDtype(), 2, arena);
-                LongArray max = (LongArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                LongArray min = (LongArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                assertThat(min.getLong(0)).isEqualTo(10);
-                assertThat(max.getLong(0)).isEqualTo(11);
-                assertThat(min.getLong(1)).isEqualTo(20);
-                assertThat(max.getLong(1)).isEqualTo(21);
-            }
+        try (VortexReader reader = VortexReader.open(file, allowUnknown);
+             ScanIterator scan = reader.scan(ScanOptions.all())) {
+            result = scan.columnZoneStats(V);
         }
+
+        // Then
+        assertThat(result.getFirst().min()).isEqualTo(10L);
+        assertThat(result.getFirst().max()).isEqualTo(21L);
     }
 
     @Test
-    void dictColumn_emitsStringMinMaxZoneMapWrappingDict(@TempDir Path tmp) throws IOException {
-        // Given a low-cardinality Utf8 column across 2 chunks of 6 with heavy repeats (so the
-        // global-dict candidate test, distinct*2 < rows, fires) → vortex.dict. Zone-map stats are
-        // computed on the logical Utf8 values, independent of the dict encoding: zone 0 = a..b,
-        // zone 1 = a..c → MAX+MIN+NULL_COUNT, with the column wrapped as vortex.stats over the dict.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("s")), List.of(DTypes.UTF8), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("dict.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("s"), new String[]{"a", "a", "a", "b", "b", "b"}));
-            sut.writeChunk(Map.of(ColumnName.of("s"), new String[]{"c", "c", "c", "a", "a", "a"}));
+    void dictColumn_recordsTheValuesBounds(@TempDir Path tmp) throws IOException {
+        // Given — a low-cardinality column, written as a dictionary: its zone bounds are the values'
+        String[] values = new String[2 * ZONE];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i < ZONE ? (i % 2 == 0 ? "b" : "a") : (i % 2 == 0 ? "c" : "a");
         }
+        Path file = write(tmp, DTypes.UTF8, LEGACY, (Object) values);
 
-        // When / Then — zoned over a dict data child, MAX+MIN+NULL_COUNT, string min/max per zone
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout column = reader.layout().children().getFirst();
-            assertThat(column.isZoned()).isTrue();
-            assertThat(column.children().getFirst().isDict()).isTrue();
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x58); // MAX+MIN+NULL_COUNT
+        // When
+        List<ArrayStats> result = zoneStats(file);
 
-            Layout zonesFlat = column.children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats =
-                        (StructArray) reader.decodeSegment(spec, utf8StatsTableDtype(), 2, arena);
-                VarBinArray max = (VarBinArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                VarBinArray min = (VarBinArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                assertThat(min.getString(0)).isEqualTo("a");
-                assertThat(max.getString(0)).isEqualTo("b");
-                assertThat(min.getString(1)).isEqualTo("a");
-                assertThat(max.getString(1)).isEqualTo("c");
-            }
-        }
-    }
-
-    @Test
-    void primitiveDictColumn_emitsNumericMinMaxZoneMapWrappingDict(@TempDir Path tmp) throws IOException {
-        // Given a low-cardinality I64 column across 2 chunks of 6 with heavy repeats → vortex.dict.
-        // Zone-map min/max are computed on the logical I64 values: zone 0 = 1..2, zone 1 = 1..3.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("v")), List.of(DTypes.I64), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("primdict.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), new long[]{1, 1, 1, 2, 2, 2}));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new long[]{3, 3, 3, 1, 1, 1}));
-        }
-
-        // When / Then — zoned over a dict child with MAX+MIN+NULL_COUNT, numeric min/max per zone
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout column = reader.layout().children().getFirst();
-            assertThat(column.isZoned()).isTrue();
-            assertThat(column.children().getFirst().isDict()).isTrue();
-            MemorySegment meta = column.metadata();
-            assertThat(meta.get(ValueLayout.JAVA_BYTE, 4)).isEqualTo((byte) 0x78);
-
-            Layout zonesFlat = column.children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, numericStatsTableDtype(), 2, arena);
-                LongArray max = (LongArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                LongArray min = (LongArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                LongArray sum = (LongArray) ((MaskedArray) stats.field(ColumnName.of("sum"))).inner();
-                assertThat(min.getLong(0)).isEqualTo(1);
-                assertThat(max.getLong(0)).isEqualTo(2);
-                assertThat(min.getLong(1)).isEqualTo(1);
-                assertThat(max.getLong(1)).isEqualTo(3);
-                assertThat(sum.getLong(0)).isEqualTo(1 + 1 + 1 + 2 + 2 + 2);
-                assertThat(sum.getLong(1)).isEqualTo(3 + 3 + 3 + 1 + 1 + 1);
-            }
-        }
-    }
-
-    @Test
-    void zoneMaps_f64StatsPayloadDecodesPerZoneMinMaxSum(@TempDir Path tmp) throws IOException {
-        // Given a zone-mapped F64 file (3 zones of 4 rows). Only I64 stats are otherwise covered, so
-        // the float stat path — scalarDouble plus the F64 arms of statColumn/sumColumn — is untested:
-        // a decode that returned 0.0 or read the wrong scalar field would slip through. Fractional
-        // .5 values also make a truncating (int) decode observable.
-        DType.Struct schema = new DType.Struct(List.of(ColumnName.of("v")), List.of(DTypes.F64), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("zoned-f64.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            for (int z = 0; z < 3; z++) {
-                double[] v = new double[4];
-                for (int i = 0; i < 4; i++) {
-                    v[i] = z * 4.0 + i + 0.5;
-                }
-                sut.writeChunk(Map.of(ColumnName.of("v"), v));
-            }
-        }
-
-        // When / Then min/max/sum per zone decode as exact doubles
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout zonesFlat = reader.layout().children().getFirst().children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, f64StatsTableDtype(), 3, arena);
-                DoubleArray max = (DoubleArray) ((MaskedArray) stats.field(ColumnName.of("max"))).inner();
-                DoubleArray min = (DoubleArray) ((MaskedArray) stats.field(ColumnName.of("min"))).inner();
-                DoubleArray sum = (DoubleArray) ((MaskedArray) stats.field(ColumnName.of("sum"))).inner();
-                for (int z = 0; z < 3; z++) {
-                    double base = z * 4.0;
-                    assertThat(min.getDouble(z)).as("min zone %d", z).isEqualTo(base + 0.5);
-                    assertThat(max.getDouble(z)).as("max zone %d", z).isEqualTo(base + 3.5);
-                    assertThat(sum.getDouble(z)).as("sum zone %d", z)
-                            .isEqualTo((base + 0.5) + (base + 1.5) + (base + 2.5) + (base + 3.5));
-                }
-            }
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(value = PType.class, names = {"I8", "I16", "I32", "F32"})
-    void zoneMaps_perTypeStatsDecodePerZoneMinMax(PType ptype, @TempDir Path tmp) throws IOException {
-        // Given a 2-zone column of `ptype`: zone 0 = [0, 1], zone 1 = [2, 3]. everyPrimitiveType only
-        // checks the layout is zoned; this pins the decoded per-zone MIN/MAX for the I8/I16/I32 and
-        // F32 statColumn arms (and the f32 scalar field read in scalarDouble), which the I64/F64
-        // value tests never reach.
-        DType.Struct schema = new DType.Struct(List.of(ColumnName.of("v")), List.of(new DType.Primitive(ptype, false)), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("ptype-stats-" + ptype + ".vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), sample(ptype, 0)));
-            sut.writeChunk(Map.of(ColumnName.of("v"), sample(ptype, 2)));
-        }
-
-        // When / Then min/max per zone match the source
-        try (VortexReader reader = VortexReader.open(file)) {
-            Layout zonesFlat = reader.layout().children().getFirst().children().get(1);
-            SegmentSpec spec = reader.footer().segmentSpecs().get(zonesFlat.segments().getFirst());
-            try (Arena arena = Arena.ofConfined()) {
-                StructArray stats = (StructArray) reader.decodeSegment(spec, perTypeStatsTableDtype(ptype), 2, arena);
-                MemorySegment min = ((MaskedArray) stats.field(ColumnName.of("min"))).inner().materialize(arena);
-                MemorySegment max = ((MaskedArray) stats.field(ColumnName.of("max"))).inner().materialize(arena);
-                assertThat(readStat(min, ptype, 0)).as("min zone 0").isEqualTo(0.0);
-                assertThat(readStat(max, ptype, 0)).as("max zone 0").isEqualTo(1.0);
-                assertThat(readStat(min, ptype, 1)).as("min zone 1").isEqualTo(2.0);
-                assertThat(readStat(max, ptype, 1)).as("max zone 1").isEqualTo(3.0);
-            }
-        }
+        // Then
+        assertThat(column(file).children().getFirst().isDict()).isTrue();
+        assertThat(result).extracting(ArrayStats::min).containsExactly("a", "a");
+        assertThat(result).extracting(ArrayStats::max).containsExactly("b", "c");
     }
 
     @Test
     void unsignedZoneStats_zeroExtendHighBitValues(@TempDir Path tmp) throws IOException {
-        // Given a U32 column whose second zone's values have the int32 sign bit set — a plain
-        // getInt() sign-extends those to a negative long, which a filter literal (always the true,
-        // zero-extended magnitude) would then compare against backwards.
-        DType.Struct schema = new DType.Struct(
-                List.of(ColumnName.of("v")), List.of(new DType.Primitive(PType.U32, false)), false);
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        Path file = tmp.resolve("unsigned-zone-stats.vtx");
+        // Given — a U32 zone whose values have the int32 sign bit set
+        int[] values = new int[2 * ZONE];
+        Arrays.fill(values, 0, ZONE, 5);
+        Arrays.fill(values, ZONE, 2 * ZONE, (int) 3_000_000_001L);
+        Path file = write(tmp, new DType.Primitive(PType.U32, false), LEGACY, values);
+
+        // When
+        List<ArrayStats> result = zoneStats(file);
+
+        // Then — the unsigned magnitude, not the sign-extended bit pattern
+        assertThat(result).extracting(ArrayStats::max).containsExactly(5L, 3_000_000_001L);
+    }
+
+    private static Path write(Path tmp, DType dtype, WriteOptions options, Object... batches) throws IOException {
+        Path file = tmp.resolve("legacy-" + System.nanoTime() + ".vortex");
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, schema, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), new int[]{5, 6}));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new int[]{(int) 3_000_000_000L, (int) 3_000_000_001L}));
+             var sut = VortexWriter.create(ch, new DType.Struct(List.of(V), List.of(dtype), false), options)) {
+            for (Object batch : batches) {
+                sut.writeChunk(Map.of(V, batch));
+            }
         }
+        return file;
+    }
 
-        // When reading the zone-map table's boxed stats back through the reader's public API
-        try (VortexReader reader = VortexReader.open(file);
-             ScanIterator scan = reader.scan(ScanOptions.all())) {
-            List<ArrayStats> zones = scan.columnZoneStats(ColumnName.of("v"));
-
-            // Then each zone's max is the true unsigned magnitude, not the sign-extended bit pattern
-            assertThat(zones.get(0).max()).isEqualTo(6L);
-            assertThat(zones.get(1).max()).isEqualTo(3_000_000_001L);
+    /// The column's layout, its metadata copied out of the reader's memory before it closes.
+    private static Layout column(Path file) throws IOException {
+        try (VortexReader reader = VortexReader.open(file)) {
+            Layout layout = reader.layout().children().getFirst();
+            MemorySegment metadata = null;
+            if (layout.metadata() != null) {
+                metadata = MemorySegment.ofArray(layout.metadata().toArray(ValueLayout.JAVA_BYTE));
+            }
+            return new Layout(layout.layoutId(), layout.rowCount(), metadata, layout.children(), layout.segments());
         }
     }
 
-    /// Reads the per-zone stat at `idx` from a materialized min/max segment, widened to double for
-    /// uniform assertion across the fixed-width primitive types.
-    private static double readStat(MemorySegment seg, PType ptype, int idx) {
+    private static List<ArrayStats> zoneStats(Path file) throws IOException {
+        try (VortexReader reader = VortexReader.open(file); ScanIterator scan = reader.scan(ScanOptions.all())) {
+            return scan.columnZoneStats(V);
+        }
+    }
+
+    private static long[] range(long from, long to) {
+        long[] out = new long[(int) (to - from)];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = from + i;
+        }
+        return out;
+    }
+
+    /// Two values in the storage shape of `ptype`.
+    private static Object sample(PType ptype) {
         return switch (ptype) {
-            case I8 -> seg.get(ValueLayout.JAVA_BYTE, idx);
-            case I16 -> seg.get(LE_SHORT, (long) idx * 2);
-            case I32 -> seg.get(LE_INT, (long) idx * 4);
-            case F32 -> seg.get(LE_FLOAT, (long) idx * 4);
-            default -> throw new AssertionError(ptype);
+            case I8, U8 -> new byte[]{0, 1};
+            case I16, U16 -> new short[]{0, 1};
+            case F16 -> new short[]{Float.floatToFloat16(0), Float.floatToFloat16(1)};
+            case I32, U32 -> new int[]{0, 1};
+            case I64, U64 -> new long[]{0, 1};
+            case F32 -> new float[]{0, 1};
+            case F64 -> new double[]{0, 1};
         };
-    }
-
-    /// Stats-table dtype for a numeric column of `ptype`: MAX/MIN in the column ptype, SUM widened
-    /// to i64/u64/f64 per [VortexWriter] `zoneSumDtype`, plus NULL_COUNT.
-    private static DType.Struct perTypeStatsTableDtype(PType ptype) {
-        DType minMax = new DType.Primitive(ptype, true);
-        DType sum = switch (ptype) {
-            case U8, U16, U32, U64 -> new DType.Primitive(PType.U64, true);
-            case I8, I16, I32, I64 -> new DType.Primitive(PType.I64, true);
-            default -> new DType.Primitive(PType.F64, true);
-        };
-        return new DType.Struct(
-                List.of(ColumnName.of("max"), ColumnName.of("max_is_truncated"), ColumnName.of("min"), ColumnName.of("min_is_truncated"), ColumnName.of("sum"), ColumnName.of("null_count")),
-                List.of(minMax, DTypes.BOOL, minMax, DTypes.BOOL, sum, new DType.Primitive(PType.U64, true)),
-                false);
-    }
-
-    /// Two values starting at `base` in the storage shape for `ptype`.
-    private static Object sample(PType ptype, int base) {
-        return switch (ptype) {
-            case I8, U8 -> new byte[]{(byte) base, (byte) (base + 1)};
-            case I16, U16 -> new short[]{(short) base, (short) (base + 1)};
-            case F16 -> new short[]{Float.floatToFloat16(base), Float.floatToFloat16(base + 1)};
-            case I32, U32 -> new int[]{base, base + 1};
-            case I64, U64 -> new long[]{base, base + 1};
-            case F32 -> new float[]{base, base + 1};
-            case F64 -> new double[]{base, base + 1};
-        };
-    }
-
-    /// Stats-table dtype for a column with MAX, MIN, NULL_COUNT but no SUM (e.g. an extension
-    /// column over I64 storage — Rust does not sum date/extension columns).
-    private static DType.Struct statsTableDtype() {
-        DType nullableI64 = new DType.Primitive(PType.I64, true);
-        return new DType.Struct(
-                List.of(ColumnName.of("max"), ColumnName.of("max_is_truncated"), ColumnName.of("min"), ColumnName.of("min_is_truncated"), ColumnName.of("null_count")),
-                List.of(nullableI64, DTypes.BOOL, nullableI64, DTypes.BOOL,
-                        new DType.Primitive(PType.U64, true)),
-                false);
-    }
-
-    /// Stats-table dtype for a numeric I64 column: MAX, MIN, SUM (nullable I64), NULL_COUNT.
-    private static DType.Struct numericStatsTableDtype() {
-        DType nullableI64 = new DType.Primitive(PType.I64, true);
-        return new DType.Struct(
-                List.of(ColumnName.of("max"), ColumnName.of("max_is_truncated"), ColumnName.of("min"), ColumnName.of("min_is_truncated"), ColumnName.of("sum"), ColumnName.of("null_count")),
-                List.of(nullableI64, DTypes.BOOL, nullableI64, DTypes.BOOL,
-                        nullableI64, new DType.Primitive(PType.U64, true)),
-                false);
-    }
-
-    /// Stats-table dtype for a numeric F64 column: MAX, MIN, SUM (nullable F64), NULL_COUNT.
-    private static DType.Struct f64StatsTableDtype() {
-        DType nullableF64 = new DType.Primitive(PType.F64, true);
-        return new DType.Struct(
-                List.of(ColumnName.of("max"), ColumnName.of("max_is_truncated"), ColumnName.of("min"), ColumnName.of("min_is_truncated"), ColumnName.of("sum"), ColumnName.of("null_count")),
-                List.of(nullableF64, DTypes.BOOL, nullableF64, DTypes.BOOL,
-                        nullableF64, new DType.Primitive(PType.U64, true)),
-                false);
-    }
-
-    /// Same as [#statsTableDtype()] but with Utf8 (string) MAX/MIN columns.
-    private static DType.Struct utf8StatsTableDtype() {
-        DType nullableUtf8 = new DType.Utf8(true);
-        return new DType.Struct(
-                List.of(ColumnName.of("max"), ColumnName.of("max_is_truncated"), ColumnName.of("min"), ColumnName.of("min_is_truncated"), ColumnName.of("null_count")),
-                List.of(nullableUtf8, DTypes.BOOL, nullableUtf8, DTypes.BOOL,
-                        new DType.Primitive(PType.U64, true)),
-                false);
     }
 }

@@ -76,8 +76,6 @@ final class SegmentEncoder {
     private static final List<EncodingId.WellKnown> WELL_KNOWN_IDS = List.of(EncodingId.WellKnown.values());
 
     private final WriteOptions options;
-    // Only the legacy vortex.stats zone map records a segment's sum: under vortex.zoned it is never read.
-    private final boolean segmentSums;
     // a copy, so a caller's list changed after create() cannot race the encoding tasks
     private final List<EncodingEncoder> encodings;
     // whether the writer was created with DEFAULT_CODECS rather than a caller's encoder list
@@ -104,9 +102,8 @@ final class SegmentEncoder {
 
     /// @throws IllegalArgumentException if a [ColumnEncoding] names a column outside `columns` or an
     ///         encoding this writer cannot produce
-    SegmentEncoder(WriteOptions options, List<EncodingEncoder> encodings, List<ColumnName> columns, boolean segmentSums) {
+    SegmentEncoder(WriteOptions options, List<EncodingEncoder> encodings, List<ColumnName> columns) {
         this.options = options;
-        this.segmentSums = segmentSums;
         this.defaultCodecs = encodings == DEFAULT_CODECS;
         this.encodings = List.copyOf(encodings);
         this.defaultRegistry = buildRegistry(this.encodings);
@@ -222,15 +219,10 @@ final class SegmentEncoder {
                 min = result.statsMin();
                 max = result.statsMax();
             } else {
-                MinMax fallback = ZoneMapStatCodec.columnMinMax(dtype, data);
+                MinMax fallback = ColumnMinMax.of(dtype, data);
                 min = fallback != null ? fallback.min() : null;
                 max = fallback != null ? fallback.max() : null;
             }
-            ProtoScalarValue sum = null;
-            if (segmentSums) {
-                sum = ZoneMapStatCodec.columnSum(dtype, data);
-            }
-            SegmentStats stats = new SegmentStats(min, max, sum, nullCount);
             // the stats the flat segment's root node carries are Rust's, not the zone map's
             result = result.withRootStats(dtype, min, max, RowCount.of(data), nullCount);
             if (event.shouldCommit()) {
@@ -246,7 +238,7 @@ final class SegmentEncoder {
                 event.encodedSize = encodedSize;
                 event.commit();
             }
-            return new EncodedSegment(result, arena, stats);
+            return new EncodedSegment(result, arena);
         } catch (RuntimeException | Error e) {
             arena.close();
             throw e;
@@ -575,11 +567,7 @@ final class SegmentEncoder {
         return List.copyOf(codecs);
     }
 
-    /// One segment's zone-map stats, computed on the logical values before encoding.
-    record SegmentStats(ProtoScalarValue min, ProtoScalarValue max, ProtoScalarValue sum, long nullCount) {
-    }
-
     /// An encoded segment awaiting its ordered write; `arena` owns its buffers.
-    record EncodedSegment(EncodeResult result, Arena arena, SegmentStats stats) {
+    record EncodedSegment(EncodeResult result, Arena arena) {
     }
 }

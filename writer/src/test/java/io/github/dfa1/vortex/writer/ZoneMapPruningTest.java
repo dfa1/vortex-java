@@ -52,18 +52,6 @@ class ZoneMapPruningTest {
             List.of(DTypes.U64),
             false);
 
-    // Three chunks: id in [1..50], [51..100], [101..150]
-    private static Path writeThreeChunks(Path tmp) throws IOException {
-        Path file = tmp.resolve("three_chunks.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, SCHEMA, LegacyZoneMaps.OPTIONS)) {
-            sut.writeChunk(Map.of(ColumnName.of("id"), range(1L, 50L)));
-            sut.writeChunk(Map.of(ColumnName.of("id"), range(51L, 100L)));
-            sut.writeChunk(Map.of(ColumnName.of("id"), range(101L, 150L)));
-        }
-        return file;
-    }
-
     /// Returns one entry per chunk the filter's zone maps keep: its row count. The scan itself
     /// returns only the matching rows, so the pruning decision is read from its plan.
     private static List<Long> scanRowCounts(Path file, ScanFilter filter) throws IOException {
@@ -90,15 +78,6 @@ class ZoneMapPruningTest {
         return arr;
     }
 
-    private static Path writeI64Chunk(Path tmp, long... values) throws IOException {
-        Path file = tmp.resolve("i64_one.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, SCHEMA, LegacyZoneMaps.OPTIONS)) {
-            sut.writeChunk(Map.of(ColumnName.of("id"), values));
-        }
-        return file;
-    }
-
     // Service-loaded so any encoding the writer picks (e.g. ALP for the F32 column) decodes; the
     // tests exercise zone-map pruning, not a specific decoder.
     private static ReadRegistry registry() {
@@ -112,26 +91,6 @@ class ZoneMapPruningTest {
 
     /// 2^63 as raw bits: `Long.MIN_VALUE` is the smallest *signed* long but 2^63 *unsigned*.
     private static final long TWO_POW_63 = Long.MIN_VALUE;
-
-    // Two U64 chunks: a small chunk [10..20] and a chunk of values >= 2^63 (negative as a signed
-    // long), so signed and unsigned ordering diverge.
-    private static Path writeU64Chunks(Path tmp) throws IOException {
-        Path file = tmp.resolve("u64_chunks.vtx");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, U64_SCHEMA, LegacyZoneMaps.OPTIONS)) {
-            sut.writeChunk(Map.of(ColumnName.of("id"), range(10L, 20L)));            // [10..20], 11 rows
-            sut.writeChunk(Map.of(ColumnName.of("id"), urange(TWO_POW_63 + 10, 11))); // [2^63+10 .. 2^63+20], 11 rows
-        }
-        return file;
-    }
-
-    private static long[] urange(long fromBits, int n) {
-        long[] arr = new long[n];
-        for (int i = 0; i < n; i++) {
-            arr[i] = fromBits + i;
-        }
-        return arr;
-    }
 
     // Three F32 chunks of 1 MiB each, all rows 50, 100 and 150. Default `vortex.zoned`
     // zones carry nan_count; the legacy `vortex.stats` table does not, and without it a float chunk
@@ -184,7 +143,7 @@ class ZoneMapPruningTest {
     @Test
     void gte_prunesChunksBelowThreshold(@TempDir Path tmp) throws IOException {
         // Given — chunk 1 max=50, threshold=75 → chunk 1 pruned
-        Path file = writeThreeChunks(tmp);
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         List<Long> rowCounts = scanRowCounts(file, ScanFilter.gte(ColumnName.of("id"), 75L));
@@ -196,7 +155,7 @@ class ZoneMapPruningTest {
     @Test
     void lte_prunesChunksAboveThreshold(@TempDir Path tmp) throws IOException {
         // Given — chunk 3 min=101, threshold=75 → chunk 3 pruned
-        Path file = writeThreeChunks(tmp);
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         List<Long> rowCounts = scanRowCounts(file, ScanFilter.lte(ColumnName.of("id"), 75L));
@@ -210,7 +169,7 @@ class ZoneMapPruningTest {
     @Test
     void eq_prunesChunksExcludingValue(@TempDir Path tmp) throws IOException {
         // Given — id=75 only falls in chunk 2 [51..100]; chunks 1 and 3 pruned
-        Path file = writeThreeChunks(tmp);
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         List<Long> rowCounts = scanRowCounts(file, ScanFilter.eq(ColumnName.of("id"), 75L));
@@ -222,7 +181,7 @@ class ZoneMapPruningTest {
     @Test
     void and_prunesChunksExcludedByAnySubFilter(@TempDir Path tmp) throws IOException {
         // Given — AND(id>=51, id<=100): chunk 1 pruned by gte, chunk 3 pruned by lte
-        Path file = writeThreeChunks(tmp);
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         List<Long> rowCounts = scanRowCounts(file, ScanFilter.and(
@@ -236,7 +195,7 @@ class ZoneMapPruningTest {
     @Test
     void noFilter_returnsAllChunks(@TempDir Path tmp) throws IOException {
         // Given
-        Path file = writeThreeChunks(tmp);
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         List<Long> rowCounts = scanRowCounts(file, null);
@@ -253,7 +212,7 @@ class ZoneMapPruningTest {
         @Test
         void eq_onlyExactMatchCollected(@TempDir Path tmp) throws IOException {
             // Given — id=75 lands in chunk 2 [51..100]; exactly one row matches
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             long predicate = 75L;
             var opts = ScanOptions.columns(ColumnName.of("id")).withFilter(ScanFilter.eq(ColumnName.of("id"), predicate));
 
@@ -267,7 +226,7 @@ class ZoneMapPruningTest {
         @Test
         void gte_allCollectedValuesAtOrAboveThreshold(@TempDir Path tmp) throws IOException {
             // Given — threshold=75: chunks 2 and 3 survive zone-map; rows below 75 in chunk 2 must not appear
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             long threshold = 75L;
             var opts = ScanOptions.columns(ColumnName.of("id")).withFilter(ScanFilter.gte(ColumnName.of("id"), threshold));
 
@@ -281,7 +240,7 @@ class ZoneMapPruningTest {
         @Test
         void and_allCollectedValuesInsideRange(@TempDir Path tmp) throws IOException {
             // Given — AND(id>=60, id<=90): only chunk 2 survives zone-map; 31 rows match
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             long lo = 60L, hi = 90L;
             var opts = ScanOptions.columns(ColumnName.of("id")).withFilter(
                     ScanFilter.and(ScanFilter.gte(ColumnName.of("id"), lo), ScanFilter.lte(ColumnName.of("id"), hi)));
@@ -338,7 +297,7 @@ class ZoneMapPruningTest {
         void integerValuePrunesLikeLong(String name, Function<Object, ScanFilter> make, List<Long> expected,
                 @TempDir Path tmp) throws IOException {
             // Given — id in [1..50],[51..100],[101..150]
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
             // When — the same numeric value, boxed first as Long (stat width) then as Integer
             List<Long> asLong = scanRowCounts(file, make.apply(75L));
@@ -370,7 +329,7 @@ class ZoneMapPruningTest {
         void prunesByUnsignedOrder(String name, ScanFilter filter, List<Long> expected, @TempDir Path tmp)
                 throws IOException {
             // Given
-            Path file = writeU64Chunks(tmp);
+            Path file = LegacyStatsFixtures.path("u64-two-batches.vortex");
 
             // When
             List<Long> rowCounts = scanRowCounts(file, filter);
@@ -449,7 +408,7 @@ class ZoneMapPruningTest {
         @Test
         void legacyZonesWithoutNanCountNeverPruneOnMax(@TempDir Path tmp) throws IOException {
             // Given legacy `vortex.stats` zones, which carry no nan_count
-            Path file = writeFloatChunks(tmp, LegacyZoneMaps.OPTIONS, 1.0f, 2.0f);
+            Path file = LegacyStatsFixtures.path("f32-two-fills.vortex");
 
             // When
             List<Long> result = scanRowCounts(file, ScanFilter.gt(ColumnName.of("v"), 5.0f));
@@ -514,7 +473,7 @@ class ZoneMapPruningTest {
             // Given — a chunk whose max (2^53 + 1) is NOT exactly representable as a double, so a
             // double-domain compare would round it down and wrongly prune the matching row
             long max = (1L << 53) + 1;
-            Path file = writeI64Chunk(tmp, max - 2, max - 1, max);
+            Path file = LegacyStatsFixtures.path("i64-near-max.vortex");
             ScanFilter filter = ScanFilter.gt(ColumnName.of("id"), (double) (1L << 53));
 
             // When / Then — refused even though 2^53 is whole: the dtype differs, not the value
@@ -541,7 +500,7 @@ class ZoneMapPruningTest {
         void stringValueOnNumericColumn_throws(String name, Function<Object, ScanFilter> make,
                 @TempDir Path tmp) throws IOException {
             // Given
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = make.apply("not-a-number");
 
             // When / Then
@@ -564,7 +523,7 @@ class ZoneMapPruningTest {
         @Test
         void between_prunesChunksDisjointFromRange(@TempDir Path tmp) throws IOException {
             // Given — [40,60] overlaps chunks 1 (40..50) and 2 (51..60); chunk 3 is disjoint
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = new ScanFilter.Column(ColumnName.of("id"), new Predicate.Between(40L, 60L));
 
             // When / Then — survivors match a brute-force scan (chunk 3 pruned, never wrongly)
@@ -574,7 +533,7 @@ class ZoneMapPruningTest {
         @Test
         void between_disjointFromEveryChunk_prunesAll(@TempDir Path tmp) throws IOException {
             // Given — [200,300] lies above every chunk's max
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = new ScanFilter.Column(ColumnName.of("id"), new Predicate.Between(200L, 300L));
 
             // When / Then — no chunk can match, so all are pruned
@@ -584,7 +543,7 @@ class ZoneMapPruningTest {
         @Test
         void or_prunesOnlyChunksDisjointFromBothSides(@TempDir Path tmp) throws IOException {
             // Given — (id<40 OR id>120): chunk 1 matches the left, chunk 3 the right, chunk 2 neither
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = new ScanFilter.Column(ColumnName.of("id"),
                     new Predicate.Or(new Predicate.Lt(40L), new Predicate.Gt(120L)));
 
@@ -595,7 +554,7 @@ class ZoneMapPruningTest {
         @Test
         void neq_neverPrunesWhenSomeRowDiffers(@TempDir Path tmp) throws IOException {
             // Given — id != 75: every chunk holds a row different from 75, so none may be pruned
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = ScanFilter.neq(ColumnName.of("id"), 75L);
 
             // When / Then
@@ -605,7 +564,7 @@ class ZoneMapPruningTest {
         @Test
         void gte_prunesOnlyChunksEntirelyBelow(@TempDir Path tmp) throws IOException {
             // Given — id >= 75: chunk 1 (max 50) is entirely below the threshold
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = ScanFilter.gte(ColumnName.of("id"), 75L);
 
             // When / Then
@@ -615,7 +574,7 @@ class ZoneMapPruningTest {
         @Test
         void lte_prunesOnlyChunksEntirelyAbove(@TempDir Path tmp) throws IOException {
             // Given — id <= 75: chunk 3 (min 101) is entirely above the threshold
-            Path file = writeThreeChunks(tmp);
+            Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
             ScanFilter filter = ScanFilter.lte(ColumnName.of("id"), 75L);
 
             // When / Then
@@ -650,27 +609,11 @@ class ZoneMapPruningTest {
                 List.of(DTypes.UTF8, DTypes.I64),
                 false);
 
-        /// Four chunks, each holding a single distinct symbol, so a predicate on one symbol must
-        /// leave exactly one chunk. The `n` column is there to make the shape realistic: it supplies
-        /// the per-chunk window boundaries any multi-column file already has.
-        private Path writeFourChunks(Path tmp, boolean globalDict) throws IOException {
-            Path file = tmp.resolve("dict_" + globalDict + ".vtx");
-            try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 var sut = VortexWriter.create(ch, DICT_SCHEMA, LegacyZoneMaps.OPTIONS.withGlobalDict(globalDict))) {
-                for (int c = 0; c < 4; c++) {
-                    String[] symbols = new String[1_000];
-                    Arrays.fill(symbols, "sym" + c);
-                    sut.writeChunk(Map.of(ColumnName.of("s"), symbols, ColumnName.of("n"), range(c * 1_000L, c * 1_000L + 999L)));
-                }
-            }
-            return file;
-        }
-
         @Test
         void prunesLikeThePerChunkShapeOfTheSameData(@TempDir Path tmp) throws IOException {
             // Given the same four chunks written both ways
-            Path withDict = writeFourChunks(tmp, true);
-            Path withoutDict = writeFourChunks(tmp, false);
+            Path withDict = LegacyStatsFixtures.path("dict-four-symbols-global-dict.vortex");
+            Path withoutDict = LegacyStatsFixtures.path("dict-four-symbols-no-dict.vortex");
 
             // When filtering on the value only the third chunk holds
             List<Long> result = scanRowCounts(withDict, ScanFilter.eq(ColumnName.of("s"), "sym2"));
@@ -683,7 +626,7 @@ class ZoneMapPruningTest {
         @Test
         void prunedScanStillReturnsEveryMatchingRow(@TempDir Path tmp) throws IOException {
             // Given — pruning must never drop a matching row, so assert values, not just counts
-            Path file = writeFourChunks(tmp, true);
+            Path file = LegacyStatsFixtures.path("dict-four-symbols-global-dict.vortex");
 
             // When
             List<String> result = new ArrayList<>();
@@ -701,32 +644,13 @@ class ZoneMapPruningTest {
             assertThat(result).hasSize(1_000).containsOnly("sym2");
         }
 
-        /// Nullable variant of [#writeFourChunks]: chunk 2 is entirely null, the others hold one
-        /// distinct symbol each.
-        private Path writeFourChunksWithANullChunk(Path tmp, boolean globalDict) throws IOException {
-            DType.Struct schema = new DType.Struct(
-                    List.of(ColumnName.of("s"), ColumnName.of("n")),
-                    List.of(new DType.Utf8(true), DTypes.I64),
-                    false);
-            Path file = tmp.resolve("dict_nulls_" + globalDict + ".vtx");
-            try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 var sut = VortexWriter.create(ch, schema, LegacyZoneMaps.OPTIONS.withGlobalDict(globalDict))) {
-                for (int c = 0; c < 4; c++) {
-                    String[] symbols = new String[1_000];
-                    Arrays.fill(symbols, c == 2 ? null : "sym" + c);
-                    sut.writeChunk(Map.of(ColumnName.of("s"), symbols, ColumnName.of("n"), range(c * 1_000L, c * 1_000L + 999L)));
-                }
-            }
-            return file;
-        }
-
         @Test
         void isNotNull_prunesTheAllNullChunk(@TempDir Path tmp) throws IOException {
             // Given — the zone's nullCount has to be compared against the ZONE's row count. A dict
             // column's covering layout spans the whole column, so judging against that count could
             // never see an all-null chunk and every chunk was decoded.
-            Path withDict = writeFourChunksWithANullChunk(tmp, true);
-            Path withoutDict = writeFourChunksWithANullChunk(tmp, false);
+            Path withDict = LegacyStatsFixtures.path("dict-null-batch-global-dict.vortex");
+            Path withoutDict = LegacyStatsFixtures.path("dict-null-batch-no-dict.vortex");
 
             // When
             List<Long> result = scanRowCounts(withDict, ScanFilter.isNotNull(ColumnName.of("s")));
@@ -739,7 +663,7 @@ class ZoneMapPruningTest {
         @Test
         void isNull_prunesTheNullFreeChunks(@TempDir Path tmp) throws IOException {
             // Given
-            Path file = writeFourChunksWithANullChunk(tmp, true);
+            Path file = LegacyStatsFixtures.path("dict-null-batch-global-dict.vortex");
 
             // When / Then — only the all-null chunk can hold a null
             assertThat(scanRowCounts(file, ScanFilter.isNull(ColumnName.of("s")))).containsExactly(1_000L);
@@ -748,7 +672,7 @@ class ZoneMapPruningTest {
         @Test
         void filterOnAnAbsentValue_prunesEveryChunk(@TempDir Path tmp) throws IOException {
             // Given
-            Path file = writeFourChunks(tmp, true);
+            Path file = LegacyStatsFixtures.path("dict-four-symbols-global-dict.vortex");
 
             // When / Then — no chunk's zone can hold "nope", so nothing is decoded at all
             assertThat(scanRowCounts(file, ScanFilter.eq(ColumnName.of("s"), "nope"))).isEmpty();

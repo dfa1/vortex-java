@@ -141,19 +141,18 @@ class VortexInspectorIntegrationTest {
 
     @Test
     void htmlReport_globalDictColumn_chunkMinMaxAreValuesNotCodes(@TempDir Path tmp) throws IOException {
-        // Given — a global-dictionary column stores per-chunk *codes* under its zone map; their
-        // array-level min/max are code numbers (0, 1, ...), not values. Chunk 0 holds only
-        // "apple"/"banana" and chunk 1 only "cherry"/"date", so each chunk row must show its own
-        // value range, which only the zone-map table carries. The legacy vortex.stats layout (an
-        // edition before core2026.08.0) zones per batch; default vortex.zoned zones per 8192 rows.
+        // Given — a global-dictionary column stores its chunks' *codes*; their array-level min/max
+        // are code numbers (0, 1), not values, so the chunk row must show the value range, which
+        // only the zone-map table carries. The legacy table records exact string bounds (vortex.zoned
+        // only bounds them, which the report leaves out); its two 8192-row zones fold into the chunk.
         Path file = tmp.resolve("dict.vtx");
         ColumnName fruit = ColumnName.of("fruit");
         var schema = new DType.Struct(List.of(fruit), List.of(DTypes.UTF8), false);
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var writer = io.github.dfa1.vortex.writer.VortexWriter.create(ch, schema,
                      WriteOptions.cascading(3).withEdition(io.github.dfa1.vortex.core.model.Editions.CORE_2025_10_0))) {
-            writer.writeChunk(Map.of(fruit, repeat(1_000, "apple", "banana")));
-            writer.writeChunk(Map.of(fruit, repeat(1_000, "cherry", "date")));
+            writer.writeChunk(Map.of(fruit, repeat(8_192, "apple", "banana")));
+            writer.writeChunk(Map.of(fruit, repeat(8_192, "cherry", "date")));
         }
 
         // When
@@ -163,9 +162,8 @@ class VortexInspectorIntegrationTest {
         }
 
         // Then
-        assertThat(result)
-                .contains("<td><code>apple</code></td><td><code>banana</code></td>")
-                .contains("<td><code>cherry</code></td><td><code>date</code></td>");
+        assertThat(result).contains("<td><code>apple</code></td><td><code>date</code></td>")
+                .doesNotContain("<td><code>0</code></td><td><code>1</code></td>");
     }
 
     @Test

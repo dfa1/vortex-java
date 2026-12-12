@@ -161,8 +161,9 @@ class RewriteCommandTest {
     }
 
     @Test
-    void editionTooOldForTheData_failsAndLeavesNoOutput(@TempDir Path tmp) throws IOException {
-        // Given — a nullable utf8 column is written as vortex.masked, which joins core2025.10.0
+    void oldestEdition_rewritesNullableColumnsWithItsEncodings(@TempDir Path tmp) throws IOException {
+        // Given — nullable primitive and utf8 columns: as in Rust, each keeps its validity in the
+        // encoding that stores its values, so the first core edition, without vortex.masked, holds them
         Path source = writeSource(tmp, 10);
         Path output = tmp.resolve("out.vortex");
 
@@ -170,10 +171,10 @@ class RewriteCommandTest {
         CliTestSupport.Captured result = capture(() -> RewriteCommand.run(new String[]{
                 "rewrite", "--edition", "core2025.05.0", source.toString(), output.toString()}));
 
-        // Then — the edition guard's own message says which edition to enable, and no partial file stays
-        assertThat(result.status()).isEqualTo(ExitStatus.ERROR);
-        assertThat(result.stderr()).contains("vortex.masked").contains("core2025.10.0");
-        assertThat(output).doesNotExist();
+        // Then
+        assertThat(result.status()).as(result.stderr()).isEqualTo(ExitStatus.OK);
+        assertThat(longs(output, ID)).isEqualTo(longs(source, ID));
+        assertThat(strings(output, NAME)).isEqualTo(strings(source, NAME));
     }
 
     @Test

@@ -668,10 +668,10 @@ try (Connection conn = VortexCalcite.connect(Path.of("/data/vortex"))) {
 }
 ```
 
-Whole-table `min`/`max`/`sum` aggregates are answered straight from zone-map statistics — no data
-segment is decoded — on files with the legacy `vortex.stats` zone map (written with
-`WriteOptions.defaults().withEdition(Editions.CORE_2025_10_0)`). Files with the default
-`vortex.zoned` zone map answer them through a scan. Column names that collide with SQL reserved words (`close`, `open`, `value`,
+Whole-table `min`/`max`/`count` aggregates are answered straight from zone-map statistics — no data
+segment is decoded. `sum` needs a per-zone sum, which only files from older writers carry
+(vortex-java up to 0.22 targeting an edition before `core2026.08.0`, or older Rust); on any other
+file it is answered through a scan. Column names that collide with SQL reserved words (`close`, `open`, `value`,
 `year`, …) work unquoted; the handful that open a typed literal (`date`, `time`, `timestamp`,
 `interval`) still need double quotes: `select "date" from vtx.ohlc`. See
 [reference.md#calcite-sql-adapter](reference.md#calcite-sql-adapter) for the full lexical/parser

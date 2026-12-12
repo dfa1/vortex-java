@@ -4,7 +4,6 @@ import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.writer.encode.MaskedEncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import io.github.dfa1.vortex.writer.encode.RowCount;
@@ -42,9 +41,9 @@ final class GlobalDictWriter {
     private final WriteOptions options;
     private final SegmentEncoder encoder;
     private final SegmentSink sink;
-    // Rust's repartition of the codes, as of any data column; the legacy zone map keeps one code
-    // chunk per batch, its zones.
-    private final boolean repartitionCodes;
+    // Rust's pipeline (zone maps on, any edition): the codes repartitioned like any data column,
+    // and decimal columns admitted as Rust 0.95 admits them.
+    private final boolean rustPipeline;
     private final ChunkAppender demoted;
     // Aggregate bytes every candidate's dictionaries may retain, from
     // WriteOptions.globalDictMaxRetainedBytes(): a secondary safety net (ADR 0021) so no set of
@@ -58,22 +57,17 @@ final class GlobalDictWriter {
     private final Map<ColumnName, List<DictColumnState>> dictRuns;
     private final Map<ColumnName, List<DictColRef>> dictColRefs;
 
-    GlobalDictWriter(WriteOptions options, SegmentEncoder encoder, SegmentSink sink, boolean repartitionCodes,
+    GlobalDictWriter(WriteOptions options, SegmentEncoder encoder, SegmentSink sink, boolean rustPipeline,
             ChunkAppender demoted) {
         this.options = options;
         this.encoder = encoder;
         this.sink = sink;
-        this.repartitionCodes = repartitionCodes;
+        this.rustPipeline = rustPipeline;
         this.demoted = demoted;
         this.retainedBudget = options.globalDictMaxRetainedBytes().bytes();
         this.dictStates = new LinkedHashMap<>();
         this.dictRuns = new LinkedHashMap<>();
         this.dictColRefs = new LinkedHashMap<>();
-    }
-
-    /// Whether the legacy `vortex.stats` zone map is written, the only reader of the chunk sums.
-    private boolean legacyZoneMap() {
-        return options.enableZoneMaps() && !repartitionCodes;
     }
 
     /// Decides from a column's first batch whether it becomes a candidate.
@@ -118,9 +112,9 @@ final class GlobalDictWriter {
             candidate = DictColumnState.isVarBinDictCandidate(
                     Arrays.copyOf((Object[]) values, probeRows),
                     validity != null ? Arrays.copyOf(validity, probeRows) : null);
-        } else if (colDtype instanceof DType.Decimal && repartitionCodes) {
+        } else if (colDtype instanceof DType.Decimal && rustPipeline) {
             // Rust 0.95 admits decimals too, by its probe: a dictionary, or byte parts whose one part
-            // is one. Its dict layouts held no decimals before, so the legacy targets keep theirs out.
+            // is one.
             if (options.allowedCascading() == 0) {
                 int probeRows = Math.min(Repartitioner.BLOCK_ROWS, ((Object[]) values).length);
                 candidate = DictColumnState.isVarBinDictCandidate(
@@ -131,7 +125,7 @@ final class GlobalDictWriter {
             }
         }
         if (candidate) {
-            DictColumnState state = new DictColumnState(colDtype, legacyZoneMap());
+            DictColumnState state = new DictColumnState(colDtype);
             state.seedByFrequency(Repartitioner.head(data, Math.min(Repartitioner.BLOCK_ROWS, RowCount.of(data))));
             dictStates.put(colName, state);
         }
@@ -196,7 +190,7 @@ final class GlobalDictWriter {
                 return;
             }
             dictRuns.computeIfAbsent(colName, _ -> new ArrayList<>()).add(state);
-            dictStates.put(colName, new DictColumnState(colDtype, legacyZoneMap()));
+            dictStates.put(colName, new DictColumnState(colDtype));
             rest = consumed == 0 ? rest : Repartitioner.tail(rest, consumed);
         }
     }
@@ -308,14 +302,13 @@ final class GlobalDictWriter {
     }
 
     // The buffered codes are already the wire codes: first-seen order, null included. Rust's dict
-    // strategy coalesces the codes like any data column, so U16 codes chunk at 512Ki rows; the
-    // legacy zone map keeps one code chunk per batch, its zones. The codes compress without a
+    // strategy coalesces the codes like any data column, so U16 codes chunk at 512Ki rows. The codes compress without a
     // dictionary, as Rust's codes compressor leaves IntDictScheme out (vortex-file strategy.rs).
     private void writeGlobalDictCodes(ColumnName colName, DictColumnState state, int valuesSegIdx) throws IOException {
         DType codesDtype = new DType.Primitive(state.codesPType(), false);
         List<Integer> codesSegIdxes = new ArrayList<>();
         List<Long> codesRowCounts = new ArrayList<>();
-        Repartitioner repartitioner = repartitionCodes ? new Repartitioner(codesDtype) : null;
+        Repartitioner repartitioner = rustPipeline ? new Repartitioner(codesDtype) : null;
         for (int c = 0; c < state.chunkCount(); c++) {
             short[] buffered = state.chunkCodes(c);
             Object codes = buffered;
@@ -338,19 +331,15 @@ final class GlobalDictWriter {
             codesRowCounts.add((long) RowCount.of(last));
         }
         dictColRefs.computeIfAbsent(colName, _ -> new ArrayList<>()).add(new DictColRef(valuesSegIdx, state.cardinality(),
-                codesSegIdxes, codesRowCounts, state.chunkRowCounts(), state.chunkNullCounts(),
-                state.chunkStatsMin(), state.chunkStatsMax(), state.chunkStatsSum(), state.codesPType(), false));
+                codesSegIdxes, codesRowCounts, state.chunkRowCounts(), state.codesPType(), false));
     }
 
-    /// One written dictionary: its values segment, its code chunks, and the per-batch stats the
-    /// legacy zone map is built from.
+    /// One written dictionary: its values segment, its code chunks and each ingested batch's rows.
     ///
     /// @param codesPType    the codes' ptype, declared in the dict layout's metadata
     /// @param nullableCodes whether the codes child carries validity (Rust's `is_nullable_codes`)
     record DictColRef(int valuesSegIdx, long valuesLen, List<Integer> codesSegIdxes,
-            List<Long> codesRowCounts, List<Long> chunkRowCounts, List<Long> chunkNullCounts,
-            List<ProtoScalarValue> chunkStatsMin, List<ProtoScalarValue> chunkStatsMax, List<ProtoScalarValue> chunkStatsSum,
-            PType codesPType, boolean nullableCodes) {
+            List<Long> codesRowCounts, List<Long> chunkRowCounts, PType codesPType, boolean nullableCodes) {
         long totalRows() {
             return chunkRowCounts.stream().mapToLong(Long::longValue).sum();
         }

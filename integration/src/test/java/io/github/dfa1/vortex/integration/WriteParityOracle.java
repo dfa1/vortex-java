@@ -114,14 +114,37 @@ final class WriteParityOracle {
         ArrowOracle.assertSameRead(files.java(), ScanOptions.all());
     }
 
+    /// Writes `batches` with both writers targeting `edition`: vortex-jni on a session with that edition
+    /// enabled, vortex-java with [WriteOptions#withEdition(io.github.dfa1.vortex.core.model.Edition)].
+    ///
+    /// @param dir     where the two files go
+    /// @param batches the input, one write call per batch; the caller owns and closes them
+    /// @param edition the core edition both writers target
+    /// @return the two files
+    /// @throws IOException if a write fails
+    static WrittenFiles write(Path dir, List<VectorSchemaRoot> batches, io.github.dfa1.vortex.core.model.Edition edition)
+            throws IOException {
+        Path jni = dir.resolve("jni.vortex");
+        Path java = dir.resolve("java.vortex");
+        Session session = Session.create();
+        session.enableEdition(edition.id().toString());
+        writeWithJni(jni, batches, session);
+        writeWithJava(java, batches, WriteOptions.defaults().withEdition(edition));
+        return new WrittenFiles(jni, java, Files.size(jni), Files.size(java));
+    }
+
     /// Writes `batches` with vortex-jni's writer, its default options.
     ///
     /// @param path    the file to write
     /// @param batches the input, one `writeBatch` per batch; the caller owns and closes them
     /// @throws IOException if the write fails
     static void writeWithJni(Path path, List<VectorSchemaRoot> batches) throws IOException {
+        writeWithJni(path, batches, SESSIONS.get());
+    }
+
+    private static void writeWithJni(Path path, List<VectorSchemaRoot> batches, Session session) throws IOException {
         Schema schema = batches.getFirst().getSchema();
-        try (VortexWriter writer = VortexWriter.builder(SESSIONS.get(), path.toAbsolutePath().toUri().toString(),
+        try (VortexWriter writer = VortexWriter.builder(session, path.toAbsolutePath().toUri().toString(),
                 schema, ALLOCATOR).build()) {
             for (VectorSchemaRoot batch : batches) {
                 try (ArrowArray array = ArrowArray.allocateNew(ALLOCATOR);

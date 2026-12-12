@@ -66,10 +66,13 @@ public final class VortexWriter implements Closeable {
     private final WriteRegistry extensionRegistry;
     /// Serializes the schema at close, reusing the extension metadata bytes checked at create.
     private final DTypeFbsSerializer dtypeSerializer;
-    // Rust's vortex.zoned: fixed 8192-row zones fed from the raw batches, independent of chunking.
-    // Used when the targeted core edition includes the layout; otherwise the legacy per-chunk
-    // vortex.stats zone map, whose targets also keep one chunk per batch.
+    // Rust's vortex.zoned layout, when the targeted core edition includes it; otherwise the legacy
+    // vortex.stats one, over the same 8192-row zones.
     private final boolean zonedLayout;
+    // Rust's write pipeline above the zone maps: repartitioned chunks, constant runs, repartitioned
+    // dictionary codes. Rust 0.96 runs it for every edition, writing an older one's zones as the
+    // legacy vortex.stats table.
+    private final boolean rustPipeline;
     private final GlobalDictWriter globalDict;
     private final ZoneMapWriter zoneMaps;
     // Rust's footer file statistics, one per top-level field in schema order, fed the raw batches.
@@ -111,14 +114,12 @@ public final class VortexWriter implements Closeable {
         this.dtypeSerializer = new DTypeFbsSerializer(extensionRegistry);
         validateExtensions(schema);
         this.zonedLayout = options.enableZoneMaps() && editionHasZonedLayout(options.editions());
-        // a segment's sum feeds only the legacy vortex.stats zone map
-        this.segmentEncoder = new SegmentEncoder(options, encodings, schema.fieldNames(),
-                options.enableZoneMaps() && !zonedLayout);
+        this.rustPipeline = options.enableZoneMaps();
+        this.segmentEncoder = new SegmentEncoder(options, encodings, schema.fieldNames());
         this.sink = new SegmentSink(channel, segmentEncoder, options.executor());
-        this.globalDict = new GlobalDictWriter(options, segmentEncoder, sink, zonedLayout, this::appendChunk);
+        this.globalDict = new GlobalDictWriter(options, segmentEncoder, sink, rustPipeline, this::appendChunk);
         this.structColumns = new StructColumns(schema);
-        this.zoneMaps = new ZoneMapWriter(structColumns.leafSchema(), options, zonedLayout, segmentEncoder, sink,
-                structColumns.unzoned());
+        this.zoneMaps = new ZoneMapWriter(options, zonedLayout, segmentEncoder, sink);
         this.fileStats = schema.fieldTypes().stream().map(FileStatsAccumulator::new).toList();
         this.colChunks = new LinkedHashMap<>();
         for (ColumnName name : structColumns.leafSchema().fieldNames()) {
@@ -354,7 +355,7 @@ public final class VortexWriter implements Closeable {
             // Sizing a string batch reads every string and was the caller thread's largest cost
             // of an import. Columns are independent, so the pool sizes them all at once.
             // A held column's batch may be released behind its run, which these sizes do not measure.
-            if (zonedLayout && Repartitioner.supports(colDtype) && Repartitioner.sizeReadsValues(data)
+            if (rustPipeline && Repartitioner.supports(colDtype) && Repartitioner.sizeReadsValues(data)
                     && !globalDict.isCandidate(colName)
                     && (!holdsConstantRuns(colName) || constantRuns.isReleased(colName))) {
                 // Only read the column's own Repartitioner: creating it here would change the order
@@ -377,10 +378,9 @@ public final class VortexWriter implements Closeable {
         }
     }
 
-    /// Whether `key` goes through Rust's `ConstantStrategy`: only under `vortex.zoned`, whose targets
-    /// are Rust's current writer (the legacy `vortex.stats` ones keep one chunk per batch).
+    /// Whether `key` goes through Rust's `ConstantStrategy`, part of Rust's pipeline.
     private boolean holdsConstantRuns(ColumnName key) {
-        return zonedLayout && segmentEncoder.writesConstantRuns(key);
+        return rustPipeline && segmentEncoder.writesConstantRuns(key);
     }
 
     /// Writes one batch of `key`: a struct is split into its fields, each written as a column of its
@@ -472,8 +472,7 @@ public final class VortexWriter implements Closeable {
     /// Hands one batch of a column to its [Repartitioner], writing every chunk it completes; a
     /// column whose carriers cannot be coalesced is written one chunk per batch.
     private void appendChunk(ColumnName colName, DType colDtype, Object data) throws IOException {
-        // The legacy vortex.stats zone map is one zone per chunk, so its targets keep batch chunks.
-        if (!zonedLayout || !Repartitioner.supports(colDtype)) {
+        if (!rustPipeline || !Repartitioner.supports(colDtype)) {
             writeDataChunk(colName, colDtype, data);
             return;
         }
@@ -528,7 +527,7 @@ public final class VortexWriter implements Closeable {
         flushRepartitioners();
         Map<ColumnName, ChunkRef> validities = flushStructValidities();
         globalDict.flush();
-        zoneMaps.flush(colChunks, globalDict.written());
+        zoneMaps.flush();
         // the zoned layout: Rust's "vortex.zoned" when the edition has it, else the legacy
         // "vortex.stats" alias every reader accepts
         LayoutId zoned = LayoutId.STATS;

@@ -52,27 +52,28 @@ class AggregateWhereBoundaryTest {
 
     @BeforeAll
     static void write() throws Exception {
-        file = tmp.resolve("clustered.vortex");
-        DType.Struct schema = DType.structBuilder()
-                .field(ColumnName.of("id"), DTypes.I64)
-                .field(ColumnName.of("val"), DTypes.I64)
-                .build();
-        // enableZoneMaps=true emits the per-chunk min/max/sum/null-count the tier-1 fold reads and the
-        // classify() step uses to find the boundary zones.
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-            for (int c = 0; c < CHUNKS; c++) {
-                long[] id = new long[CHUNK];
-                long[] val = new long[CHUNK];
-                for (int i = 0; i < CHUNK; i++) {
-                    long v = (long) c * CHUNK + i;
-                    id[i] = v;
-                    val[i] = v;
+        file = LegacyFiles.file("boundary-clustered.vortex", target -> {
+            DType.Struct schema = DType.structBuilder()
+                    .field(ColumnName.of("id"), DTypes.I64)
+                    .field(ColumnName.of("val"), DTypes.I64)
+                    .build();
+            // enableZoneMaps=true emits the per-chunk min/max/sum/null-count the tier-1 fold reads and the
+            // classify() step uses to find the boundary zones.
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+                for (int c = 0; c < CHUNKS; c++) {
+                    long[] id = new long[CHUNK];
+                    long[] val = new long[CHUNK];
+                    for (int i = 0; i < CHUNK; i++) {
+                        long v = (long) c * CHUNK + i;
+                        id[i] = v;
+                        val[i] = v;
+                    }
+                    writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("val"), val));
                 }
-                writer.writeChunk(Map.of(ColumnName.of("id"), id, ColumnName.of("val"), val));
             }
-        }
+        });
     }
 
     @Test
@@ -207,8 +208,7 @@ class AggregateWhereBoundaryTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Primitive(PType.I64, true)),
                 false);
-        Path f = tmp.resolve("nullable-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("nullable-boundary.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3},
                         ColumnName.of("val"), new NullableData(new long[]{10, 0, 30, 0}, new boolean[]{true, false, true, false})),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13},
@@ -246,8 +246,7 @@ class AggregateWhereBoundaryTest {
                 List.of(ColumnName.of("id"), ColumnName.of("name")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Utf8(false)),
                 false);
-        Path f = tmp.resolve("strmin-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("strmin-boundary.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3}, ColumnName.of("name"), new String[]{"a", "b", "c", "d"}),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13}, ColumnName.of("name"), new String[]{"e", "f", "g", "h"}));
 
@@ -275,8 +274,7 @@ class AggregateWhereBoundaryTest {
                 List.of(ColumnName.of("id"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.U64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("u64-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("u64-boundary.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3}, ColumnName.of("val"), new long[]{0, 1, 2, 3}),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13}, ColumnName.of("val"), new long[]{10, 11, 12, 13}));
 
@@ -342,8 +340,7 @@ class AggregateWhereBoundaryTest {
                 List.of(ColumnName.of("id"), ColumnName.of("amt")),
                 List.of(new DType.Primitive(PType.I64, false), new DType.Primitive(PType.I64, true)),
                 false);
-        Path f = tmp.resolve("neq-null-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("neq-null-boundary.vortex", schema,
                 Map.of(ColumnName.of("id"), new long[]{0, 1, 2, 3},
                         ColumnName.of("amt"), new NullableData(new long[]{10, 0, 30, 40}, new boolean[]{true, false, true, true})),
                 Map.of(ColumnName.of("id"), new long[]{10, 11, 12, 13},
@@ -393,8 +390,7 @@ class AggregateWhereBoundaryTest {
                 List.of(ColumnName.of("f"), ColumnName.of("val")),
                 List.of(new DType.Primitive(PType.F64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = tmp.resolve("float-nan-boundary.vortex");
-        writeChunks(f, schema,
+        Path f = writeChunks("float-nan-boundary.vortex", schema,
                 Map.of(ColumnName.of("f"), new double[]{1.0, Double.NaN, 2.0, 3.0}, ColumnName.of("val"), new long[]{10, 20, 30, 40}),
                 Map.of(ColumnName.of("f"), new double[]{4.0, 5.0, 6.0, 7.0}, ColumnName.of("val"), new long[]{50, 60, 70, 80}));
 
@@ -457,15 +453,18 @@ class AggregateWhereBoundaryTest {
         return new Ground(sum, count, min, max);
     }
 
-    private static void writeChunks(Path file, DType.Struct schema, Map<ColumnName, Object> chunk0,
+    /// A legacy two-batch file, one zone per batch: the fixture `name`.
+    private static Path writeChunks(String name, DType.Struct schema, Map<ColumnName, Object> chunk0,
                                     Map<ColumnName, Object> chunk1) throws Exception {
-        // chunkSize large so each writeChunk is exactly one chunk (one zone).
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-            writer.writeChunk(chunk0);
-            writer.writeChunk(chunk1);
-        }
+        return LegacyFiles.file("boundary-" + name, file -> {
+            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false)
+                    .withEdition(Editions.CORE_2025_10_0);
+            try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+                writer.writeChunk(chunk0);
+                writer.writeChunk(chunk1);
+            }
+        });
     }
 
     private static Connection connect() throws Exception {

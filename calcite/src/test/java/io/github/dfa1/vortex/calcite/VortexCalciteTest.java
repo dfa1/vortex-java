@@ -24,9 +24,8 @@ class VortexCalciteTest {
 
     @BeforeAll
     static void writeFile() throws Exception {
-        file = tmp.resolve("ohlc.vortex");
-        // Small two-zone file; the OHLC schema includes reserved-word columns (date, open, close).
-        OhlcGenerator.write(file, 20_000, 10_000);
+        // A small three-zone legacy file; the OHLC schema includes reserved-word columns (date, open, close).
+        file = LegacyFiles.file("ohlc-30000-10000.vortex", f -> OhlcGenerator.writeLegacy(f, 30_000, 10_000));
     }
 
     @Test
@@ -63,7 +62,7 @@ class VortexCalciteTest {
             }
 
             // Then the query runs and returns every row, no back-ticks needed
-            assertThat(rows).isEqualTo(20_000);
+            assertThat(rows).isEqualTo(30_000);
         }
     }
 
@@ -83,7 +82,7 @@ class VortexCalciteTest {
             }
 
             // Then it resolves to the column and returns every row
-            assertThat(rows).isEqualTo(20_000);
+            assertThat(rows).isEqualTo(30_000);
         }
     }
 
@@ -104,7 +103,7 @@ class VortexCalciteTest {
             }
 
             // Then it parses and returns every row
-            assertThat(rows).isEqualTo(20_000);
+            assertThat(rows).isEqualTo(30_000);
         }
     }
 

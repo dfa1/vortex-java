@@ -236,8 +236,10 @@ Layout tree: `Struct → Zoned(Stats) → Chunked → [Flat, Flat, ...]`
 - **Zoned** wraps a child with a per-zone stats table for zone-map pruning. By default the writer
   emits Rust's `vortex.zoned`: fixed 8192-row zones independent of `writeChunk` batches
   (`ZoneAccumulator`), Rust's per-dtype aggregate set, no zone sum (#447). Targets before
-  `core2026.08.0` get the legacy `vortex.stats`: one zone per batch, whose declared length Rust
-  reads as a stride, so it is the shared batch length or `0` when batches differ (#418)
+  `core2026.08.0` get the legacy `vortex.stats` table Rust 0.96 writes over the same zones: max,
+  min (with `_is_truncated` flags), null count and, for floats, NaN count, no sum. The reader takes
+  a legacy zone length as a stride, as Rust does, and places the zones of older files (one per
+  batch, declared length `0` when batches differ) on their chunks
 
 Encoding IDs are strings (`"vortex.primitive"`, `"fastlanes.bitpacked"`). `ReadRegistry` maps IDs →
 `EncodingDecoder`; immutable after construction, built-in decoders are registered explicitly by
