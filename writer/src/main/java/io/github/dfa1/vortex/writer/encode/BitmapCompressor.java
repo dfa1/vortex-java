@@ -16,8 +16,9 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
-/// Rust 0.95's compression of a validity bitmap (`compress_bitmap` in `vortex-compressor`, with the
+/// Rust 0.97's compression of a validity bitmap (`compress_bitmap` in `vortex-compressor`, with the
 /// boolean schemes of `vortex-btrblocks/src/schemes/boolean.rs`): run-end over long runs, sparse
 /// over a dominant value, whichever Rust estimates better, when either estimates better than the
 /// bitmap. The result is kept only when its buffers are smaller than the bitmap's.
@@ -28,6 +29,14 @@ final class BitmapCompressor {
 
     /// Rust's `MAX_CASCADE`, less the bitmap's own level.
     private static final int CHILD_DEPTH = 2;
+
+    /// `BoolSparseScheme`'s fill scalar and constant patch-value scalar, 2 bytes each.
+    private static final int SPARSE_SCALAR_OVERHEAD_BYTES = 4;
+
+    /// `monotonic_index_exclusions`: the run ends and the sparse indices strictly increase, so
+    /// Rust never tries dictionary, run-end, RLE or sparse on them.
+    private static final Set<EncodingId> POSITIONS_EXCLUDED = Set.of(
+            EncodingId.VORTEX_DICT, EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE, EncodingId.VORTEX_SPARSE);
 
     private BitmapCompressor() {
     }
@@ -58,9 +67,10 @@ final class BitmapCompressor {
                 runs++;
             }
         }
-        // Rust's estimates: a run costs a u64 end and a value bit, an exception a u32 index
-        double runEndRatio = bitmapBytes / (runs * 8.125);
-        double sparseRatio = bitmapBytes / (Math.min(trueCount, n - trueCount) * 4.0 + 2.0);
+        // Rust 0.97's estimates price positions at the width the encoders narrow them to: a run
+        // costs an end as wide as the row count plus a value bit
+        double runEndRatio = bitmapBytes / (runs * (PType.narrowestUnsigned(n).byteSize() + 0.125));
+        double sparseRatio = sparseRatio(validity, trueCount, bitmapBytes);
         if (runEndRatio <= 1.0 && sparseRatio <= 1.0) {
             return bitmap;
         }
@@ -77,6 +87,24 @@ final class BitmapCompressor {
             return bitmap;
         }
         return compressed;
+    }
+
+    /// `BoolSparseScheme`'s estimate: each exception costs an index as wide as the last exception's
+    /// position, plus the two scalars; `0` (skipped) when even 1-byte indices cannot shrink the
+    /// bitmap.
+    private static double sparseRatio(boolean[] validity, int trueCount, long bitmapBytes) {
+        int n = validity.length;
+        boolean fill = trueCount > n / 2;
+        int exceptions = fill ? n - trueCount : trueCount;
+        if ((long) exceptions + SPARSE_SCALAR_OVERHEAD_BYTES >= bitmapBytes) {
+            return 0;
+        }
+        int lastIndex = n - 1;
+        while (validity[lastIndex] == fill) {
+            lastIndex--;
+        }
+        int indexWidth = PType.narrowestUnsigned(lastIndex).byteSize();
+        return bitmapBytes / ((double) exceptions * indexWidth + SPARSE_SCALAR_OVERHEAD_BYTES);
     }
 
     /// Whether Rust drops `validity` altogether: an all-true bitmap compresses to a
@@ -116,7 +144,8 @@ final class BitmapCompressor {
         PType indexPType = PType.narrowestUnsigned(indices[indices.length - 1]);
         EncodeResult indexResult = fullCompressor(ctx).encode(
                 new DType.Primitive(indexPType, false),
-                PrimitiveArrays.fromIntsArray(indices, indexPType, EncodingId.VORTEX_SPARSE), ctx);
+                PrimitiveArrays.fromIntsArray(indices, indexPType, EncodingId.VORTEX_SPARSE),
+                ctx.withExcluded(POSITIONS_EXCLUDED));
         boolean[] patchValues = new boolean[indices.length];
         Arrays.fill(patchValues, !fill);
         EncodeResult valueResult = new ConstantEncodingEncoder().encode(DTypes.BOOL, patchValues, ctx);
@@ -151,7 +180,8 @@ final class BitmapCompressor {
         PType endsPType = PType.narrowestUnsigned(n);
         EncodeResult endsResult = fullCompressor(ctx).encode(
                 new DType.Primitive(endsPType, false),
-                PrimitiveArrays.fromIntsArray(ends, endsPType, EncodingId.VORTEX_RUNEND), ctx);
+                PrimitiveArrays.fromIntsArray(ends, endsPType, EncodingId.VORTEX_RUNEND),
+                ctx.withExcluded(POSITIONS_EXCLUDED));
         EncodeResult valuesResult = new BoolEncodingEncoder().encode(DTypes.BOOL, values, ctx);
 
         List<EncodedBuffer> buffers = new ArrayList<>(endsResult.encodedBuffers());

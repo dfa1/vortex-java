@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Validity and boolean columns pick run-end or sparse with their positions priced at the width they are stored in, as vortex 0.97 does, so more mostly-null columns compress their validity. ([#889](https://github.com/dfa1/vortex-java/pull/889))
+
 ## [0.22.1] — 2026-12-12
 
 ### Added
