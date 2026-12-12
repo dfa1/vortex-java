@@ -57,8 +57,9 @@ class FsstTrainingParityIntegrationTest {
                 shape("urls", 2000, i -> "https://example.com/products/" + Long.toHexString(mix(i)) + "/detail?ref=" + i % 97),
                 shape("uuids", 5000, i -> new UUID(mix(i), mix(i + 77)).toString()),
                 shape("urls small", 400, i -> "http://www.example.net/a/" + Long.toHexString(mix(i)) + "/index.html"),
-                // under 16 KiB: taken whole, and the last generation pruned
-                shape("emails whole", 250, i -> "user." + Long.toHexString(mix(i)) + "@mail-" + i % 17 + ".example.com"));
+                // under 16 KiB: taken whole, and the last generation pruned. Rust 0.97 runs a short
+                // array's trials on its own rows, so short emails or urls pick OnPair there
+                shape("uuids whole", 400, i -> new UUID(mix(i), mix(i + 77)).toString()));
     }
 
     @ParameterizedTest(name = "{0}")
