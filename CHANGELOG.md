@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- An array of at most 1024 rows is compared on its own rows with no sampling, its schemes' children sampling as they would on the real write, so short text columns pick OnPair where vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 - Mostly-null and dominant-value numeric columns pick sparse by its byte size, measured on a sample with its children compressed when over 90% null, and a null fill whenever nulls outnumber the top value, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 - Validity and boolean columns pick run-end or sparse with their positions priced at the width they are stored in, as vortex 0.97 does, so more mostly-null columns compress their validity. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 - ALP and ALP-RD ignore whatever a nullable float column holds at its null rows when choosing their parameters and exceptions, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
