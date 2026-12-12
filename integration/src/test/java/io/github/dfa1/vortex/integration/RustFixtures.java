@@ -18,7 +18,7 @@ final class RustFixtures {
     /// `vortex-jni.version` in the root POM: a skew between the two means the live JNI
     /// writer/reader and the static Rust fixtures are exercising different wire formats, so a
     /// wire-format change in between would go uncaught by the fixture-based tests.
-    static final String VERSION = "v0.96.0";
+    static final String VERSION = "v0.97.0";
 
     /// Every release the bucket holds a snapshot of, oldest first, up to [#VERSION]: files written
     /// by any of them must keep reading.
@@ -26,7 +26,7 @@ final class RustFixtures {
             "v0.64.0", "v0.68.0", "v0.69.0", "v0.70.0", "v0.71.0", "v0.72.0", "v0.73.0", "v0.74.0",
             "v0.75.0", "v0.76.0", "v0.77.0", "v0.78.0", "v0.79.0", "v0.80.0", "v0.81.0", "v0.82.0",
             "v0.83.0", "v0.84.0", "v0.85.0", "v0.86.0", "v0.86.1", "v0.87.0", "v0.88.0", "v0.89.0",
-            "v0.90.0", "v0.91.0", "v0.92.0", "v0.93.0", "v0.94.0", "v0.95.0", VERSION);
+            "v0.90.0", "v0.91.0", "v0.92.0", "v0.93.0", "v0.94.0", "v0.95.0", "v0.96.0", VERSION);
 
     private static final String BUCKET_HOST = "https://vortex-compat-fixtures.s3.amazonaws.com";
     private static final Path CACHE_ROOT = LocalHttpCache.ROOT.resolve("vortex-compat-fixtures");
