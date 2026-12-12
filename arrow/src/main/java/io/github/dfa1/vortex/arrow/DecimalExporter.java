@@ -71,7 +71,9 @@ final class DecimalExporter {
             negative = value.signum() < 0;
         }
         if (negative) {
-            data.asSlice(at + written, width - written).fill((byte) 0xFF);
+            // sign-extend the bytes the value left unwritten; at most 32, so no overflow
+            int padding = width - written;
+            data.asSlice(at + written, padding).fill((byte) 0xFF);
         }
     }
 }

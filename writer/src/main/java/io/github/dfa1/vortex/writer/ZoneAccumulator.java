@@ -858,22 +858,24 @@ final class ZoneAccumulator {
         Object bv = b instanceof NullableData nd ? nd.values() : b;
         int al = RowCount.of(av);
         int bl = RowCount.of(bv);
+        // the joined rows land in Java arrays, so they must fit an int: fail loudly, never wrap
+        int rows = Math.addExact(al, bl);
         Object out;
         if (av instanceof FixedSizeListData listA) {
             byte[] fa = flatBytes(listA);
             byte[] fb = flatBytes((FixedSizeListData) bv);
             byte[] joined = Arrays.copyOf(fa, fa.length + fb.length);
             System.arraycopy(fb, 0, joined, fa.length, fb.length);
-            out = new FixedSizeListData(joined, al + bl);
+            out = new FixedSizeListData(joined, rows);
         } else {
-            out = java.lang.reflect.Array.newInstance(av.getClass().getComponentType(), al + bl);
+            out = java.lang.reflect.Array.newInstance(av.getClass().getComponentType(), rows);
             System.arraycopy(av, 0, out, 0, al);
             System.arraycopy(bv, 0, out, al, bl);
         }
         if (!(a instanceof NullableData) && !(b instanceof NullableData)) {
             return out;
         }
-        boolean[] validity = new boolean[al + bl];
+        boolean[] validity = new boolean[rows];
         copyValidity(a, validity, 0, al);
         copyValidity(b, validity, al, bl);
         return new NullableData(out, validity);
