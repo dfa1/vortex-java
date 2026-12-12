@@ -135,6 +135,40 @@ class NullableTextInteropIntegrationTest {
         assertJniReads(values, isNull, WriteOptions.defaults().withCompact(true), tmp);
     }
 
+    /// Rust 0.97 sizes a compact text column's Zstd frames to about 1 MiB (vortex-data/vortex#12961):
+    /// 4 KiB values make 256 a frame, so a chunk spans several frames and a row range starting
+    /// inside one must decompress only the frames it overlaps. vortex-jni reads the whole file and
+    /// the range as vortex-java does.
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Tag("slow")
+    void jniReadsJavaCompactWideTextAcrossFrames(@TempDir Path tmp) throws Exception {
+        // Given
+        Path file = tmp.resolve("wide.vortex");
+        int rows = 4096;
+        String[] strings = new String[rows];
+        boolean[] valid = new boolean[rows];
+        String pad = "w".repeat(4092);
+        for (int i = 0; i < rows; i++) {
+            valid[i] = i % 11 != 0;
+            strings[i] = valid[i] ? String.format("%04d", i) + pad : null;
+        }
+        DType.Struct schema = new DType.Struct(List.of(V), List.of(DTypes.UTF8.asNullable()), false);
+        try (var channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var writer = io.github.dfa1.vortex.writer.VortexWriter.create(channel, schema,
+                     WriteOptions.defaults().withCompact(true))) {
+            writer.writeChunk(Map.of(V, new NullableData(strings, valid)));
+        }
+
+        // When
+        long all = ArrowOracle.assertSameRead(file, io.github.dfa1.vortex.reader.ScanOptions.all());
+        long ranged = ArrowOracle.assertSameRead(file, io.github.dfa1.vortex.reader.ScanOptions.all()
+                .withRowRange(io.github.dfa1.vortex.reader.ScanRowRange.of(300, 3000)));
+
+        // Then
+        assertThat(all).isEqualTo(rows);
+        assertThat(ranged).isEqualTo(2700);
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("shapes")
     void javaReadsItsOwnFile(String name, IntFunction<String> values, IntPredicate isNull, @TempDir Path tmp)
