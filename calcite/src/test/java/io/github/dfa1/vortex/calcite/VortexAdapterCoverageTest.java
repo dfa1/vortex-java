@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.calcite;
 
+import io.github.dfa1.vortex.core.model.Editions;
+
 import io.github.dfa1.vortex.core.model.ColumnName;
 
 import io.github.dfa1.vortex.core.model.DType;
@@ -55,23 +57,25 @@ class VortexAdapterCoverageTest {
 
     @BeforeAll
     static void write() throws Exception {
-        file = tmp.resolve("alltypes.vortex");
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var w = VortexWriter.create(ch, SCHEMA, LegacyZoneMaps.OPTIONS)) {
-            w.writeChunk(Map.ofEntries(
-                    Map.entry(ColumnName.of("i8"), new byte[]{1, 2, 3}),
-                    Map.entry(ColumnName.of("i16"), new short[]{10, 20, 30}),
-                    Map.entry(ColumnName.of("i32"), new int[]{100, 200, 300}),
-                    Map.entry(ColumnName.of("i64"), new long[]{1000L, 2000L, 3000L}),
-                    Map.entry(ColumnName.of("u8"), new byte[]{4, 5, 6}),
-                    Map.entry(ColumnName.of("u16"), new short[]{40, 50, 60}),
-                    Map.entry(ColumnName.of("u32"), new int[]{400, 500, 600}),
-                    Map.entry(ColumnName.of("u64"), new long[]{4000L, 5000L, 6000L}),
-                    Map.entry(ColumnName.of("f32"), new float[]{1.5f, 2.5f, 3.5f}),
-                    Map.entry(ColumnName.of("f64"), new double[]{1.25, 2.25, 3.25}),
-                    Map.entry(ColumnName.of("s"), new String[]{"a", "b", "c"}),
-                    Map.entry(ColumnName.of("b"), new boolean[]{true, false, true})));
-        }
+        // a legacy file: its zone sums answer SUM without a scan
+        file = LegacyFiles.file("adapter-alltypes.vortex", target -> {
+            try (var ch = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 var w = VortexWriter.create(ch, SCHEMA, WriteOptions.defaults().withEdition(Editions.CORE_2025_10_0))) {
+                w.writeChunk(Map.ofEntries(
+                        Map.entry(ColumnName.of("i8"), new byte[]{1, 2, 3}),
+                        Map.entry(ColumnName.of("i16"), new short[]{10, 20, 30}),
+                        Map.entry(ColumnName.of("i32"), new int[]{100, 200, 300}),
+                        Map.entry(ColumnName.of("i64"), new long[]{1000L, 2000L, 3000L}),
+                        Map.entry(ColumnName.of("u8"), new byte[]{4, 5, 6}),
+                        Map.entry(ColumnName.of("u16"), new short[]{40, 50, 60}),
+                        Map.entry(ColumnName.of("u32"), new int[]{400, 500, 600}),
+                        Map.entry(ColumnName.of("u64"), new long[]{4000L, 5000L, 6000L}),
+                        Map.entry(ColumnName.of("f32"), new float[]{1.5f, 2.5f, 3.5f}),
+                        Map.entry(ColumnName.of("f64"), new double[]{1.25, 2.25, 3.25}),
+                        Map.entry(ColumnName.of("s"), new String[]{"a", "b", "c"}),
+                        Map.entry(ColumnName.of("b"), new boolean[]{true, false, true})));
+            }
+        });
     }
 
     private static ReadRegistry registry() {

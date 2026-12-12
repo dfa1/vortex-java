@@ -9,52 +9,17 @@ import io.github.dfa1.vortex.writer.encode.MinMax;
 import io.github.dfa1.vortex.writer.encode.NullableData;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// [ZoneMapStatCodec#columnMinMax] is the generic fallback [VortexWriter#writeSegment] calls
+/// [ColumnMinMax#of(DType, Object)] is the generic fallback [VortexWriter#writeSegment] calls
 /// whenever the winning encoder's own [io.github.dfa1.vortex.writer.encode.EncodeResult] didn't
 /// already supply stats -- the fix for the whole class of bug where an individual encoder simply
 /// forgot to (#382/#384-#386 and ten more, ADR 0025). Since encoders are no longer *required* to
 /// report their own stats, this is the actual place the guarantee now lives, so it gets direct
 /// coverage over every dtype shape it dispatches on, independent of which specific encoder a
 /// cascade might pick for any of them.
-class ZoneMapStatCodecTest {
-
-    @Nested
-    class UniformZoneLength {
-
-        // Rust places row r in zone r / zoneLen, so a declared length is only safe when it is the
-        // length of every zone but the last; anything else must fall back to 0 ("no stride").
-        @ParameterizedTest(name = "{0} -> {1}")
-        @MethodSource("uniformZoneLengthCases")
-        void declaresSharedChunkLengthOrZero(long[] rowCounts, long expected) {
-            // Given rowCounts
-
-            // When
-            long result = ZoneMapStatCodec.uniformZoneLength(rowCounts);
-
-            // Then
-            assertThat(result).isEqualTo(expected);
-        }
-
-        static java.util.stream.Stream<Arguments> uniformZoneLengthCases() {
-            return java.util.stream.Stream.of(
-                Arguments.of(new long[]{5, 5, 5, 3}, 5L),        // fixed batches, short tail
-                Arguments.of(new long[]{5, 5, 5}, 5L),           // all equal
-                Arguments.of(new long[]{7}, 7L),                 // single chunk
-                Arguments.of(new long[]{4, 4, 2, 4}, 0L),        // short chunk mid-file: stride would misplace rows
-                Arguments.of(new long[]{4, 6}, 0L),              // tail longer than the stride
-                Arguments.of(new long[]{4, 4, 0}, 0L),           // empty tail: zone count would exceed ceil(rows / len)
-                Arguments.of(new long[]{0}, 0L),                 // no rows
-                Arguments.of(new long[]{}, 0L),                  // no chunks
-                Arguments.of(new long[]{1L << 32, 1}, 0L));      // does not fit the u32 metadata field
-        }
-    }
-
+class ColumnMinMaxTest {
 
     @Nested
     class Primitive {
@@ -65,7 +30,7 @@ class ZoneMapStatCodecTest {
             long[] data = {10L, -5L, 3L, 7L};
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.I64, data);
+            MinMax stats = ColumnMinMax.of(DTypes.I64, data);
 
             // Then
             assertThat(stats.min().int64_value()).isEqualTo(-5L);
@@ -78,7 +43,7 @@ class ZoneMapStatCodecTest {
             int[] data = {1, -1, 5};
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.U32, data);
+            MinMax stats = ColumnMinMax.of(DTypes.U32, data);
 
             // Then
             assertThat(stats.min().uint64_value()).isEqualTo(1L);
@@ -94,7 +59,7 @@ class ZoneMapStatCodecTest {
             NullableData data = new NullableData(values, validity);
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.I64.asNullable(), data);
+            MinMax stats = ColumnMinMax.of(DTypes.I64.asNullable(), data);
 
             // Then
             assertThat(stats.min().int64_value()).isEqualTo(-50L);
@@ -107,7 +72,7 @@ class ZoneMapStatCodecTest {
             long[] data = {};
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.I64, data);
+            MinMax stats = ColumnMinMax.of(DTypes.I64, data);
 
             // Then
             assertThat(stats).isNull();
@@ -128,7 +93,7 @@ class ZoneMapStatCodecTest {
             long[] data = {100L, 200L, 50L};
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(TIMESTAMP_MS, data);
+            MinMax stats = ColumnMinMax.of(TIMESTAMP_MS, data);
 
             // Then
             assertThat(stats.min().int64_value()).isEqualTo(50L);
@@ -154,7 +119,7 @@ class ZoneMapStatCodecTest {
             FakeCarrier carrier = new FakeCarrier(new long[]{9L, 1L, 5L});
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(TIMESTAMP_MS, carrier);
+            MinMax stats = ColumnMinMax.of(TIMESTAMP_MS, carrier);
 
             // Then
             assertThat(stats.min().int64_value()).isEqualTo(1L);
@@ -169,7 +134,7 @@ class ZoneMapStatCodecTest {
             NullableData data = new NullableData(values, validity);
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(TIMESTAMP_MS, data);
+            MinMax stats = ColumnMinMax.of(TIMESTAMP_MS, data);
 
             // Then
             assertThat(stats.min().int64_value()).isEqualTo(300L);
@@ -186,7 +151,7 @@ class ZoneMapStatCodecTest {
             String[] data = {"banana", "apple", "cherry"};
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.UTF8, data);
+            MinMax stats = ColumnMinMax.of(DTypes.UTF8, data);
 
             // Then
             assertThat(stats.min().string_value()).isEqualTo("apple");
@@ -201,7 +166,7 @@ class ZoneMapStatCodecTest {
             NullableData data = new NullableData(values, new boolean[]{false, true, false, true});
 
             // When
-            MinMax stats = ZoneMapStatCodec.columnMinMax(DTypes.UTF8.asNullable(), data);
+            MinMax stats = ColumnMinMax.of(DTypes.UTF8.asNullable(), data);
 
             // Then
             assertThat(stats.min().string_value()).isEqualTo("apple");
@@ -218,22 +183,22 @@ class ZoneMapStatCodecTest {
             byte[][] data = {{1, 2}, {3, 4}};
 
             // When / Then
-            assertThat(ZoneMapStatCodec.columnMinMax(DTypes.BINARY, data)).isNull();
+            assertThat(ColumnMinMax.of(DTypes.BINARY, data)).isNull();
         }
 
         @Test
         void decimal_returnsNull() {
-            // Given -- Decimal is not in ZoneMapStatCodec#zoneMinMaxDtype's supported set
+            // Given -- Decimal has no segment min/max here
             DType decimal = new DType.Decimal((byte) 10, (byte) 2, false);
 
             // When / Then
-            assertThat(ZoneMapStatCodec.columnMinMax(decimal, new long[]{100L})).isNull();
+            assertThat(ColumnMinMax.of(decimal, new long[]{100L})).isNull();
         }
 
         @Test
         void bool_returnsNull() {
             // When / Then
-            assertThat(ZoneMapStatCodec.columnMinMax(DTypes.BOOL, new boolean[]{true, false})).isNull();
+            assertThat(ColumnMinMax.of(DTypes.BOOL, new boolean[]{true, false})).isNull();
         }
 
         @Test
@@ -242,7 +207,7 @@ class ZoneMapStatCodecTest {
             DType list = new DType.List(DTypes.I64, false);
 
             // When / Then
-            assertThat(ZoneMapStatCodec.columnMinMax(list, new Object[0])).isNull();
+            assertThat(ColumnMinMax.of(list, new Object[0])).isNull();
         }
     }
 }

@@ -47,7 +47,7 @@ class AggregateRuleBranchTest {
     @BeforeAll
     static void writeFile() throws Exception {
         Path file = tmp.resolve("ohlc.vortex");
-        OhlcGenerator.write(file, ROWS, CHUNK);
+        file = LegacyFiles.file("ohlc-" + ROWS + "-" + CHUNK + ".vortex", f -> OhlcGenerator.writeLegacy(f, ROWS, CHUNK));
         // A second, dedicated file for the VARCHAR MIN/MAX test below: a single 4-row chunk with
         // globalDict disabled, so the test covers the plain per-chunk Utf8 shape. The shared OHLC
         // fixture's globalDict "symbol" column covers the other shape in the same test (issue #409).

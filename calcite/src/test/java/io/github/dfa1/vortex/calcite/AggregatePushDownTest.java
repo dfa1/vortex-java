@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// into a single-row `Values` computed from zone-map statistics — no table scan in the final plan.
 class AggregatePushDownTest {
 
-    private static final int ROWS = 200_000;
+    private static final int ROWS = 30_000;
     private static final int CHUNK = 10_000;
 
     @TempDir
@@ -51,8 +51,7 @@ class AggregatePushDownTest {
 
     @BeforeAll
     static void writeFile() throws Exception {
-        file = tmp.resolve("ohlc.vortex");
-        OhlcGenerator.write(file, ROWS, CHUNK);
+        file = LegacyFiles.file("ohlc-" + ROWS + "-" + CHUNK + ".vortex", f -> OhlcGenerator.writeLegacy(f, ROWS, CHUNK));
     }
 
     @Test

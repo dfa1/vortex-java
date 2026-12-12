@@ -1,15 +1,10 @@
 package io.github.dfa1.vortex.writer;
 
-import io.github.dfa1.vortex.core.compute.Utf8Order;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.compute.LongIntMap;
-import io.github.dfa1.vortex.writer.encode.MinMax;
 import io.github.dfa1.vortex.writer.encode.NullableData;
-import io.github.dfa1.vortex.writer.encode.PrimitiveEncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.RowCount;
-import io.github.dfa1.vortex.writer.encode.VarBinEncodingEncoder;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -63,8 +58,6 @@ final class DictColumnState {
     // A decimal's storage width in bytes (keyed by BigDecimal, all at the column's scale), 0 otherwise.
     private final int decimalWidth;
     private final boolean nullable;
-    // Only the legacy vortex.stats zone map records a sum: under vortex.zoned it is never read.
-    private final boolean chunkSums;
     // First-seen value -> code map (keys are boxed primitives, String, or ByteBuffer — see varBinKey).
     private final Map<Object, Integer> valueToCode = new LinkedHashMap<>();
     // Hot-path side index for the primitive path: raw value bits -> code + 1 (0 == empty), open
@@ -79,21 +72,13 @@ final class DictColumnState {
     // One code array per ingested chunk (null slots hold nullCode).
     private final List<short[]> chunkCodes = new ArrayList<>();
     private final List<boolean[]> chunkValidity = new ArrayList<>();
-    // Per code, the stamp of the last chunk whose min/max already compared it; avoids clearing a flag array per chunk.
-    private int[] seenInChunk;
-    private int stamp;
     private final List<Long> chunkRowCounts = new ArrayList<>();
-    private final List<Long> chunkNullCounts = new ArrayList<>();
-    private final List<ProtoScalarValue> chunkStatsMin = new ArrayList<>();
-    private final List<ProtoScalarValue> chunkStatsMax = new ArrayList<>();
-    private final List<ProtoScalarValue> chunkStatsSum = new ArrayList<>();
     private long codeArrayBytes;
     // Rust's `dict_bytes()`: a 16-byte view per entry plus the bytes of each value too long to inline.
     private long dictBytes;
 
-    DictColumnState(DType dtype, boolean chunkSums) {
+    DictColumnState(DType dtype) {
         this.dtype = dtype;
-        this.chunkSums = chunkSums;
         this.binary = dtype instanceof DType.Binary;
         this.varBin = binary || dtype instanceof DType.Utf8;
         this.ptype = dtype instanceof DType.Primitive p ? p.ptype() : null;
@@ -157,22 +142,6 @@ final class DictColumnState {
         return chunkRowCounts;
     }
 
-    List<Long> chunkNullCounts() {
-        return chunkNullCounts;
-    }
-
-    List<ProtoScalarValue> chunkStatsMin() {
-        return chunkStatsMin;
-    }
-
-    List<ProtoScalarValue> chunkStatsMax() {
-        return chunkStatsMax;
-    }
-
-    List<ProtoScalarValue> chunkStatsSum() {
-        return chunkStatsSum;
-    }
-
     /// The dictionary entries in code order: a typed primitive array, `String[]` or `byte[][]`. The
     /// null entry's slot holds a zero (or `null`) placeholder, for the caller to mask off.
     Object uniques() {
@@ -228,7 +197,7 @@ final class DictColumnState {
     /// @param probe the column's first rows, at most the 8192 Rust's dict layout probes
     void seedByFrequency(Object probe) {
         int rows = RowCount.of(probe);
-        DictColumnState scratch = new DictColumnState(dtype, false);
+        DictColumnState scratch = new DictColumnState(dtype);
         if (rows == 0 || scratch.ingest(probe) < rows) {
             return;
         }
@@ -258,10 +227,6 @@ final class DictColumnState {
         chunkCodes.removeLast();
         chunkValidity.removeLast();
         chunkRowCounts.removeLast();
-        chunkNullCounts.removeLast();
-        chunkStatsMin.removeLast();
-        chunkStatsMax.removeLast();
-        chunkStatsSum.removeLast();
         codeArrayBytes -= 2L * n;
     }
 
@@ -318,12 +283,7 @@ final class DictColumnState {
             validity = validity != null ? Arrays.copyOf(validity, consumed) : null;
             values = prefix(values, consumed);
         }
-        MinMax mm = PrimitiveEncodingEncoder.minMaxStats(ptype, values);
-        ProtoScalarValue sum = null;
-        if (chunkSums) {
-            sum = PrimitiveEncodingEncoder.sumStat(ptype, values);
-        }
-        record(codes, validity, consumed, mm != null ? mm.min() : null, mm != null ? mm.max() : null, sum);
+        record(codes, validity, consumed);
         return consumed;
     }
 
@@ -353,13 +313,6 @@ final class DictColumnState {
         boolean[] validity = nullableData ? ((NullableData) data).validity() : null;
         int len = strings.length;
         short[] codes = new short[len];
-        boolean statsStrings = !binary;
-        String minString = null;
-        String maxString = null;
-        int chunkStamp = ++stamp;
-        if (statsStrings && seenInChunk == null) {
-            seenInChunk = new int[16];
-        }
         int consumed = len;
         for (int i = 0; i < len; i++) {
             // Nullable Utf8/Binary keeps a real null at invalid positions (ChunkImpl.adaptUtf8,
@@ -386,25 +339,6 @@ final class DictColumnState {
                 dictBytes += added;
             }
             codes[i] = code.shortValue();
-            // Min/max depend on the distinct values only, so compare each code once per chunk
-            // instead of twice per row (UTF-8 order compare was 4% of a cascading write).
-            if (statsStrings) {
-                if (code >= seenInChunk.length) {
-                    // Grown with the dictionary, not sized to the cap: a low-cardinality column
-                    // must not hold 128 KiB the retained-bytes budget cannot see.
-                    seenInChunk = Arrays.copyOf(seenInChunk, Math.max(code + 1, seenInChunk.length * 2));
-                }
-                if (seenInChunk[code] != chunkStamp) {
-                    seenInChunk[code] = chunkStamp;
-                    String s = (String) v;
-                    if (minString == null || Utf8Order.compare(s, minString) < 0) {
-                        minString = s;
-                    }
-                    if (maxString == null || Utf8Order.compare(s, maxString) > 0) {
-                        maxString = s;
-                    }
-                }
-            }
         }
         if (consumed == 0) {
             return 0;
@@ -413,16 +347,13 @@ final class DictColumnState {
             codes = Arrays.copyOf(codes, consumed);
             validity = validity != null ? Arrays.copyOf(validity, consumed) : null;
         }
-        // No min/max for Binary, matching the per-chunk VarBin path (VarBinEncodingEncoder).
-        MinMax mm = binary ? null : VarBinEncodingEncoder.encodeMinMax(minString, maxString);
-        record(codes, validity, consumed, mm != null ? mm.min() : null, mm != null ? mm.max() : null, null);
+        record(codes, validity, consumed);
         return consumed;
     }
 
     /// Ingests the leading rows of a decimal chunk that fit this dictionary, as Rust 0.95's decimal
     /// dict builder does: [#MAX_ENTRIES] entries and [#MAX_DICT_BYTES] of values at the storage
-    /// width, the first entry always admitted, the null entry counted like any other. Per-chunk stats
-    /// stay empty: they feed only the legacy zone map, whose targets never dict-encode a decimal.
+    /// width, the first entry always admitted, the null entry counted like any other.
     ///
     /// @param data the chunk data (a `BigDecimal[]` at the column's scale, or a [NullableData] wrapper)
     /// @return how many leading rows were ingested, `0` when the first row already needs a new
@@ -462,7 +393,7 @@ final class DictColumnState {
             codes = Arrays.copyOf(codes, consumed);
             validity = validity != null ? Arrays.copyOf(validity, consumed) : null;
         }
-        record(codes, validity, consumed, null, null, null);
+        record(codes, validity, consumed);
         return consumed;
     }
 
@@ -485,26 +416,11 @@ final class DictColumnState {
         return true;
     }
 
-    private void record(short[] codes, boolean[] validity, int len, ProtoScalarValue min, ProtoScalarValue max,
-                        ProtoScalarValue sum) {
+    private void record(short[] codes, boolean[] validity, int len) {
         chunkCodes.add(codes);
         chunkValidity.add(validity);
         chunkRowCounts.add((long) len);
-        chunkNullCounts.add(validity != null ? countNulls(validity) : 0L);
-        chunkStatsMin.add(min);
-        chunkStatsMax.add(max);
-        chunkStatsSum.add(sum);
         codeArrayBytes += 2L * len;
-    }
-
-    private static long countNulls(boolean[] validity) {
-        long nulls = 0;
-        for (boolean valid : validity) {
-            if (!valid) {
-                nulls++;
-            }
-        }
-        return nulls;
     }
 
     // Gives the null entry the next code, as Rust's `encode_null`; false when it no longer fits.
@@ -703,7 +619,6 @@ final class DictColumnState {
         // and writes plain chunks (#722)
         return seen.size() > 1 && seen.size() * 2 < data.length;
     }
-
 
     /// Whether a sample of a primitive column is dictionary material when there is no cascade to ask:
     /// Rust's dict scheme skips a sample with more than half of its values distinct, and a single

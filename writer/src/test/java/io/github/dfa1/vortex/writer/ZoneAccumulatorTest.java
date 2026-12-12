@@ -1,7 +1,10 @@
 package io.github.dfa1.vortex.writer;
 
+import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.OpaqueMetadata;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.encode.FixedSizeListData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
@@ -103,6 +106,62 @@ class ZoneAccumulatorTest {
             // Then
             assertThat(sut.aggregateIds()).containsExactly("vortex.null_count");
             assertThat(values(sut.tableData(), 0)).isEqualTo(new long[]{1});
+        }
+    }
+
+    @Nested
+    class LegacyTable {
+
+        /// Rust's `LegacyStatsAccumulator::as_array` drops a stat null in every zone: an all-null
+        /// column keeps only its null count, in the table and in the metadata's bitset.
+        @Test
+        void allNullZones_keepOnlyTheNullCount() {
+            // Given
+            ZoneAccumulator sut = new ZoneAccumulator(DTypes.I64.withNullable(true));
+            sut.add(new NullableData(new long[3], new boolean[3]), 3);
+
+            // When
+            sut.finish();
+            DType.Struct result = sut.legacyTableDtype();
+
+            // Then — zone length 8192, then NULL_COUNT(6) alone
+            assertThat(result.fieldNames()).extracting(ColumnName::value).containsExactly("null_count");
+            assertThat(sut.legacyMetadata()).containsExactly(0, 0x20, 0, 0, 0x40, 0);
+        }
+
+        /// Rust's legacy table takes each stat's dtype from the column (`Stat::dtype`), and NanCount
+        /// has one for a float primitive only: an extension over float storage records no NaN count.
+        @Test
+        void extensionOverFloats_hasNoNanCount() {
+            // Given
+            DType ext = new DType.Extension(ExtensionId.parse("test.ext"),
+                    DTypes.F64, OpaqueMetadata.EMPTY, false);
+            ZoneAccumulator sut = new ZoneAccumulator(ext);
+            sut.add(new double[]{1.0, Double.NaN}, 2);
+
+            // When
+            sut.finish();
+            DType.Struct result = sut.legacyTableDtype();
+
+            // Then
+            assertThat(result.fieldNames()).extracting(ColumnName::value)
+                    .containsExactly("max", "max_is_truncated", "min", "min_is_truncated", "null_count");
+        }
+
+        @Test
+        void floatColumn_listsMaxMinTheirFlagsAndBothCounts() {
+            // Given
+            ZoneAccumulator sut = new ZoneAccumulator(DTypes.F64);
+            sut.add(new double[]{1.0, Double.NaN}, 2);
+
+            // When
+            sut.finish();
+            DType.Struct result = sut.legacyTableDtype();
+
+            // Then — Rust's Stat order: MAX(3), MIN(4), NULL_COUNT(6), NAN_COUNT(8)
+            assertThat(result.fieldNames()).extracting(ColumnName::value).containsExactly(
+                    "max", "max_is_truncated", "min", "min_is_truncated", "null_count", "nan_count");
+            assertThat(sut.legacyMetadata()).containsExactly(0, 0x20, 0, 0, 0x58, 0x01);
         }
     }
 

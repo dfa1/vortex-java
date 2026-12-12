@@ -10,12 +10,15 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.ParameterizedTest;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -643,5 +646,42 @@ class ZonedStatsSchemaTest {
             v >>>= 7;
         }
         out.write((int) v);
+    }
+
+    /// A legacy zone length is the metadata's leading `u32` LE, unsigned; metadata too short for it
+    /// declares none, so the reader places the zones on the chunks.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("legacyZoneLengths")
+    void legacyZoneLength_readsTheLeadingU32(String name, byte[] metadata, long expected) {
+        // Given
+        MemorySegment segment = metadata == null ? null : MemorySegment.ofArray(metadata);
+
+        // When
+        long result = ZonedStatsSchema.legacyZoneLength(segment);
+
+        // Then
+        assertThat(result).isEqualTo(expected);
+    }
+
+    static Stream<Arguments> legacyZoneLengths() {
+        return Stream.of(
+                Arguments.of("null", null, 0L),
+                Arguments.of("3 bytes", new byte[]{0, 0x20, 0}, 0L),
+                Arguments.of("8192", new byte[]{0, 0x20, 0, 0, 0x58, 0}, 8192L),
+                Arguments.of("u32 max", new byte[]{-1, -1, -1, -1, 0x58, 0}, 0xFFFF_FFFFL));
+    }
+
+    /// vortex-java up to 0.22 wrote a 1-byte stat bitset (5 bytes in all), Rust 2 bytes.
+    @ParameterizedTest(name = "{0} bytes")
+    @ValueSource(ints = {0, 4, 5, 6})
+    void isJavaLegacyMetadata_isExactlyFiveBytes(int size) {
+        // Given
+        MemorySegment metadata = MemorySegment.ofArray(new byte[size]);
+
+        // When
+        boolean result = ZonedStatsSchema.isJavaLegacyMetadata(metadata);
+
+        // Then
+        assertThat(result).isEqualTo(size == 5);
     }
 }

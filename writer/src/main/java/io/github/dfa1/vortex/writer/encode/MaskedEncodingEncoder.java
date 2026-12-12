@@ -102,8 +102,8 @@ public final class MaskedEncodingEncoder implements EncodingEncoder {
     /// carries a real `null` at invalid positions (validity is redundant there, [#denseValues] only
     /// substitutes `""` in a separate copy fed to the cascade, never in `values` itself), so
     /// [VarBinEncodingEncoder#minMaxStats(String[])]'s existing null-skip is already correct and is
-    /// reused as-is. Binary and nested (List/FixedSizeList) values have no zone-map min/max
-    /// ([io.github.dfa1.vortex.writer.ZoneMapStatCodec#zoneMinMaxDtype]), so `null` there is a no-op.
+    /// reused as-is. Binary and nested (List/FixedSizeList) values have no segment min/max, so
+    /// `null` there is a no-op.
     ///
     /// @param nonNullable the values' own dtype (validity stripped)
     /// @param values      the dense values array from the [NullableData] carrier

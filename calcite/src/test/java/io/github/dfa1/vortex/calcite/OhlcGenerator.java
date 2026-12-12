@@ -10,15 +10,24 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
-/// Writes the shared [OhlcData] batches to a Vortex file with the in-house Java writer, using a
-/// small chunk size so the file carries several zones (making zone-map push-down visible).
+/// Writes the shared [OhlcData] batches to a Vortex file with the in-house Java writer.
 final class OhlcGenerator {
 
     private OhlcGenerator() {
     }
 
     static void write(Path file, int totalRows, int chunkSize) throws IOException {
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true).withEdition(Editions.CORE_2025_10_0);
+        write(file, totalRows, chunkSize, WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true));
+    }
+
+    /// The batches as a legacy `vortex.stats` file, written by vortex-java 0.22 as one zone per
+    /// batch with a per-zone sum: how the [LegacyFiles] OHLC fixtures were made.
+    static void writeLegacy(Path file, int totalRows, int chunkSize) throws IOException {
+        write(file, totalRows, chunkSize, WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(true)
+                .withEdition(Editions.CORE_2025_10_0));
+    }
+
+    private static void write(Path file, int totalRows, int chunkSize, WriteOptions opts) throws IOException {
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var writer = VortexWriter.create(ch, OhlcData.SCHEMA, opts)) {
             for (OhlcData.Batch batch : OhlcData.generate(totalRows, chunkSize)) {

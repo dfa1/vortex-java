@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.reader.layout;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -134,6 +135,27 @@ public final class ZonedStatsSchema {
             }
         }
         return 0L;
+    }
+
+    /// Whether a legacy `vortex.stats` layout's metadata is the 5-byte form vortex-java up to 0.22
+    /// wrote (a `u32` zone length and a 1-byte stat bitset), whose zones follow the chunks; Rust's
+    /// bitset takes 2 bytes.
+    ///
+    /// @param metadata raw `vortex.stats` layout metadata
+    /// @return `true` for exactly 5 bytes
+    public static boolean isJavaLegacyMetadata(MemorySegment metadata) {
+        return metadata != null && metadata.byteSize() == 5;
+    }
+
+    /// The zone length a legacy `vortex.stats` layout declares: its metadata's leading `u32` LE.
+    ///
+    /// @param metadata raw `vortex.stats` layout metadata
+    /// @return the declared zone length, or 0 when the metadata is too short to hold one
+    public static long legacyZoneLength(MemorySegment metadata) {
+        if (metadata == null || metadata.byteSize() < 4) {
+            return 0;
+        }
+        return Integer.toUnsignedLong(metadata.get(VortexFormat.LE_INT, 0));
     }
 
     /// Returns the stats present in the layout metadata bitset, in ordinal order.

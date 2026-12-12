@@ -3,7 +3,6 @@ package io.github.dfa1.vortex.cli.tui;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.core.model.Editions;
 import io.github.dfa1.vortex.reader.VortexHandle;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.VortexWriter;
@@ -65,9 +64,9 @@ final class TuiTestSupport {
                         DTypes.BOOL,
                         DTypes.UTF8),
                 false);
-        // Two chunks for the chunk-boundary tests: the legacy edition keeps one chunk per batch,
-        // where the default coalesces small batches as Rust's repartition does (#470).
-        WriteOptions options = WriteOptions.defaults().withEdition(Editions.CORE_2025_10_0);
+        // Two chunks for the chunk-boundary tests: without zone maps the writer keeps one chunk per
+        // batch, where it otherwise coalesces small batches as Rust's repartition does (#470).
+        WriteOptions options = WriteOptions.defaults().withZoneMaps(false);
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              VortexWriter writer = VortexWriter.create(ch, schema, options)) {
             writer.writeChunk(Map.of(

@@ -16,11 +16,14 @@ import io.github.dfa1.vortex.writer.encode.RowCount;
 import io.github.dfa1.vortex.writer.encode.StructData;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /// Per-column `vortex.zoned` statistics, one zone per [#ZONE_LEN] rows of the column regardless of
 /// how the rows arrive in `writeChunk` batches — Rust's `ZonedStrategy` over its 8192-row
@@ -63,6 +66,9 @@ final class ZoneAccumulator {
     private final List<Boolean> maxUnknown = new ArrayList<>();
     private final List<Long> nullCounts = new ArrayList<>();
     private final List<Long> nanCounts = new ArrayList<>();
+    // whether a zone's legacy min or max was cut to its 64-byte bound
+    private final List<Boolean> minTruncated = new ArrayList<>();
+    private final List<Boolean> maxTruncated = new ArrayList<>();
 
     ZoneAccumulator(DType dtype) {
         this.dtype = dtype;
@@ -309,6 +315,106 @@ final class ZoneAccumulator {
         return withValidity(values, valid);
     }
 
+    // ── legacy vortex.stats table ──────────────────────────────────────────
+
+    /// Rust's `Stat` ordinals, the legacy table's bit positions and field order.
+    private static final int STAT_MAX = 3;
+    private static final int STAT_MIN = 4;
+    private static final int STAT_NULL_COUNT = 6;
+    private static final int STAT_NAN_COUNT = 8;
+
+    /// The legacy table's stats, in `Stat` order: Rust 0.96's `LegacyStatsAccumulator` records max,
+    /// min, null count and, for floats, NaN count over the same zones as `vortex.zoned`, and drops a
+    /// stat that is null in every zone (`as_array`).
+    private List<Integer> legacyStats() {
+        List<Integer> stats = new ArrayList<>();
+        if (kind != Kind.NULL_COUNT_ONLY && maxs.stream().anyMatch(Objects::nonNull)) {
+            stats.add(STAT_MAX);
+        }
+        if (kind != Kind.NULL_COUNT_ONLY && mins.stream().anyMatch(Objects::nonNull)) {
+            stats.add(STAT_MIN);
+        }
+        stats.add(STAT_NULL_COUNT);
+        // Rust's NanCount has a dtype for a float primitive only, not an extension over one
+        if (dtype instanceof DType.Primitive p && p.ptype().isFloating()) {
+            stats.add(STAT_NAN_COUNT);
+        }
+        return stats;
+    }
+
+    /// `vortex.stats` layout metadata as Rust 0.96 writes it: the zone length as a `u32` LE, then a
+    /// two-byte bitset of the recorded stats.
+    byte[] legacyMetadata() {
+        int bits = 0;
+        for (int stat : legacyStats()) {
+            bits |= 1 << stat;
+        }
+        return ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(ZONE_LEN).putShort((short) bits).array();
+    }
+
+    /// The legacy stats-table dtype: each of [#legacyStats()]'s fields, a min or max followed by its
+    /// non-nullable `_is_truncated` flag; the counts are nullable `u64`.
+    DType.Struct legacyTableDtype() {
+        List<ColumnName> names = new ArrayList<>();
+        List<DType> types = new ArrayList<>();
+        DType value = dtype.withNullable(true);
+        for (int stat : legacyStats()) {
+            switch (stat) {
+                case STAT_MAX -> {
+                    names.add(ColumnName.of("max"));
+                    types.add(value);
+                    names.add(ColumnName.of("max_is_truncated"));
+                    types.add(DTypes.BOOL);
+                }
+                case STAT_MIN -> {
+                    names.add(ColumnName.of("min"));
+                    types.add(value);
+                    names.add(ColumnName.of("min_is_truncated"));
+                    types.add(DTypes.BOOL);
+                }
+                case STAT_NULL_COUNT -> {
+                    names.add(ColumnName.of("null_count"));
+                    types.add(new DType.Primitive(PType.U64, true));
+                }
+                default -> {
+                    names.add(ColumnName.of("nan_count"));
+                    types.add(new DType.Primitive(PType.U64, true));
+                }
+            }
+        }
+        return new DType.Struct(List.copyOf(names), List.copyOf(types), false);
+    }
+
+    /// The legacy stats-table data, aligned with [#legacyTableDtype()]. A value missing for a zone
+    /// (all null, or a string max with no 64-byte bound) is null, its flag `false`.
+    StructData legacyTableData() {
+        List<Object> fields = new ArrayList<>();
+        for (int stat : legacyStats()) {
+            switch (stat) {
+                case STAT_MAX -> {
+                    fields.add(valueColumn(maxs));
+                    fields.add(flags(maxTruncated));
+                }
+                case STAT_MIN -> {
+                    fields.add(valueColumn(mins));
+                    fields.add(flags(minTruncated));
+                }
+                case STAT_NULL_COUNT -> fields.add(counts(nullCounts));
+                default -> fields.add(counts(nanCounts));
+            }
+        }
+        return new StructData(fields);
+    }
+
+    private static boolean[] flags(List<Boolean> values) {
+        boolean[] out = new boolean[values.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = values.get(i);
+        }
+        return out;
+    }
+
     // ── per-zone stats ─────────────────────────────────────────────────────
 
     /// Records the zone of `len` rows starting at `off` in `data`.
@@ -317,6 +423,8 @@ final class ZoneAccumulator {
         Object min = extremes.min();
         Object max = extremes.max();
         boolean unknown = false;
+        boolean loCut = false;
+        boolean hiCut = false;
         if (min != null && kind == Kind.F16) {
             // The F16 table column is stored as raw half-float bits like the data.
             min = (long) Float.floatToFloat16(((Double) min).floatValue());
@@ -327,10 +435,14 @@ final class ZoneAccumulator {
             min = kind == Kind.UTF8 ? utf8LowerBound(lo) : Arrays.copyOf(lo, Math.min(lo.length, BOUNDED_MAX_BYTES));
             max = kind == Kind.UTF8 ? utf8UpperBound(hi) : binaryUpperBound(hi);
             unknown = max == null;
+            loCut = ((byte[]) min).length < lo.length;
+            hiCut = max != null && !Arrays.equals((byte[]) max, hi);
         }
         mins.add(min);
         maxs.add(max);
         maxUnknown.add(unknown);
+        minTruncated.add(loCut);
+        maxTruncated.add(hiCut);
         nullCounts.add(extremes.nulls());
         nanCounts.add(extremes.nans());
     }

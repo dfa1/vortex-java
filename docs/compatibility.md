@@ -63,7 +63,7 @@ Separate from the Vector API, found while comparing against the Rust source:
   `skip_nans` does.
 - Float filters order values totally, as vortex-jni does: `-0.0 < 0.0`, and `NaN` equals itself and is the
   maximum (so `NaN >= 0.0` matches, where IEEE says it does not). Zone-map pruning follows: a float zone
-  without a `nan_count` (the legacy `vortex.stats` table) may hold a `NaN`, so it is never pruned on its
+  without a `nan_count` (a legacy `vortex.stats` table from an older writer) may hold a `NaN`, so it is never pruned on its
   maximum. Pinned by `JavaWritesRustReadsIntegrationTest#javaWriter_jniReader_filteredFloats_matchJni`
   ([#518](https://github.com/dfa1/vortex-java/issues/518)).
 - A float or decimal filter operand on an integer column is refused (`VortexException`), as Rust's
@@ -404,7 +404,11 @@ forever read-compatibility guarantee; `preview` holds opt-in components not yet 
 never enabled by default; `unstable` has no compatibility guarantee at all.
 Zone maps follow the edition too. A write targeting `core2026.08.0` or later (the default)
 emits Rust's `vortex.zoned` with fixed 8192-row zones and the aggregate set vortex-jni writes;
-earlier targets emit the legacy `vortex.stats`, one zone per `writeChunk` batch. vortex-java
+earlier targets emit the legacy `vortex.stats` table Rust 0.96 writes over the same zones and
+repartitioned chunks (max, min with their `_is_truncated` flags, null count, NaN count for floats,
+no sum), byte for byte as vortex-jni writes it for that edition. Up to 0.22 vortex-java wrote one
+legacy zone per `writeChunk` batch with a sum, as older Rust did; those files still read and prune,
+and Calcite's zone-sum push-down still answers `sum` from them. vortex-java
 readers from 0.12.1 read `vortex.zoned`; before this release they placed a dictionary column's
 `vortex.zoned` zones by its code chunks rather than the stride, which can mis-attribute zone stats
 when the chunk count happens to equal the zone count, so read new files with this release or later.

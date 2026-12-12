@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.calcite;
 
+import io.github.dfa1.vortex.writer.WriteOptions;
+
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -50,7 +52,7 @@ class FilterTranslationTest {
                 .field(ColumnName.of("n"), DTypes.I64.asNullable())
                 .build();
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             VortexWriter w = VortexWriter.create(ch, schema, LegacyZoneMaps.OPTIONS)) {
+             VortexWriter w = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
             w.writeChunk(Map.of(ColumnName.of("id"), new long[]{1, 2, 3},
                     ColumnName.of("n"), new NullableData(new long[]{10, 20, 30}, new boolean[]{true, true, true})));
             w.writeChunk(Map.of(ColumnName.of("id"), new long[]{4, 5, 6},

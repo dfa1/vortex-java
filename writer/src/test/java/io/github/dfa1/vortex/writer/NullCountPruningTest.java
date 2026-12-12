@@ -2,22 +2,17 @@ package io.github.dfa1.vortex.writer;
 
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.core.model.Editions;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
-import io.github.dfa1.vortex.writer.encode.NullableData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,22 +24,10 @@ class NullCountPruningTest {
 
     private static final DType.Struct SCHEMA = new DType.Struct(
             List.of(ColumnName.of("v")), List.of(new DType.Primitive(PType.I64, true)), false);
-
-    // chunkSize large so each writeChunk is exactly one chunk (one zone). Three chunks of distinct
-    // sizes and null patterns: 3 rows / 0 nulls, 2 rows / 1 null, 4 rows / all null.
-    private Path write() throws IOException {
-        Path file = tmp.resolve("nulls.vtx");
-        WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false).withEdition(Editions.CORE_2025_10_0);
-        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var sut = VortexWriter.create(ch, SCHEMA, opts)) {
-            sut.writeChunk(Map.of(ColumnName.of("v"), new NullableData(
-                    new long[]{1, 2, 3}, new boolean[]{true, true, true})));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new NullableData(
-                    new long[]{4, 0}, new boolean[]{true, false})));
-            sut.writeChunk(Map.of(ColumnName.of("v"), new NullableData(
-                    new long[]{0, 0, 0, 0}, new boolean[]{false, false, false, false})));
-        }
-        return file;
+    // Three batches of distinct sizes and null patterns, one legacy zone each: 3 rows / 0 nulls,
+    // 2 rows / 1 null, 4 rows / all null.
+    private Path write() {
+        return LegacyStatsFixtures.path("nullable-i64-null-patterns.vortex");
     }
 
     private List<Long> scanRowCounts(Path file, ScanFilter filter) throws IOException {

@@ -30,7 +30,7 @@ class JfrEventsTest extends JfrRecorderBase {
     @Test
     void write_recordsSegmentEncoded(@TempDir Path tmp) throws IOException {
         // Given / When
-        write(tmp, LegacyZoneMaps.OPTIONS, range(1, 100));
+        write(tmp, WriteOptions.defaults(), range(1, 100));
 
         // Then
         var encoded = events("SegmentEncoded");
@@ -45,7 +45,7 @@ class JfrEventsTest extends JfrRecorderBase {
     @Test
     void write_defaultExecutor_recordsNoSegmentWait(@TempDir Path tmp) throws IOException {
         // Given / When
-        write(tmp, LegacyZoneMaps.OPTIONS, range(1, 100), range(101, 200));
+        write(tmp, WriteOptions.defaults(), range(1, 100), range(101, 200));
 
         // Then
         assertThat(events("SegmentWait")).isEmpty();
@@ -64,7 +64,7 @@ class JfrEventsTest extends JfrRecorderBase {
         });
 
         // When
-        write(tmp, LegacyZoneMaps.OPTIONS.withExecutor(slow), range(1, 100));
+        write(tmp, WriteOptions.defaults().withExecutor(slow), range(1, 100));
 
         // Then
         var waits = events("SegmentWait");
@@ -78,7 +78,7 @@ class JfrEventsTest extends JfrRecorderBase {
     @Test
     void scan_filterPrunesChunks_recordsChunkFilter(@TempDir Path tmp) throws IOException {
         // Given chunks 1..50, 51..100, 101..150
-        Path file = write(tmp, LegacyZoneMaps.OPTIONS, range(1, 50), range(51, 100), range(101, 150));
+        Path file = LegacyStatsFixtures.path("i64-three-batches.vortex");
 
         // When
         scan(file, ScanFilter.eq(ID, 75L));
@@ -96,7 +96,7 @@ class JfrEventsTest extends JfrRecorderBase {
     @Test
     void scan_filterMissesInsideZone_recordsChunkWithoutMatch(@TempDir Path tmp) throws IOException {
         // Given a single chunk {1, 100}: id = 50 is within its min/max but absent
-        Path file = write(tmp, LegacyZoneMaps.OPTIONS, new long[]{1, 100});
+        Path file = write(tmp, WriteOptions.defaults(), new long[]{1, 100});
 
         // When
         scan(file, ScanFilter.eq(ID, 50L));
@@ -114,7 +114,7 @@ class JfrEventsTest extends JfrRecorderBase {
     @Test
     void scan_withoutFilter_recordsNoChunkFilter(@TempDir Path tmp) throws IOException {
         // Given
-        Path file = write(tmp, LegacyZoneMaps.OPTIONS, range(1, 50));
+        Path file = write(tmp, WriteOptions.defaults(), range(1, 50));
 
         // When
         scan(file, null);
