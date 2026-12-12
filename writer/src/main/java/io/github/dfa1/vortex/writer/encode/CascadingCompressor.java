@@ -61,6 +61,9 @@ public final class CascadingCompressor {
     /// Rows per sample stride: Rust's `SAMPLE_SIZE`.
     private static final int SAMPLE_STRIDE = 64;
 
+    /// Rust's `SAMPLE_SIZE * SAMPLE_COUNT`: an input of at most this many rows is not subsampled.
+    private static final int WHOLE_INPUT_ROWS = 1024;
+
     /// Rows in each chunk of a long array's sample, one FastLanes chunk: Rust's `SAMPLE_CHUNK_LEN`.
     private static final int SAMPLE_CHUNK_LEN = 1024;
 
@@ -1247,7 +1250,11 @@ public final class CascadingCompressor {
         }
 
         Supplier<Object> measuredSample = memoize(sample);
-        EncodeContext sampleCtx = ctx.withSampling();
+        // Rust 0.97's uses_whole_input (vortex-data/vortex#12962): an input of at most
+        // WHOLE_INPUT_ROWS rows is its own sample, so its trials run in normal mode, children's
+        // own sampling included, and only a real subsample is compressed as a sample
+        boolean wholeInput = ctx.sample() || RowCount.of(input.data()) <= WHOLE_INPUT_ROWS;
+        EncodeContext sampleCtx = wholeInput ? ctx : ctx.withSampling();
         for (EncodingEncoder enc : deferred) {
             Object measured = measuredSample.get();
             var event = new CandidateEvent();
@@ -1284,7 +1291,12 @@ public final class CascadingCompressor {
                     return Double.NaN;
                 }
                 long size = measureStep(scheme, step, sampleCtx);
-                return size == 0 ? Double.NaN : (double) baseline / size;
+                if (size == 0) {
+                    // a whole-input trial's zero bytes are its real output, which nothing beats; a
+                    // subsample's only missed the array's values
+                    return wholeInput && !ctx.sample() && baseline > 0 ? Double.MAX_VALUE : Double.NaN;
+                }
+                return (double) baseline / size;
             };
             Estimate est = callbacks.get(c).trial().run(this, dtype, input, ctx, bestRatio, sampled);
             if (est instanceof Estimate.Ratio(double ratio)) {

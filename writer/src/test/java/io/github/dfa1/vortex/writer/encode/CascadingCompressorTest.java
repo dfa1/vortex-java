@@ -85,6 +85,46 @@ class CascadingCompressorTest {
         assertThat(result).isEqualTo(expected);
     }
 
+    /// Rust 0.97's `uses_whole_input` (vortex-data/vortex#12962): an input of at most 1024 rows is
+    /// its own sample, so the trials run in normal mode and a scheme's children can sample on their
+    /// own (OnPair's codes); only a real subsample is compressed in sample mode.
+    @ParameterizedTest(name = "{0} rows: sample mode {1}")
+    @CsvSource({"512, false", "1024, false", "4096, true"})
+    void trialsRunInSampleModeOnlyOnASubsample(int rows, boolean expected) {
+        // Given — a recording scheme that always measures on the sample, over distinct values so no
+        // constant check pre-empts the selection
+        java.util.List<Boolean> sampleModes = new java.util.ArrayList<>();
+        EncodingEncoder recording = new EncodingEncoder() {
+            @Override
+            public EncodingId encodingId() {
+                return EncodingId.VORTEX_ZIGZAG;
+            }
+
+            @Override
+            public boolean accepts(DType dtype) {
+                return dtype.equals(DTypes.I32);
+            }
+
+            @Override
+            public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
+                sampleModes.add(ctx.sample());
+                return new PrimitiveEncodingEncoder().encode(dtype, data, ctx);
+            }
+        };
+        int[] values = new int[rows];
+        for (int i = 0; i < rows; i++) {
+            values[i] = i * 7919;
+        }
+        CascadingCompressor sut = new CascadingCompressor(java.util.List.of(recording));
+
+        // When
+        sut.encode(DTypes.I32, values, ctx(3));
+
+        // Then — the first call is the trial
+        assertThat(sampleModes).isNotEmpty();
+        assertThat(sampleModes.getFirst()).isEqualTo(expected);
+    }
+
     @Nested
     class Compress {
 
