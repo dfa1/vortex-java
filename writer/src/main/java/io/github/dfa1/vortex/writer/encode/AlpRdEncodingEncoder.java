@@ -41,8 +41,9 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         return p.ptype() == PType.F32 || p.ptype() == PType.F64;
     }
 
-    /// A nullable array splits every slot and keeps the validity on the bit-packed left parts, as
-    /// Rust's `RDEncoder::encode` does.
+    /// A nullable array keeps the validity on the bit-packed left parts, trains the dictionary on
+    /// valid rows only, splits a null row into zero parts and takes exceptions only at valid rows,
+    /// as Rust 0.97's `alp_rd_encode` does.
     @Override
     public boolean acceptsNullable(DType dtype) {
         return accepts(dtype);
@@ -75,7 +76,8 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         // Rust's SamplePlan::subsample: contiguous runs spread over the whole array, so a periodic
         // input cannot hide one phase from the dictionary, and a head-only sample cannot flood
         // the tail with exceptions (#304 review).
-        double[] sample = sampleF64(values);
+        boolean masked = AlpEncodingEncoder.masked(validity);
+        double[] sample = masked ? validSampleF64(values, validity) : sampleF64(values);
         int sampleLen = sample.length;
         Dictionary64 best = findBestDictionaryF64(sample, sampleLen);
 
@@ -88,6 +90,10 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         double min = Double.MAX_VALUE;
         double max = -Double.MAX_VALUE;
         for (int i = 0; i < n; i++) {
+            if (masked && !validity[i]) {
+                // Rust's split_parts_masked: a null row is zero parts, never an exception
+                continue;
+            }
             double v = values[i];
             long bits = Double.doubleToRawLongBits(v);
             short leftU16 = (short) (bits >>> best.rightBitWidth);
@@ -110,6 +116,33 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         return buildEncodeResult(
             best.dict, best.rightBitWidth, leftCodes, validity, rightParts,
             DTypes.U64, exceptions, scalarF64(min), scalarF64(max), ctx);
+    }
+
+    /// Rust's `rd_encoder_from_masked`: the dictionary trains on the valid rows' sample, or on a
+    /// lone `0.0` when every row is null.
+    private static double[] validSampleF64(double[] values, boolean[] validity) {
+        int[] rows = AlpEncodingEncoder.sampleValidRows(validity, MAX_SAMPLE, SAMPLE_BLOCK);
+        if (rows.length == 0) {
+            return new double[]{0.0};
+        }
+        double[] sample = new double[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            sample[i] = values[rows[i]];
+        }
+        return sample;
+    }
+
+    /// See [#validSampleF64(double[], boolean[])].
+    private static float[] validSampleF32(float[] values, boolean[] validity) {
+        int[] rows = AlpEncodingEncoder.sampleValidRows(validity, MAX_SAMPLE, SAMPLE_BLOCK);
+        if (rows.length == 0) {
+            return new float[]{0.0f};
+        }
+        float[] sample = new float[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            sample[i] = values[rows[i]];
+        }
+        return sample;
     }
 
     /// Rust's `SamplePlan::subsample` (`alp` crate): the whole input when it has at most
@@ -203,7 +236,8 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         }
 
         // Same sample plan as encodeF64.
-        float[] sample = sampleF32(values);
+        boolean masked = AlpEncodingEncoder.masked(validity);
+        float[] sample = masked ? validSampleF32(values, validity) : sampleF32(values);
         int sampleLen = sample.length;
         Dictionary32 best = findBestDictionaryF32(sample, sampleLen);
 
@@ -216,6 +250,10 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         float min = Float.MAX_VALUE;
         float max = -Float.MAX_VALUE;
         for (int i = 0; i < n; i++) {
+            if (masked && !validity[i]) {
+                // Rust's split_parts_masked: a null row is zero parts, never an exception
+                continue;
+            }
             float v = values[i];
             int bits = Float.floatToRawIntBits(v);
             short leftU16 = (short) (bits >>> best.rightBitWidth);
