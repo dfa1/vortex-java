@@ -27,8 +27,12 @@ jobs:
       - name: Cache Maven repository
         uses: actions/cache@v6
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          # ~/.m2/wrapper holds the Maven distribution mvnw downloads; caching it keeps every job from
+          # fetching the zip from Maven Central, whose shared-runner rate limit failed builds
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-maven-
 
