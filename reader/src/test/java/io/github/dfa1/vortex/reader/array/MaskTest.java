@@ -192,6 +192,72 @@ class MaskTest {
         }
     }
 
+    @Nested
+    class And {
+
+        @Test
+        void twoBitmaps_keepTheRowsBothKeepAcrossWords() {
+            // Given: rows 64 and 129 sit in later words, so a word-wise AND past the first is exercised
+            Mask sut = Mask.Values.fromIndices(130, new int[]{1, 5, 64, 129});
+
+            // When
+            Mask result = sut.and(Mask.Values.fromIndices(130, new int[]{5, 6, 64, 128}));
+
+            // Then
+            assertThat(((Mask.Values) result).indices()).containsExactly(5, 64);
+        }
+
+        @Test
+        void disjointBitmaps_keepNoRow() {
+            // Given
+            Mask sut = Mask.Values.fromIndices(10, new int[]{1, 3});
+
+            // When
+            Mask result = sut.and(Mask.Values.fromIndices(10, new int[]{2, 4}));
+
+            // Then: AllFalse, so a filtered scan skips the chunk instead of returning an empty one
+            assertThat(result).isEqualTo(new Mask.AllFalse(10));
+        }
+
+        @Test
+        void allTrue_isTheIdentityOnEitherSide() {
+            // Given
+            Mask sut = Mask.Values.fromIndices(10, new int[]{1, 3});
+
+            // When
+            Mask left = new Mask.AllTrue(10).and(sut);
+            Mask right = sut.and(new Mask.AllTrue(10));
+
+            // Then: no bitmap is copied
+            assertThat(left).isSameAs(sut);
+            assertThat(right).isSameAs(sut);
+        }
+
+        @Test
+        void allFalse_isTheZeroOnEitherSide() {
+            // Given
+            Mask sut = Mask.Values.fromIndices(10, new int[]{1, 3});
+
+            // When
+            Mask left = new Mask.AllFalse(10).and(sut);
+            Mask right = sut.and(new Mask.AllFalse(10));
+
+            // Then
+            assertThat(left).isEqualTo(new Mask.AllFalse(10));
+            assertThat(right).isEqualTo(new Mask.AllFalse(10));
+        }
+
+        @Test
+        void differentLengths_areRejected() {
+            // Given
+            Mask sut = new Mask.AllTrue(10);
+
+            // When / Then
+            assertThatThrownBy(() -> sut.and(new Mask.AllTrue(11)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     /// Random lengths around the word edges and random densities, so runs start and end on and
     /// next to every word boundary; each form is checked against a plain list of the kept rows.
     @ParameterizedTest(name = "seed {0}")

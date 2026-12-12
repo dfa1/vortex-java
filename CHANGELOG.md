@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ScanOptions.withSelection(ScanSelection.include(rows...))` or `.exclude(rows...)` reads or skips rows by file position, skipping chunks it keeps no row of, as Rust's `ScanBuilder::with_selection`. ([#841](https://github.com/dfa1/vortex-java/issues/841))
+
 ### Changed
 - Mostly-null uuid and fixed-size-list columns read hundreds of times faster: a sparse list is decoded by copying its valid rows into place instead of row by row through scalars. ([#880](https://github.com/dfa1/vortex-java/pull/880))
 - Writes run about 8% faster: zone statistics and bit-packing's value histogram run in loops the JIT vectorizes. ([#868](https://github.com/dfa1/vortex-java/pull/868))

@@ -47,6 +47,30 @@ public sealed interface Mask permits Mask.AllTrue, Mask.AllFalse, Mask.Values {
         return new Values(words, length, trueCount);
     }
 
+    /// The rows both this mask and `other` keep, as Rust's `Mask` `BitAnd`.
+    ///
+    /// @param other a mask of the same length
+    /// @return the intersection
+    /// @throws IllegalArgumentException if the lengths differ
+    default Mask and(Mask other) {
+        if (length() != other.length()) {
+            throw new IllegalArgumentException("mask lengths differ: " + length() + " and " + other.length());
+        }
+        if (this instanceof AllFalse || other instanceof AllTrue) {
+            return this;
+        }
+        if (this instanceof AllTrue || other instanceof AllFalse) {
+            return other;
+        }
+        long[] mine = ((Values) this).words;
+        long[] theirs = ((Values) other).words;
+        long[] words = new long[mine.length];
+        for (int w = 0; w < words.length; w++) {
+            words[w] = mine[w] & theirs[w];
+        }
+        return fromBitmap(words, length());
+    }
+
     /// This mask keeping only its first `limit` kept rows, as Rust's `Mask::limit`.
     ///
     /// @param limit the most rows to keep

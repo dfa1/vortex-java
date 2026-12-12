@@ -237,8 +237,8 @@ A plain final class: start from a factory below and adjust with the `withXxx` me
 ### `ScanOptions` (`io.github.dfa1.vortex.reader.ScanOptions`)
 
 A plain final class: start from a factory and adjust with the `withXxx` methods, each returning a
-copy. Empty `columns` = read all. The row range, the filter and the limit are optional and apply in
-that order, as in Rust's `ScanBuilder`.
+copy. Empty `columns` = read all. The row range, the selection, the filter and the limit are optional
+and apply in that order, as in Rust's `ScanBuilder`.
 
 | Factory / builder / accessor                | Effect                                      |
 |---------------------------------------------|---------------------------------------------|
@@ -249,7 +249,8 @@ that order, as in Rust's `ScanBuilder`.
 | `.withLimit(ScanLimit)`                     | Cap rows: `ScanLimit.of(n)`, `n >= 0`       |
 | `.withRowRange(ScanRowRange)`               | Read rows `[begin, end)` by file position: `ScanRowRange.of(begin, end)`; `end <= begin` is empty, rows past the file read nothing; chunks outside it are not decoded |
 | `.withArena(Arena)`                         | Decode into the caller's arena; `chunk.close()` no longer frees buffers |
-| `.filter()` / `.limit()` / `.rowRange()` / `.arena()` | `Optional<ScanFilter>` / `Optional<ScanLimit>` / `Optional<ScanRowRange>` / `Optional<Arena>` |
+| `.withSelection(ScanSelection)`             | Read only `ScanSelection.include(rows...)` or every row but `ScanSelection.exclude(rows...)`, by file position; rows strictly ascending, those past the file select nothing; an include skips the chunks outside `[first, last + 1)` and any chunk it keeps no row of. Indices only, no roaring bitmap |
+| `.filter()` / `.limit()` / `.rowRange()` / `.selection()` / `.arena()` | `Optional<ScanFilter>` / `Optional<ScanLimit>` / `Optional<ScanRowRange>` / `Optional<ScanSelection>` / `Optional<Arena>` |
 | `.hasProjection()`                          | Whether a column projection is set          |
 
 ### `ScanFilter` (`io.github.dfa1.vortex.reader.ScanFilter`)

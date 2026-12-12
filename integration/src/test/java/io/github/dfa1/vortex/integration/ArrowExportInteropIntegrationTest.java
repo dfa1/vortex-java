@@ -9,6 +9,7 @@ import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanLimit;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.ScanRowRange;
+import io.github.dfa1.vortex.reader.ScanSelection;
 import org.apache.arrow.c.ArrowArray;
 import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
@@ -55,6 +56,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -328,6 +330,56 @@ class ArrowExportInteropIntegrationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("rowRanges")
     void rowRangeScanMatchesJni(String name, ScanOptions options, long expectedRows) throws IOException {
+        // Given: the file vortex-jni wrote in @BeforeAll
+        // When
+        long rows = ArrowOracle.assertSameRead(file, options);
+
+        // Then
+        assertThat(rows).isEqualTo(expectedRows);
+    }
+
+    /// Row selections (#841), each against vortex-jni's own `selectionIndices`/`selectionMode`: the
+    /// selection applies inside the row range, then the filter, then the limit, as Rust's
+    /// `ScanBuilder`. The file's two chunks split at row `BATCH`, so the sparse cases select rows on
+    /// both sides of it and a chunk the selection keeps no row of is skipped.
+    static Stream<Arguments> selections() {
+        long total = 2L * BATCH;
+        ColumnName id = ColumnName.of("id");
+        return Stream.of(
+                Arguments.of("include, across the chunks",
+                        ScanOptions.all().withSelection(ScanSelection.include(0, 5, BATCH - 1, BATCH, total - 1)), 5L),
+                Arguments.of("include, one chunk only",
+                        ScanOptions.all().withSelection(ScanSelection.include(BATCH + 1, BATCH + 2)), 2L),
+                Arguments.of("include, a dense run",
+                        ScanOptions.all().withSelection(ScanSelection.include(LongStream.range(100, 9_000).toArray())),
+                        8_900L),
+                Arguments.of("include, past the last row",
+                        ScanOptions.all().withSelection(ScanSelection.include(10, total + 5)), 1L),
+                Arguments.of("include nothing", ScanOptions.all().withSelection(ScanSelection.include()), 0L),
+                Arguments.of("exclude, across the chunks and past the last row",
+                        ScanOptions.all().withSelection(ScanSelection.exclude(0, 7, BATCH, total - 1, total + 3)),
+                        total - 4),
+                Arguments.of("exclude nothing", ScanOptions.all().withSelection(ScanSelection.exclude()), total),
+                Arguments.of("include inside a row range",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(2, BATCH))
+                                .withSelection(ScanSelection.include(1, 2, 100, BATCH + 1)), 2L),
+                Arguments.of("exclude inside a row range",
+                        ScanOptions.all().withRowRange(ScanRowRange.of(0, 10))
+                                .withSelection(ScanSelection.exclude(5, 6)), 8L),
+                Arguments.of("include and a filter",
+                        ScanOptions.columns(id).withSelection(ScanSelection.include(5, 100, 200, BATCH + 3))
+                                .withFilter(ScanFilter.gte(id, 100L)), 3L),
+                Arguments.of("exclude, a filter and a limit",
+                        ScanOptions.all().withSelection(ScanSelection.exclude(LongStream.range(0, 1_000).toArray()))
+                                .withFilter(ScanFilter.lt(id, 3_000L)).withLimit(ScanLimit.of(700)), 700L),
+                Arguments.of("include and a limit",
+                        ScanOptions.all().withSelection(ScanSelection.include(3, 4, 5, BATCH + 1))
+                                .withLimit(ScanLimit.of(3)), 3L));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("selections")
+    void selectionScanMatchesJni(String name, ScanOptions options, long expectedRows) throws IOException {
         // Given: the file vortex-jni wrote in @BeforeAll
         // When
         long rows = ArrowOracle.assertSameRead(file, options);
