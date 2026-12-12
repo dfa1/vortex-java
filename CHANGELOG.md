@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-12-12
+
 ### Added
 - `ScanOptions.withSelection(ScanSelection.include(rows...))` or `.exclude(rows...)` reads or skips rows by file position, skipping chunks it keeps no row of, as Rust's `ScanBuilder::with_selection`. ([#841](https://github.com/dfa1/vortex-java/issues/841))
 
