@@ -319,7 +319,8 @@ public final class DictEncodingEncoder implements EncodingEncoder {
                 .encode(new DType.Primitive(codePType, false), buildCodesArray(keys, valueMap, codePType),
                         childCtx.withExcluded(CODES_EXCLUDED).withTrace(ctx.trace().child(EncodingId.VORTEX_DICT, 0)));
         EncodeResult values = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
-                .encode(dtype, poolData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype)));
+                .encode(dtype, poolData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype))
+                        .withTrace(ctx.trace().child(EncodingId.VORTEX_DICT, 1)));
 
         // is_nullable_codes must be explicit: when it is absent Rust takes the codes' nullability
         // from the (nullable) dtype and would read these non-nullable codes as nullable.
