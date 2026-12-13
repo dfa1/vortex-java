@@ -3,8 +3,8 @@ package io.github.dfa1.vortex.reader.layout;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_LONG;
 
+import io.github.dfa1.vortex.core.compute.DictValidity;
 import io.github.dfa1.vortex.core.error.VortexException;
-import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
@@ -38,7 +38,6 @@ import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
-import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /// Built-in decoder for the `vortex.dict` layout — a low-cardinality column stored as dictionary
@@ -322,93 +321,8 @@ final class DictLayoutDecoder implements LayoutDecoder {
                     + " bytes cover fewer than " + n + " rows");
         }
         MemorySegment bits = arena.allocate((n + 7) >>> 3);
-        gatherPoolBits(flat, width, poolValidity.materialize(arena), poolValidity.length(), n, bits);
-        if (codesValidity != null) {
-            // a row is valid only when its code is too: AND the codes' bitmap in, a byte at a time
-            MemorySegment rowBits = codesValidity.materialize(arena);
-            long bytes = bits.byteSize();
-            if (rowBits.byteSize() < bytes) {
-                throw new VortexException(EncodingId.VORTEX_DICT, "layout: codes validity of "
-                        + rowBits.byteSize() + " bytes covers fewer than " + n + " rows");
-            }
-            for (long b = 0; b < bytes; b++) {
-                bits.set(ValueLayout.JAVA_BYTE, b,
-                        (byte) (bits.get(ValueLayout.JAVA_BYTE, b) & rowBits.get(ValueLayout.JAVA_BYTE, b)));
-            }
-        }
+        MemorySegment codesBits = codesValidity == null ? null : codesValidity.materialize(arena);
+        DictValidity.rowBits(flat, width, poolValidity.materialize(arena), poolValidity.length(), codesBits, n, bits);
         return new MaterializedBoolArray(DTypes.BOOL, n, bits.asReadOnly());
-    }
-
-    /// Sets bit `i` of `bits` to the pool validity bit code `i` selects, reading the codes from their
-    /// flat segment with one loop per code width and assembling each output byte in a register:
-    /// measured on TPC-DS `store_sales`, where it was 13% of a full scan as a per-row pattern switch,
-    /// two virtual `getBoolean` calls and a read-modify-write of the output byte.
-    private static void gatherPoolBits(MemorySegment codes, int width, MemorySegment poolBits, long poolSize, long n,
-                                       MemorySegment bits) {
-        if (poolBits.byteSize() < (poolSize + 7) >>> 3) {
-            throw new VortexException(EncodingId.VORTEX_DICT, "layout: pool validity of "
-                    + poolBits.byteSize() + " bytes covers fewer than " + poolSize + " values");
-        }
-        long acc = 0;
-        switch (width) {
-            case Byte.BYTES -> {
-                for (long i = 0; i < n; i++) {
-                    long code = Byte.toUnsignedLong(codes.get(ValueLayout.JAVA_BYTE, i));
-                    acc |= poolBit(poolBits, poolSize, code) << (i & 7);
-                    if ((i & 7) == 7) {
-                        bits.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) acc);
-                        acc = 0;
-                    }
-                }
-            }
-            case Short.BYTES -> {
-                for (long i = 0; i < n; i++) {
-                    long code = Short.toUnsignedLong(codes.getAtIndex(VortexFormat.LE_SHORT, i));
-                    acc |= poolBit(poolBits, poolSize, code) << (i & 7);
-                    if ((i & 7) == 7) {
-                        bits.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) acc);
-                        acc = 0;
-                    }
-                }
-            }
-            case Integer.BYTES -> {
-                for (long i = 0; i < n; i++) {
-                    long code = Integer.toUnsignedLong(codes.getAtIndex(LE_INT, i));
-                    acc |= poolBit(poolBits, poolSize, code) << (i & 7);
-                    if ((i & 7) == 7) {
-                        bits.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) acc);
-                        acc = 0;
-                    }
-                }
-            }
-            default -> {
-                for (long i = 0; i < n; i++) {
-                    long code = codes.getAtIndex(LE_LONG, i);
-                    acc |= poolBit(poolBits, poolSize, code) << (i & 7);
-                    if ((i & 7) == 7) {
-                        bits.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) acc);
-                        acc = 0;
-                    }
-                }
-            }
-        }
-        if ((n & 7) != 0) {
-            bits.set(ValueLayout.JAVA_BYTE, n >>> 3, (byte) acc);
-        }
-    }
-
-    /// The validity bit, 0 or 1, of pool value `code`.
-    private static long poolBit(MemorySegment poolBits, long poolSize, long code) {
-        // Untrusted-input guard: codes outside the pool must fail as VortexException, never as a
-        // raw JDK IndexOutOfBoundsException. Unsigned, so a negative signed 64-bit code fails too.
-        if (Long.compareUnsigned(code, poolSize) >= 0) {
-            throw outOfPool(code, poolSize);
-        }
-        return (poolBits.get(ValueLayout.JAVA_BYTE, code >>> 3) >>> (code & 7)) & 1;
-    }
-
-    private static VortexException outOfPool(long code, long poolSize) {
-        return new VortexException(EncodingId.VORTEX_DICT,
-                "layout: code " + code + " out of range for pool validity of length " + poolSize);
     }
 }

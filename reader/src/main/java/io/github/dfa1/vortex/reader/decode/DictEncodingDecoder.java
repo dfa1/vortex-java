@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.reader.decode;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
+import io.github.dfa1.vortex.core.compute.DictValidity;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.VortexFormat;
@@ -351,13 +352,9 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         MemorySegment bits = ctx.arena().allocate((rowCount + 7) >>> 3);
         long codesCap = SegmentBroadcast.capacity(codesBuf, codePType.byteSize(), rowCount);
         if (codesCap >= rowCount) {
-            for (long i = 0; i < rowCount; i++) {
-                boolean valid = (codesValidity == null || codesValidity.getBoolean(i))
-                        && poolValid(poolValidity, readCode(codesBuf, i, codePType));
-                if (valid) {
-                    setBit(bits, i);
-                }
-            }
+            MemorySegment codesBits = codesValidity == null ? null : codesValidity.materialize(ctx.arena());
+            DictValidity.rowBits(codesBuf, codePType.byteSize(), poolValidity.materialize(ctx.arena()),
+                    poolValidity.length(), codesBits, rowCount, bits);
         } else {
             for (long i = 0; i < rowCount; i++) {
                 boolean valid = (codesValidity == null || codesValidity.getBoolean(i))
