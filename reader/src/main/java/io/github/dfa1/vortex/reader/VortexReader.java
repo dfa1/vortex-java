@@ -326,7 +326,7 @@ public final class VortexReader implements VortexHandle {
         }
     }
 
-    /// Aggregated per-column statistics (global min/max across all chunks).
+    /// Aggregated per-column statistics (global min/max, null and NaN counts across all chunks).
     /// Returns an empty map if the root layout is not a struct.
     /// Columns with no embedded stats return [ArrayStats#empty()].
     ///
@@ -354,14 +354,28 @@ public final class VortexReader implements VortexHandle {
                     ArrayStats chunks = aggregateStats(iter.chunkStats(name), column);
                     Object min = stats.minExact() ? stats.min() : chunks.minExact() ? chunks.min() : null;
                     Object max = stats.maxExact() ? stats.max() : chunks.maxExact() ? chunks.max() : null;
-                    // aggregateStats folds only min/max/null count, the rest is always null.
+                    // aggregateStats folds only min/max/null and NaN counts, the rest is always null.
                     stats = new ArrayStats(min, min != null, max, max != null, null, null, null, null,
-                            stats.nullCount(), null, null);
+                            stats.nullCount(), null, stats.nanCount());
                 }
                 result.put(name, stats);
             }
         }
         return Map.copyOf(result);
+    }
+
+    /// The sum of a per-zone count (nulls, or the `NaN`s a float's min/max skip), meaningful only
+    /// when every zone carries it: one missing makes the total unknown (`null`), never partial.
+    private static Long total(List<ArrayStats> zones, java.util.function.Function<ArrayStats, Long> count) {
+        long total = 0L;
+        for (ArrayStats s : zones) {
+            Long c = count.apply(s);
+            if (c == null) {
+                return null;
+            }
+            total += c;
+        }
+        return zones.isEmpty() ? null : total;
     }
 
     private ArrayStats aggregateStats(List<ArrayStats> zones, DType column) {
@@ -371,10 +385,6 @@ public final class VortexReader implements VortexHandle {
         // extreme past the others'.
         boolean minExact = true;
         boolean maxExact = true;
-        // Null count is meaningful only when every chunk carries it; one missing makes the column
-        // total unknown (null), so don't report a partial count.
-        long totalNullCount = 0L;
-        boolean allHaveNullCount = !zones.isEmpty();
         for (ArrayStats s : zones) {
             if (s.min() != null) {
                 globalMin = globalMin == null ? s.min() : minOf(globalMin, s.min(), column);
@@ -384,20 +394,16 @@ public final class VortexReader implements VortexHandle {
                 globalMax = globalMax == null ? s.max() : maxOf(globalMax, s.max(), column);
                 maxExact &= s.maxExact();
             }
-            if (s.nullCount() != null) {
-                totalNullCount += s.nullCount();
-            } else {
-                allHaveNullCount = false;
-            }
         }
-        Long nullCount = allHaveNullCount ? totalNullCount : null;
+        Long nullCount = total(zones, ArrayStats::nullCount);
+        Long nanCount = total(zones, ArrayStats::nanCount);
         if (globalMin == null && globalMax == null && nullCount == null) {
             return ArrayStats.empty();
         }
         // Sum is left null at the file level: it lives in the per-zone stats table, surfaced by
         // ScanIterator.columnZoneStats rather than folded here.
         return new ArrayStats(globalMin, globalMin != null && minExact, globalMax, globalMax != null && maxExact,
-                null, null, null, null, nullCount, null, null);
+                null, null, null, null, nullCount, null, nanCount);
     }
 
     @Override

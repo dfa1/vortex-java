@@ -1231,13 +1231,13 @@ public final class VortexTable extends AbstractTable implements ProjectableFilte
 
     /// Classifies one zone against a column-bound [Predicate] from the zone's statistics `s`,
     /// downgrading an otherwise-[Match#IN] result to [Match#BOUNDARY] for a `floating` column: the
-    /// zone-map stats (min/max/null count) cannot reveal a hidden `NaN` value — `NaN` is not `null`,
-    /// so it never shows up in the null count — and a `NaN` row must never satisfy a value
-    /// comparison (IEEE 754), so an "every row matches" verdict drawn from stats alone cannot be
-    /// trusted for such a column. Downgrading to [Match#BOUNDARY] routes it through the boundary
-    /// tier's row-level mask instead, which — via [PredicateEvaluator] / [PrimitiveFilter] — is
-    /// `NaN`-correct. [Match#OUT] stays trustworthy either way: it already requires stats that
-    /// disprove a match outright, which a hidden `NaN` cannot undermine (see [#classifyColumnRaw]).
+    /// min/max statistics skip `NaN`, which SQL here orders as DuckDB does, above every value and
+    /// equal to itself, so an "every row matches" verdict drawn from stats alone cannot be trusted
+    /// for such a column. Downgrading to [Match#BOUNDARY] routes it through the boundary tier's
+    /// row-level mask instead, which — via [PredicateEvaluator] / [PrimitiveFilter] — compares in
+    /// that order. [Match#OUT] stays trustworthy: a zone that may hold `NaN` (its `nan_count` nonzero
+    /// or unknown) is classified against a `NaN` maximum, so no predicate a `NaN` row satisfies
+    /// prunes it.
     ///
     /// @param predicate the column-bound value-test
     /// @param s         the zone's statistics for that column
@@ -1245,7 +1245,15 @@ public final class VortexTable extends AbstractTable implements ProjectableFilte
     /// @param floating  whether the column is a floating-point primitive
     /// @return how the zone relates to the predicate
     private static Match classifyColumn(Predicate predicate, ArrayStats s, long rowCount, boolean floating) {
-        Match match = classifyColumnRaw(predicate, s, rowCount);
+        ArrayStats stats = s;
+        if (floating && s.mayHoldNaN()) {
+            // Float min/max skip NaN, but SQL here orders floats as DuckDB does, NaN above every
+            // value (the pushed filters' total order): a zone that may hold one has a NaN maximum,
+            // as the reader's own pruning (ScanIterator#bounds) takes it.
+            stats = new ArrayStats(s.min(), s.minExact(), Double.NaN, false, s.sum(), s.isSorted(),
+                    s.isStrictSorted(), s.isConstant(), s.nullCount(), s.uncompressedSizeInBytes(), s.nanCount());
+        }
+        Match match = classifyColumnRaw(predicate, stats, rowCount);
         return floating && match == Match.IN ? Match.BOUNDARY : match;
     }
 
@@ -1367,8 +1375,7 @@ public final class VortexTable extends AbstractTable implements ProjectableFilte
 
     /// Whether `column` is a floating-point primitive — used by [#classifyColumn(Predicate,
     /// ArrayStats, long, boolean)] to downgrade an otherwise-[Match#IN] zone to [Match#BOUNDARY]:
-    /// zone-map stats cannot reveal a hidden `NaN` (it is not `null`, so the null count misses it
-    /// too), and a `NaN` row must never satisfy a value comparison.
+    /// min/max statistics skip `NaN`, which orders above every value.
     private static boolean isFloating(DType.Struct struct, ColumnName column) {
         int idx = struct.fieldNames().indexOf(column);
         return idx >= 0 && struct.fieldTypes().get(idx) instanceof DType.Primitive p && p.ptype().isFloating();

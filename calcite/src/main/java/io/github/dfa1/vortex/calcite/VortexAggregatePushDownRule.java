@@ -235,7 +235,8 @@ public final class VortexAggregatePushDownRule extends RelOptRule {
                     || kind == SqlKind.MAX;
             ColumnName column = aggCall.getArgList().size() == 1
                     ? resolveColumn(aggCall.getArgList().getFirst(), scanColumns, project) : null;
-            if (!supported || column == null) {
+            if (!supported || column == null
+                    || (kind == SqlKind.MIN || kind == SqlKind.MAX) && mayHoldNaN(call.getPlanner(), table, column)) {
                 return;
             }
             callColumns.add(column);
@@ -346,7 +347,7 @@ public final class VortexAggregatePushDownRule extends RelOptRule {
                     yield null;
                 }
                 ColumnName col = resolveColumn(agg.getArgList().getFirst(), scanColumns, project);
-                if (col == null) {
+                if (col == null || mayHoldNaN(planner, table, col)) {
                     yield null;
                 }
                 ColumnFold fold = columnFold(table, col, filter, planner);
@@ -384,6 +385,14 @@ public final class VortexAggregatePushDownRule extends RelOptRule {
             }
             default -> null;
         };
+    }
+
+    /// Whether a float column may hold `NaN`: its min/max statistics skip `NaN`, yet SQL here orders
+    /// floats as DuckDB does, `NaN` above every value, so `MAX` is `NaN` when any is and `MIN` when
+    /// all are, which no literal can carry. Such a column's extremes are left to the scan.
+    private static boolean mayHoldNaN(RelOptPlanner planner, VortexTable table, ColumnName column) {
+        return table.columnType(column) instanceof DType.Primitive p && p.ptype().isFloating()
+                && memo(planner, List.of("nan", table, column), () -> table.statsAndRows(column).stats().mayHoldNaN());
     }
 
     /// The sum, min, max, null count and row count of a column over either the whole table

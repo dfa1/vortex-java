@@ -1,0 +1,108 @@
+package io.github.dfa1.vortex.calcite;
+
+import io.github.dfa1.vortex.core.model.ColumnName;
+import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.writer.VortexWriter;
+import io.github.dfa1.vortex.writer.WriteOptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// SQL over Vortex orders floats as DuckDB does: `NaN` equals itself and sorts above every value,
+/// `+Infinity` included. Calcite's own operators follow IEEE 754 instead (`NaN` unordered, equal to
+/// nothing, skipped by `MIN`/`MAX`); Rust's `1_aggregates_edge_cases_floats.slt` caught the
+/// difference.
+///
+/// `nan` holds `NaN, 1, 2` and `allnan` only `NaN`. `zoned` holds `1, 2` then `NaN, 3` in two
+/// zones: the second's max statistic is 3, as min/max skip `NaN`, so `x > 5` must not prune it.
+class NaNSemanticsTest {
+
+    private static final ColumnName X = ColumnName.of("x");
+
+    @TempDir
+    static Path tmp;
+    private static Map<String, Path> tables;
+
+    @BeforeAll
+    static void write() throws Exception {
+        tables = Map.of(
+                "nan", write("nan", new double[]{Double.NaN, 1.0, 2.0}),
+                "allnan", write("allnan", new double[]{Double.NaN, Double.NaN}),
+                "zoned", write("zoned", new double[]{1.0, 2.0}, new double[]{Double.NaN, 3.0}),
+                "real", writeReal());
+    }
+
+    private static Path write(String name, double[]... chunks) throws Exception {
+        Path file = tmp.resolve(name + ".vortex");
+        DType.Struct schema = DType.structBuilder().field(X, DTypes.F64).build();
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var w = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
+            for (double[] chunk : chunks) {
+                w.writeChunk(Map.of(X, chunk));
+            }
+        }
+        return file;
+    }
+
+    // an F32 column reaches Calcite as REAL: the total-order MIN/MAX must take it, and a REAL cast
+    // compares at float precision (0.1f widened is not the double 0.1)
+    private static Path writeReal() throws Exception {
+        Path file = tmp.resolve("real.vortex");
+        DType.Struct schema = DType.structBuilder().field(X, DTypes.F32).build();
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var w = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
+            w.writeChunk(Map.of(X, new float[]{Float.NaN, 0.1f, 2.0f}));
+        }
+        return file;
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "SELECT MAX(x) FROM vtx.nan                                   | NaN",
+            "SELECT MIN(x) FROM vtx.nan                                   | 1.0",
+            "SELECT MAX(x) FROM vtx.allnan                                | NaN",
+            "SELECT MIN(x) FROM vtx.allnan                                | NaN",
+            "SELECT COUNT(*) FROM vtx.nan WHERE x = CAST('NaN' AS DOUBLE) | 1",
+            "SELECT COUNT(*) FROM vtx.nan WHERE x > 1.0                   | 2",
+            "SELECT COUNT(*) FROM vtx.nan WHERE x < CAST('Infinity' AS DOUBLE) | 2",
+            "SELECT COUNT(*) FROM vtx.zoned WHERE x > 5.0                 | 1",
+            "SELECT MAX(x) FROM vtx.zoned WHERE x > 1.5                   | NaN",
+            "SELECT MAX(x) FROM vtx.real                                  | NaN",
+            "SELECT MIN(x) FROM vtx.real                                  | 0.1",
+            "SELECT COUNT(*) FROM vtx.real WHERE x = CAST('0.1' AS REAL)  | 1"})
+    void floatsCompareAsDuckDbDoes(String sql, String expected) throws Exception {
+        // Given — the files written in write()
+
+        // When
+        List<String> result = rows(sql);
+
+        // Then
+        assertThat(result).containsExactly(expected);
+    }
+
+    private static List<String> rows(String sql) throws Exception {
+        List<String> rows = new ArrayList<>();
+        try (Connection conn = VortexCalcite.connect("vtx", tables);
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                rows.add(rs.getString(1));
+            }
+        }
+        return rows;
+    }
+}

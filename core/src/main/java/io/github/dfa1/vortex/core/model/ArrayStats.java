@@ -50,6 +50,15 @@ public record ArrayStats(
         return EMPTY;
     }
 
+    /// Whether a float column with these statistics may hold `NaN`: `min` and `max` skip it, so
+    /// only a known zero [#nanCount()] rules it out. A count past 2^63 reads as negative, still not
+    /// zero. Meaningless for any other column.
+    ///
+    /// @return `false` only when the `NaN` count is known to be zero
+    public boolean mayHoldNaN() {
+        return nanCount == null || nanCount != 0;
+    }
+
     @Override
     public boolean equals(Object o) {
         return o instanceof ArrayStats that

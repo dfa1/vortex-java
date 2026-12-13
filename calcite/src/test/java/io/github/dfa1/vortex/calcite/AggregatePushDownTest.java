@@ -48,17 +48,22 @@ class AggregatePushDownTest {
     @TempDir
     static Path tmp;
     private static Path file;
+    /// The same data from today's writer: its float zones carry the NaN count the legacy fixture
+    /// lacks, without which a float column's MIN/MAX may be a hidden NaN and stays with the scan.
+    private static Path current;
 
     @BeforeAll
     static void writeFile() throws Exception {
         file = LegacyFiles.file("ohlc-" + ROWS + "-" + CHUNK + ".vortex", f -> OhlcGenerator.writeLegacy(f, ROWS, CHUNK));
+        current = tmp.resolve("ohlc-current.vortex");
+        OhlcGenerator.write(current, ROWS, CHUNK);
     }
 
     @Test
     void minMaxCountRewriteToValuesFromStats() throws Exception {
         // Given a planner over the OHLC schema and a whole-table MIN/MAX/COUNT query
         SchemaPlus root = Frameworks.createRootSchema(true);
-        SchemaPlus vtx = root.add("vtx", new VortexSchema(Map.of("ohlc", file)));
+        SchemaPlus vtx = root.add("vtx", new VortexSchema(Map.of("ohlc", current)));
         FrameworkConfig config = Frameworks.newConfigBuilder()
                 .defaultSchema(vtx)
                 // Preserve identifier case so unquoted `ohlc` matches the registered table name.
@@ -228,7 +233,7 @@ class AggregatePushDownTest {
 
         try (Connection conn = DriverManager.getConnection("jdbc:calcite:", info)) {
             conn.unwrap(CalciteConnection.class).getRootSchema()
-                    .add("vtx", new VortexSchema(Map.of("ohlc", file)));
+                    .add("vtx", new VortexSchema(Map.of("ohlc", current)));
 
             // When EXPLAIN is run, the chosen plan answers from stats — a Values, no scan/aggregate
             String plan;

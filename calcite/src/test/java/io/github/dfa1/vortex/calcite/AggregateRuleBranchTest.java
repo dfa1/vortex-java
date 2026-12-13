@@ -58,8 +58,11 @@ class AggregateRuleBranchTest {
              var writer = VortexWriter.create(ch, stringsSchema, stringsOpts)) {
             writer.writeChunk(Map.of(ColumnName.of("symbol"), new String[]{"AAPL", "MSFT", "NVDA", "TSLA"}));
         }
+        // today's writer: its float zones carry the NaN count a float MIN/MAX needs from statistics
+        Path current = tmp.resolve("ohlc-current.vortex");
+        OhlcGenerator.write(current, ROWS, CHUNK);
         SchemaPlus root = Frameworks.createRootSchema(true);
-        schema = root.add("vtx", new VortexSchema(Map.of("ohlc", file, "strings", stringsFile)));
+        schema = root.add("vtx", new VortexSchema(Map.of("ohlc", file, "strings", stringsFile, "ohlcnow", current)));
     }
 
     @Test
@@ -128,7 +131,7 @@ class AggregateRuleBranchTest {
     void groupedOnDictionaryString_rewritesToValues() {
         // Given a GROUP BY on the dictionary-encoded symbol column
         // When / Then — folded per dictionary code into one Values row per symbol
-        assertThat(optimize("select symbol, max(high), count(*) from ohlc group by symbol"))
+        assertThat(optimize("select symbol, max(high), count(*) from ohlcnow group by symbol"))
                 .contains("LogicalValues").doesNotContain("Aggregate");
     }
 

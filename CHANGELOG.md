@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ALP and ALP-RD ignore whatever a nullable float column holds at its null rows when choosing their parameters and exceptions, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 
 ### Fixed
+- SQL through the Calcite adapter and `jdbc:vortex:` driver orders floats as DuckDB does: `NaN` equals itself and sorts above every value, in comparisons with a constant and in `MIN`/`MAX`. ([#894](https://github.com/dfa1/vortex-java/pull/894))
 - The Calcite adapter and `jdbc:vortex:` driver no longer drop `-0.0` rows from `x = 0.0`, `IN` and range filters on float columns. ([#894](https://github.com/dfa1/vortex-java/pull/894))
 
 ## [0.22.1] — 2026-12-12

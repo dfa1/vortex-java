@@ -49,6 +49,7 @@ final class VortexTableScan extends TableScan {
         // per-zone SUM + row/null counts instead of streaming the column.
         planner.addRule(CoreRules.AGGREGATE_REDUCE_FUNCTIONS);
         planner.addRule(VortexExpandTableScanRule.INSTANCE);
+        VortexFloatExtremesRule.register(planner);
     }
 
     /// Rewrites a [VortexTableScan] to a stock [LogicalTableScan], handing the scan back to
