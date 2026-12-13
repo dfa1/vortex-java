@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reads Rust 0.97's `vortex.patched.bool`, `.integer` and `.float`, and with the unstable edition writes integer sparse columns and ALP exceptions as them, as vortex 0.97 does. ([#891](https://github.com/dfa1/vortex-java/pull/891))
 
 ### Changed
+- SQL through the Calcite adapter and `jdbc:vortex:` driver matches names in any case and has PostgreSQL's functions (`repeat`, `lpad`, …), as DuckDB does. ([#897](https://github.com/dfa1/vortex-java/issues/897))
 - Scans decode sparse and ALP-RD float columns in one pass instead of searching their patches on every row, scanning real files up to 1.8× faster. ([#905](https://github.com/dfa1/vortex-java/issues/905))
 - With the preview edition, delta may compress a monotone child below a dictionary's codes, such as run-end's ends, barring itself only directly on the codes, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))
 - Mostly-null text columns weigh sparse with an FSST or OnPair table charged once, not scaled up from the sample, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))

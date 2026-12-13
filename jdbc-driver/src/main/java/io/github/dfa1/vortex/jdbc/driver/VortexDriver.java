@@ -29,7 +29,7 @@ import java.util.logging.Logger;
 /// Any other key is rejected, so a typo cannot silently expose no tables. Values are percent-decoded (a `+` is a plus).
 ///
 /// The URL maps one-to-one onto [VortexCalciteOptions]; the connection is
-/// [VortexCalcite#connect(VortexCalciteOptions)], so identifiers are case-sensitive and reserved
+/// [VortexCalcite#connect(VortexCalciteOptions)], so identifiers match in any case and reserved
 /// words such as `close` work unquoted. Driver properties are ignored (IDEs always pass `user` and
 /// `password`).
 public final class VortexDriver implements Driver {
