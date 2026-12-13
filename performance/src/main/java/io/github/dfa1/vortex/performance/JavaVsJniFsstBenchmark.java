@@ -7,11 +7,10 @@ import dev.vortex.api.Scan;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.inspect.InspectorTree;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -70,9 +69,9 @@ import java.util.concurrent.TimeUnit;
 ///
 /// Row count: 1 M across 20 chunks of 50 k. FSST trains per column/per chunk, so this is
 /// enough to dominate per-call fixed overhead while staying fast to iterate on; @Setup
-/// verifies via the inspector that `vortex.fsst` was actually the selected encoding, so a
-/// future dispatch change can't silently turn this into a no-op benchmark of some other
-/// encoding.
+/// checks with [EncodingGuard] that both the vortex-java and the vortex-jni file hold
+/// `vortex.fsst`, so a compressor change on either side can't silently turn this into a
+/// benchmark of some other encoding.
 ///
 /// Run: java -jar performance/target/benchmarks.jar JavaVsJniFsstBenchmark
 @State(Scope.Benchmark)
@@ -150,7 +149,8 @@ public class JavaVsJniFsstBenchmark {
         writeJava(javaReadFile);
         writeJni(jniReadFile);
 
-        verifyFsstSelected(javaReadFile);
+        EncodingGuard.requireEncoding(javaReadFile, registry, EncodingId.VORTEX_FSST);
+        EncodingGuard.requireEncoding(jniReadFile, registry, EncodingId.VORTEX_FSST);
 
         System.out.printf("[JavaVsJniFsstBenchmark] corpus pre-generated: %d rows in %d batches; "
                         + "java read file=%.1f KB, jni read file=%.1f KB%n",
@@ -299,19 +299,6 @@ public class JavaVsJniFsstBenchmark {
                  ArrowSchema schema = ArrowSchema.allocateNew(allocator)) {
                 Data.exportVectorSchemaRoot(allocator, root, null, arr, schema);
                 writer.writeBatch(arr.memoryAddress(), schema.memoryAddress());
-            }
-        }
-    }
-
-    /// Fails loudly if the Java writer did not route the column through `vortex.fsst`, so a
-    /// future dispatch change can't silently turn the decode benchmarks into a no-op measurement
-    /// of some other encoding.
-    private void verifyFsstSelected(Path path) throws IOException {
-        try (VortexReader vf = VortexReader.open(path, registry)) {
-            InspectorTree tree = InspectorTree.build(vf);
-            if (!tree.usedEncodings().contains("vortex.fsst")) {
-                throw new VortexException("expected vortex.fsst to be selected, but used encodings were "
-                        + tree.usedEncodings());
             }
         }
     }
