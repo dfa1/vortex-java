@@ -96,6 +96,9 @@ final class SegmentEncoder {
     // bitmap, which are core-family and so never actually trip this in practice - see
     // adr/0023-vortex-editions-adoption.md).
     private final Set<EncodingId> editionAllowed;
+    /// Rust 0.97's `vortex.patched.*`, written only by another encoding's `refine`, never a candidate.
+    private static final Set<EncodingId> REFINE_ONLY = Set.of(EncodingId.VORTEX_PATCHED_BOOL,
+            EncodingId.VORTEX_PATCHED_INTEGER, EncodingId.VORTEX_PATCHED_FLOAT);
     private final Set<EncodingId> editionExcluded;
     // WriteOptions.columnEncodings resolved to the encoder each overridden column is written with.
     private final Map<ColumnName, EncodingEncoder> columnEncoders;
@@ -113,7 +116,14 @@ final class SegmentEncoder {
         this.cascadeRegistry = buildRegistry(this.cascadeCodecs);
         this.editionAllowed = editionAllowed(options.editions());
         // before the column encoders, which seed every context they build with it
-        this.editionExcluded = editionExcluded(this.editionAllowed, this.encodings, this.cascadeCodecs);
+        Set<EncodingId> excluded = new LinkedHashSet<>(
+                editionExcluded(this.editionAllowed, this.encodings, this.cascadeCodecs));
+        if (!defaultCodecs) {
+            // no encoder of their own for a custom list to name: only sparse's and ALP's refine
+            // writes them, which the caller's read registry need not decode
+            excluded.addAll(REFINE_ONLY);
+        }
+        this.editionExcluded = Set.copyOf(excluded);
         Map<ColumnName, EncodingEncoder> resolved = new LinkedHashMap<>();
         for (Map.Entry<ColumnName, ColumnEncoding> e : options.columnEncodings().entrySet()) {
             if (!columns.contains(e.getKey())) {

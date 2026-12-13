@@ -99,6 +99,36 @@ class WriterEditionGuardTest {
         }
     }
 
+    /// A custom encoder list is the whole candidate set, even with the guard off: Rust 0.97's
+    /// `vortex.patched.integer` has no encoder a caller could list, only sparse's refine writes it,
+    /// so a writer holding just primitive and sparse keeps sparse rather than emit an id (and a
+    /// `vortex.constant` base) the caller's read registry may not decode.
+    @Test
+    void withoutEditions_customEncoders_neverRefineToPatched(@TempDir Path tmp) throws IOException {
+        // Given
+        Path file = tmp.resolve("sparse_custom.vtx");
+        long[] data = new long[4096];
+        java.util.Arrays.fill(data, 7L);
+        data[100] = 1_000_000L;
+        data[3000] = 2_000_000L;
+        WriteOptions options = WriteOptions.defaults().withoutEditions();
+
+        // When
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var sut = VortexWriter.create(ch, I64_SCHEMA, options,
+                     List.of(new io.github.dfa1.vortex.writer.encode.PrimitiveEncodingEncoder(),
+                             new io.github.dfa1.vortex.writer.encode.SparseEncodingEncoder()))) {
+            sut.writeChunk(Map.of(ColumnName.of("ts"), data));
+        }
+
+        // Then
+        try (var vf = VortexReader.open(file)) {
+            assertThat(UsedEncodings.of(vf)).contains(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_SPARSE)
+                    .doesNotContain(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_PATCHED_INTEGER);
+            assertThat(readAllLongs(vf, "ts")).isEqualTo(data);
+        }
+    }
+
     /// Delta joins the cascade like Rust's `DeltaScheme`: registered, but in `preview2026.08.0`, so
     /// only offered when that edition is enabled or editions are disabled (issue #410). Default
     /// writes must never emit it, even on data it would win.

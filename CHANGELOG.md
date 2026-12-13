@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Reads Rust 0.97's `vortex.patched.bool`, `.integer` and `.float`, and with the unstable edition writes integer sparse columns and ALP exceptions as them, as vortex 0.97 does. ([#891](https://github.com/dfa1/vortex-java/pull/891))
+
 ### Changed
 - With the preview edition, delta may compress a monotone child below a dictionary's codes, such as run-end's ends, barring itself only directly on the codes, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))
 - Mostly-null text columns weigh sparse with an FSST or OnPair table charged once, not scaled up from the sample, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))

@@ -144,8 +144,12 @@ class ForcedEncodingsNullableInteropIntegrationTest {
         assertThat(byRust).as("read by vortex-jni").isEqualTo(expected);
         assertThat(byJava).as("read by vortex-java").isEqualTo(expected);
         try (VortexReader reader = VortexReader.open(file, ReadRegistry.loadAll())) {
-            if (VortexInspector.inspect(reader).contains(encoding.toString())) {
+            String tree = VortexInspector.inspect(reader);
+            if (tree.contains(encoding.toString())) {
                 WRITTEN.add(encoding.toString());
+            }
+            if (tree.contains(EncodingId.VORTEX_PATCHED_INTEGER.toString())) {
+                WRITTEN.add(EncodingId.VORTEX_PATCHED_INTEGER.toString());
             }
         }
     }
@@ -163,6 +167,9 @@ class ForcedEncodingsNullableInteropIntegrationTest {
         // Vortex's own bookkeeping encodings are skipped: they are not what the sweep forces
         assertThat(WRITTEN).as("encodings that reached a file")
                 .containsAll(ENCODINGS.keySet().stream().map(EncodingId::toString).toList());
+        // with the guard off, Rust 0.97's integer sparse refines to vortex.patched.integer, so a
+        // forced integer sparse is how vortex-jni gets to read one
+        assertThat(WRITTEN).as("integer sparse refined").contains(EncodingId.VORTEX_PATCHED_INTEGER.toString());
     }
 
     private static List<Object> readJni(Path file) throws IOException {

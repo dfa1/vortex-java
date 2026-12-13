@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.stream.Stream;
+import io.github.dfa1.vortex.core.model.EncodingId;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -284,7 +285,7 @@ class DeltaEncodingEncoderTest {
                 MemorySegment expected = terminal.encodedBuffers().get(child).data();
                 assertThat((long[]) slot.childData()).as("child %d", child)
                         .containsExactly(expected.toArray(VortexFormat.LE_LONG));
-                assertThat(slot.excluded()).containsExactly(io.github.dfa1.vortex.core.model.EncodingId.FASTLANES_DELTA);
+                assertThat(slot.excluded()).containsExactly(EncodingId.FASTLANES_DELTA);
             }
         }
 
@@ -298,9 +299,9 @@ class DeltaEncodingEncoderTest {
             for (int i = 0; i < data.length; i++) {
                 data[i] = 10L + 3L * i;
             }
-            EncodeTrace trace = EncodeTrace.NONE.child(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_DICT, 0);
+            EncodeTrace trace = EncodeTrace.NONE.child(EncodingId.VORTEX_DICT, 0);
             if (!directly) {
-                trace = trace.child(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_RUNEND, 1);
+                trace = trace.child(EncodingId.VORTEX_RUNEND, 1);
             }
             EncodeContext ctx = EncodeTestHelper.testCtx().withTrace(trace);
 

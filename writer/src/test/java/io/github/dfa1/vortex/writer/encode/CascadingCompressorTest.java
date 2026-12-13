@@ -836,16 +836,23 @@ class CascadingCompressorTest {
             assertDecodes(result, data);
         }
 
-        @Test
-        void mostlyNull_sparseWithANullFill() {
-            // Given — 95% null: Rust's sparse stores only the valid rows
+        /// 95% null: Rust's sparse stores only the valid rows, under a null fill. Where the edition
+        /// allows `vortex.patched.integer` (here, the guard off), Rust 0.97's refine writes them
+        /// around a null constant instead.
+        @ParameterizedTest(name = "patched allowed: {0}")
+        @ValueSource(booleans = {false, true})
+        void mostlyNull_sparseWithANullFill(boolean patchedAllowed) {
+            // Given
             NullableData data = nullable(4096, i -> i * 7, i -> i % 20 != 0);
+            Set<EncodingId> excluded = patchedAllowed ? Set.of() : Set.of(EncodingId.VORTEX_PATCHED_INTEGER);
+            EncodeContext ctx = EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.loadAll(), excluded);
 
             // When
-            EncodeResult result = sut.encode(I32, data, EncodeTestHelper.cascadingCtx());
+            EncodeResult result = sut.encode(I32, data, ctx);
 
             // Then
-            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_SPARSE);
+            EncodingId expected = patchedAllowed ? EncodingId.VORTEX_PATCHED_INTEGER : EncodingId.VORTEX_SPARSE;
+            assertThat(result.rootNode().encodingId()).isEqualTo(expected);
             assertDecodes(result, data);
         }
 

@@ -29,6 +29,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Random;
 import java.util.stream.Stream;
+import io.github.dfa1.vortex.writer.WriteRegistry;
+import java.lang.foreign.Arena;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -386,6 +389,20 @@ class AlpEncodingEncoderTest {
         }
 
         @Test
+        void encode_nullableWithPatchedFloatAllowed_keepsPatchesInAlp() {
+            // Given — an exception where vortex.patched.float is allowed (the guard off): the plain
+            // encode, with no cascade, keeps its patches in ALP as the non-null encode does, rather
+            // than taking the refine's terminal wrapper it had no open child to fill for
+            NullableData data = new NullableData(new double[]{1.25, Math.PI, 2.5}, new boolean[]{true, true, false});
+
+            // When
+            EncodeResult result = ENCODER.encode(DTypes.F64.asNullable(), data, EncodeTestHelper.cascadingCtx());
+
+            // Then
+            assertThat(result.rootNode().encodingId()).isEqualTo(EncodingId.VORTEX_ALP);
+        }
+
+        @Test
         void encodeCascade_nullable_patchesOnlyValidExceptions() {
             // Given — PI does not fit two decimals, so it is an exception at row 1 (valid) and at
             // row 3 (null): Rust keeps only the valid one, and the encoded ints keep the validity
@@ -393,8 +410,10 @@ class AlpEncodingEncoderTest {
             boolean[] validity = {true, true, true, false, true};
             NullableData data = new NullableData(values, validity);
 
-            // When
-            CascadeStep result = ENCODER.encodeCascade(DTypes.F64.asNullable(), data, EncodeTestHelper.cascadingCtx());
+            // When — under an edition without vortex.patched.float, so the patches stay in ALP
+            CascadeStep result = ENCODER.encodeCascade(DTypes.F64.asNullable(), data,
+                    EncodeContext.ofDepth(3, Arena.ofAuto(), WriteRegistry.loadAll(),
+                            Set.of(EncodingId.VORTEX_PATCHED_FLOAT)));
 
             // Then
             ChildSlot encoded = result.openChildren().getFirst();
