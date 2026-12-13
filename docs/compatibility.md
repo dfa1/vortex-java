@@ -61,11 +61,12 @@ Separate from the Vector API, found while comparing against the Rust source:
 
 - Float min/max statistics order `-0.0` before `0.0` and skip `NaN`, as Rust's `total_compare` with
   `skip_nans` does.
-- Float filters order values totally, as vortex-jni does: `-0.0 < 0.0`, and `NaN` equals itself and is the
-  maximum (so `NaN >= 0.0` matches, where IEEE says it does not). Zone-map pruning follows: a float zone
-  without a `nan_count` (a legacy `vortex.stats` table from an older writer) may hold a `NaN`, so it is never pruned on its
-  maximum. Pinned by `JavaWritesRustReadsIntegrationTest#javaWriter_jniReader_filteredFloats_matchJni`
-  ([#518](https://github.com/dfa1/vortex-java/issues/518)).
+- Float filters order values in IEEE 754 total order, Rust's `f64::total_cmp`, as vortex-jni does: `-0.0 < 0.0`,
+  a `NaN` with the sign bit set below `-inf`, one without it above `+inf` (so `NaN >= 0.0` matches, where IEEE
+  says it does not), and two `NaN`s equal only when their bits are. Zone-map pruning follows Rust: a float
+  zone that may hold a `NaN` (`nan_count` nonzero, or absent as in a legacy `vortex.stats` table) is never
+  pruned by a comparison. Pinned by `JavaWritesRustReadsIntegrationTest#javaWriter_jniReader_filteredFloats_matchJni`
+  ([#518](https://github.com/dfa1/vortex-java/issues/518)) and `NaNFilterInteropIntegrationTest`.
 - A float or decimal filter operand on an integer column is refused (`VortexException`), as Rust's
   compare refuses operands of different dtypes. Integer operands of any width are still accepted, a
   deliberate leniency: Rust would refuse an `i32` literal against an `i64` column too. Pinned by

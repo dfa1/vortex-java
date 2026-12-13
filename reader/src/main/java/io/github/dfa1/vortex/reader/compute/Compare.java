@@ -29,6 +29,24 @@ public final class Compare {
     private Compare() {
     }
 
+    /// Compares two floats in IEEE 754 total order, Rust's `f64::total_cmp` and the order its filters
+    /// use: `-0.0 < 0.0`, a `NaN` with the sign bit set below `-Infinity`, one without it above
+    /// `+Infinity`, and two `NaN`s equal only when their bits are. [Double#compare(double, double)]
+    /// differs on `NaN`: it folds every one into a single value above `+Infinity`.
+    ///
+    /// @param a the left value
+    /// @param b the right value
+    /// @return a negative, zero, or positive integer as `a` orders below, with, or above `b`
+    public static int floats(double a, double b) {
+        return Long.compare(totalOrderKey(a), totalOrderKey(b));
+    }
+
+    // Rust's total_cmp: flip every bit but the sign of a negative value, so the bits order as signed longs
+    private static long totalOrderKey(double v) {
+        long bits = Double.doubleToRawLongBits(v);
+        return bits ^ ((bits >> 63) >>> 1);
+    }
+
     /// Compares `a` against `b` under the ordering implied by `column`.
     ///
     /// @param a      the left value, typically the array element under test
@@ -48,7 +66,7 @@ public final class Compare {
         if (a instanceof Number na && b instanceof Number nb) {
             if (column instanceof DType.Primitive prim) {
                 if (prim.ptype().isFloating()) {
-                    return Double.compare(na.doubleValue(), nb.doubleValue());
+                    return floats(na.doubleValue(), nb.doubleValue());
                 }
                 // U64 values store the raw 64 bits, so a value >= 2^63 is a negative Long; an
                 // unsigned column must compare unsigned. U8/U16/U32 are zero-extended to a positive
@@ -60,7 +78,7 @@ public final class Compare {
             // Column type unresolved — fall back to a width-agnostic compare keyed off the operands
             // so two valid numbers never drop into the throwing path.
             if (a instanceof Double || a instanceof Float || b instanceof Double || b instanceof Float) {
-                return Double.compare(na.doubleValue(), nb.doubleValue());
+                return floats(na.doubleValue(), nb.doubleValue());
             }
             return Long.compare(na.longValue(), nb.longValue());
         }

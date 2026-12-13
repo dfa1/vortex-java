@@ -56,12 +56,13 @@ class ScanIteratorProvesAllTest {
                         NULLABLE_I64, true),
                 Arguments.of("is null, some null", new Predicate.IsNull(), stats(10L, true, 20L, true, 3L, null),
                         NULLABLE_I64, false),
-                // NaN orders above every number and min/max skip it: a zone that may hold one has no
-                // finite upper bound
+                // min/max skip NaN, which orders below -inf or above +inf by its sign: a zone that may
+                // hold one has no bound either way
                 Arguments.of("lte float, no NaN", new Predicate.Lte(20.0), stats(10.0, true, 20.0, true, 0L, 0L), F64, true),
                 Arguments.of("lte float, NaN count unknown", new Predicate.Lte(20.0),
                         stats(10.0, true, 20.0, true, 0L, null), F64, false),
-                Arguments.of("gte float with NaN", new Predicate.Gte(10.0), stats(10.0, true, 20.0, true, 0L, 2L), F64, true),
+                Arguments.of("gte float with NaN, maybe -NaN", new Predicate.Gte(10.0), stats(10.0, true, 20.0, true, 0L, 2L), F64,
+                        false),
                 Arguments.of("and both", new Predicate.And(new Predicate.Gte(10L), new Predicate.Lte(20L)), ZONE, I64, true),
                 Arguments.of("and one", new Predicate.And(new Predicate.Gte(10L), new Predicate.Lte(19L)), ZONE, I64, false),
                 Arguments.of("or one", new Predicate.Or(new Predicate.Gte(30L), new Predicate.Lte(20L)), ZONE, I64, true),

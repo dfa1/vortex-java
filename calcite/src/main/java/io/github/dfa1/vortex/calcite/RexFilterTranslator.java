@@ -285,8 +285,8 @@ final class RexFilterTranslator {
             return Optional.empty();
         }
         ColumnName col = names.get(ref.getIndex());
-        if (isFloatZero(val)) {
-            return Optional.of(zeroComparison(kind, col));
+        if (val instanceof Double c) { // literalValue gives every float column a Double
+            return floatComparison(kind, c).map(p -> new ScanFilter.Column(col, p));
         }
         Comparable<?> cmp = (Comparable<?>) val;
         return Optional.of(switch (kind) {
@@ -300,28 +300,42 @@ final class RexFilterTranslator {
         });
     }
 
-    private static boolean isFloatZero(Object val) {
-        return val instanceof Double d && d == 0.0; // literalValue gives every float column a Double
+    /// A comparison with a float constant `c` in DuckDB's order, which SQL here follows: `-0.0 = 0.0`,
+    /// and every `NaN` equals every other and sorts above every value. A pushed filter compares in
+    /// Rust's total order instead (`f64::total_cmp`): `-0.0 < 0.0`, a `NaN` sorts below `-Infinity`
+    /// or above `+Infinity` by its sign, and two are equal only when their bits are. So a zero widens
+    /// to both zeros (`x = 0.0` would drop a `-0.0` row, Rust's `10_floats.slt`), a `NaN` is matched
+    /// as anything past an infinity, and a bound from below keeps the `NaN`s under `-Infinity` out.
+    /// Empty for `x > NaN`, which nothing satisfies, as Calcite's own evaluation says.
+    private static Optional<Predicate> floatComparison(SqlKind kind, double c) {
+        Predicate nan = new Predicate.Or(new Predicate.Gt(Double.POSITIVE_INFINITY),
+                new Predicate.Lt(Double.NEGATIVE_INFINITY));
+        Predicate notNegativeNaN = new Predicate.Gte(Double.NEGATIVE_INFINITY);
+        if (Double.isNaN(c)) {
+            return switch (kind) {
+                case EQUALS, GREATER_THAN_OR_EQUAL -> Optional.of(nan);
+                case NOT_EQUALS, LESS_THAN ->
+                        Optional.of(new Predicate.And(notNegativeNaN, new Predicate.Lte(Double.POSITIVE_INFINITY)));
+                case LESS_THAN_OR_EQUAL -> Optional.of(new Predicate.IsNotNull());
+                case GREATER_THAN -> Optional.empty();
+                default -> throw new IllegalStateException("unreachable kind: " + kind);
+            };
+        }
+        boolean zero = c == 0.0;
+        Double lo = zero ? -0.0 : c;
+        Double hi = zero ? 0.0 : c;
+        return Optional.of(switch (kind) {
+            // gte/lte, not Between: the zone classifier prunes these, and treats Between as unknown
+            case EQUALS -> zero ? new Predicate.And(new Predicate.Gte(lo), new Predicate.Lte(hi)) : new Predicate.Eq(c);
+            case NOT_EQUALS -> zero ? new Predicate.Or(new Predicate.Lt(lo), new Predicate.Gt(hi)) : new Predicate.Neq(c);
+            case LESS_THAN -> new Predicate.And(notNegativeNaN, new Predicate.Lt(lo));
+            case LESS_THAN_OR_EQUAL -> new Predicate.And(notNegativeNaN, new Predicate.Lte(hi));
+            case GREATER_THAN -> new Predicate.Or(new Predicate.Gt(hi), new Predicate.Lt(Double.NEGATIVE_INFINITY));
+            case GREATER_THAN_OR_EQUAL -> new Predicate.Or(new Predicate.Gte(lo), new Predicate.Lt(Double.NEGATIVE_INFINITY));
+            default -> throw new IllegalStateException("unreachable kind: " + kind);
+        });
     }
 
-    /// A comparison with a float zero. SQL holds `-0.0 = 0.0`, but a pushed filter compares floats in
-    /// total order, as Rust's do, where `-0.0 < 0.0`: `x = 0.0` would drop a `-0.0` row (Rust's
-    /// `10_floats.slt`). The bounds are widened to take in both zeros: equality covers `[-0.0, 0.0]`,
-    /// a strict bound excludes both, an inclusive one includes both.
-    private static ScanFilter zeroComparison(SqlKind kind, ColumnName col) {
-        Double neg = -0.0;
-        Double pos = 0.0;
-        return switch (kind) {
-            // gte/lte, not Between: the zone classifier prunes these, and treats Between as unknown
-            case EQUALS -> ScanFilter.and(ScanFilter.gte(col, neg), ScanFilter.lte(col, pos));
-            case NOT_EQUALS -> new ScanFilter.Column(col, new Predicate.Or(new Predicate.Lt(neg), new Predicate.Gt(pos)));
-            case LESS_THAN -> ScanFilter.lt(col, neg);
-            case LESS_THAN_OR_EQUAL -> ScanFilter.lte(col, pos);
-            case GREATER_THAN -> ScanFilter.gt(col, pos);
-            case GREATER_THAN_OR_EQUAL -> ScanFilter.gte(col, neg);
-            default -> throw new IllegalStateException("unreachable kind: " + kind);
-        };
-    }
 
     /// The column a comparison operand reads: a bare reference, or one under a `CAST` that widens it
     /// without loss, which Calcite adds when a narrow column meets a wider literal

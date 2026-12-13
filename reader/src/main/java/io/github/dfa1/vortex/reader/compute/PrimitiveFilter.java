@@ -11,7 +11,7 @@ package io.github.dfa1.vortex.reader.compute;
 ///   [LongRange] test on the flipped longs (with a `negate` flag for `Neq`).
 /// - double domain — a floating column read and widened to a `double` and compared in IEEE 754 total
 ///   order (see [#matchDouble(double, DoubleOp, double, double)]), as Rust does for float filters:
-///   `-0.0 < 0.0`, and `NaN` equals itself and is the maximum. This is the same order as
+///   `-0.0 < 0.0`, `-NaN` below `-Infinity`, `NaN` above `+Infinity`. This is the same order as
 ///   [Compare#values(Object, Object, io.github.dfa1.vortex.core.model.DType)], so the fused kernels, the
 ///   generic per-element path ([PredicateEvaluator]) and zone-map pruning cannot drift apart.
 ///
@@ -131,8 +131,8 @@ final class PrimitiveFilter {
     }
 
     /// Tests one double value against the lowered operator in IEEE 754 total order
-    /// ([Double#compare(double, double)]), as Rust does for float filters: `-0.0 < 0.0`, and `NaN`
-    /// equals itself and sorts above every other value, including `+Infinity`.
+    /// ([Compare#floats(double, double)]), as Rust does for float filters. An F32 value is widened
+    /// first, which keeps its sign and order, `NaN`s included.
     ///
     /// @param v  the value under test
     /// @param op the lowered operator
@@ -141,13 +141,13 @@ final class PrimitiveFilter {
     /// @return `true` if `v` satisfies the operator
     static boolean matchDouble(double v, DoubleOp op, double lo, double hi) {
         return switch (op) {
-            case EQ -> Double.compare(v, lo) == 0;
-            case NEQ -> Double.compare(v, lo) != 0;
-            case LT -> Double.compare(v, lo) < 0;
-            case LTE -> Double.compare(v, lo) <= 0;
-            case GT -> Double.compare(v, lo) > 0;
-            case GTE -> Double.compare(v, lo) >= 0;
-            case BETWEEN -> Double.compare(v, lo) >= 0 && Double.compare(v, hi) <= 0;
+            case EQ -> Compare.floats(v, lo) == 0;
+            case NEQ -> Compare.floats(v, lo) != 0;
+            case LT -> Compare.floats(v, lo) < 0;
+            case LTE -> Compare.floats(v, lo) <= 0;
+            case GT -> Compare.floats(v, lo) > 0;
+            case GTE -> Compare.floats(v, lo) >= 0;
+            case BETWEEN -> Compare.floats(v, lo) >= 0 && Compare.floats(v, hi) <= 0;
         };
     }
 
