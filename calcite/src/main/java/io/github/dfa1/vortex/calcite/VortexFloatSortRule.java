@@ -8,19 +8,13 @@ import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptRuleCall;
-import org.apache.calcite.rel.RelCollations;
-import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.logical.LogicalSort;
-import org.apache.calcite.rel.type.RelDataTypeFactory;
-import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
-import org.apache.calcite.rex.RexNode;
-import org.apache.calcite.rex.RexUtil;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /// `ORDER BY` a float as DuckDB orders it: `NaN` above every value, `-0.0` tied with `0.0`. Calcite's
 /// sort compares every number as a `BigDecimal`, which holds no `NaN` or infinity, so the query failed
@@ -62,30 +56,18 @@ final class VortexFloatSortRule extends RelOptRule {
 
     private static RelNode convert(LogicalSort sort) {
         RelNode input = sort.getInput();
-        List<RelDataTypeField> fields = input.getRowType().getFieldList();
-        if (sort.getCollation().getFieldCollations().stream().noneMatch(c -> FloatOrder.isFloat(fields.get(c.getFieldIndex()).getType()))) {
+        Map<Integer, Integer> keys = FloatOrder.keyColumns(input.getRowType(), List.of(sort.getCollation()));
+        if (keys.isEmpty()) {
             return CALCITE_SORT.convert(sort);
         }
         if (sort.offset != null || sort.fetch != null) {
             return null; // Calcite's limit rule splits it into a limit over a sort with neither
         }
         RexBuilder rex = sort.getCluster().getRexBuilder();
-        RelDataTypeFactory types = sort.getCluster().getTypeFactory();
         // the input's columns, then a key per float sort column, which the sort orders by instead
-        List<RexNode> keyed = new ArrayList<>(rex.identityProjects(input.getRowType()));
-        List<RelFieldCollation> collations = new ArrayList<>();
-        for (RelFieldCollation c : sort.getCollation().getFieldCollations()) {
-            if (FloatOrder.isFloat(fields.get(c.getFieldIndex()).getType())) {
-                collations.add(c.withFieldIndex(keyed.size()));
-                keyed.add(FloatOrder.key(rex, rex.makeInputRef(input, c.getFieldIndex())));
-            } else {
-                collations.add(c);
-            }
-        }
-        RelNode enumerableInput = convert(input, input.getTraitSet().replace(EnumerableConvention.INSTANCE));
-        RelNode sorted = EnumerableSort.create(
-                EnumerableProject.create(enumerableInput, keyed, RexUtil.createStructType(types, keyed, null, null)),
-                RelCollations.of(collations), null, null);
+        RelNode keyed = convert(FloatOrder.withKeys(rex, input, keys),
+                input.getTraitSet().replace(EnumerableConvention.INSTANCE));
+        RelNode sorted = EnumerableSort.create(keyed, FloatOrder.rekey(sort.getCollation(), keys), null, null);
         // ordered by the sort's own collation on the original columns, which the plan above it requires
         return new EnumerableProject(sort.getCluster(), sort.getTraitSet().replace(EnumerableConvention.INSTANCE),
                 sorted, rex.identityProjects(input.getRowType()), sort.getRowType());
