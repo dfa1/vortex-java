@@ -841,7 +841,9 @@ Column types map as follows. Unsigned integers widen to the next signed type (`U
 | other extensions                            | their storage type                                |
 | list, struct, map, union, variant           | `ANY`; selecting the column fails                 |
 
-`DATE`, `TIME` and `TIMESTAMP` values carry millisecond precision; `TIME` and `TIMESTAMP` are declared as `TIME(3)` and `TIMESTAMP(3)`. A zoned timestamp is not
+`DATE`, `TIME` and `TIMESTAMP` values carry millisecond precision, so a microsecond or nanosecond timestamp reads
+truncated; `TIME` and `TIMESTAMP` are declared as `TIME(3)` and `TIMESTAMP(3)`. Calcite's runtime and Avatica carry a
+`TIMESTAMP` as epoch milliseconds at any declared precision (CALCITE-2656, CALCITE-5308, #900). A zoned timestamp is not
 `TIMESTAMP WITH LOCAL TIME ZONE` because Avatica's JDBC getters shift that type by the JVM's zone.
 
 `count`/`min`/`max`/`sum` (and `avg`, reduced to `sum`/`count`; `min`/`max` of dates, times and timestamps too) are answered from zone-map
