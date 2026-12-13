@@ -50,6 +50,7 @@ final class VortexTableScan extends TableScan {
         planner.addRule(CoreRules.AGGREGATE_REDUCE_FUNCTIONS);
         planner.addRule(VortexExpandTableScanRule.INSTANCE);
         VortexFloatExtremesRule.register(planner);
+        VortexFloatSortRule.register(planner);
     }
 
     /// Rewrites a [VortexTableScan] to a stock [LogicalTableScan], handing the scan back to

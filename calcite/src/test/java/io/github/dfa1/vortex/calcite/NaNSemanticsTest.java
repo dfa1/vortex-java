@@ -48,7 +48,9 @@ class NaNSemanticsTest {
                 "real", writeReal(),
                 "negnan", write("negnan", new double[]{NEG_NAN, 1.0, 2.0}),
                 "zeros", write("zeros", new double[]{Double.NaN, 0.0, -0.0}),
-                "orezs", write("orezs", new double[]{Double.NaN, -0.0, 0.0}));
+                "orezs", write("orezs", new double[]{Double.NaN, -0.0, 0.0}),
+                "mixed", write("mixed", new double[]{1.0, Double.NaN, Double.NEGATIVE_INFINITY, -0.0,
+                        Double.POSITIVE_INFINITY, NEG_NAN, -1.0}));
     }
 
     private static Path write(String name, double[]... chunks) throws Exception {
@@ -112,6 +114,24 @@ class NaNSemanticsTest {
 
         // Then
         assertThat(result).containsExactly(expected);
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "SELECT x FROM vtx.nan ORDER BY x                  | 1.0;2.0;NaN",
+            "SELECT x FROM vtx.nan ORDER BY x DESC             | NaN;2.0;1.0",
+            "SELECT x FROM vtx.mixed ORDER BY x                | -Infinity;-1.0;-0.0;1.0;Infinity;NaN;NaN",
+            "SELECT x FROM vtx.mixed ORDER BY x DESC           | NaN;NaN;Infinity;1.0;-0.0;-1.0;-Infinity",
+            "SELECT x FROM vtx.mixed ORDER BY x DESC LIMIT 3   | NaN;NaN;Infinity",
+            "SELECT x FROM vtx.real ORDER BY x DESC            | NaN;2.0;0.1"})
+    void orderByPutsNaNLast(String sql, String expected) throws Exception {
+        // Given — the files written in write()
+
+        // When
+        List<String> result = rows(sql);
+
+        // Then
+        assertThat(String.join(";", result)).isEqualTo(expected);
     }
 
     private static List<String> rows(String sql) throws Exception {
