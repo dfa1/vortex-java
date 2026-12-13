@@ -6,10 +6,13 @@ import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptRuleCall;
+import org.apache.calcite.rel.RelCollations;
+import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.logical.LogicalAggregate;
+import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelDataTypeField;
@@ -27,7 +30,10 @@ import org.apache.calcite.sql.validate.SqlUserDefinedAggFunction;
 import org.apache.calcite.util.Optionality;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /// `MIN`/`MAX` of a float as DuckDB computes them: `NaN` above every value, so `MAX` is `NaN` when
 /// any value is and `MIN` when all are. Calcite's own compare with `<`/`>`, which `NaN` never
@@ -86,11 +92,38 @@ final class VortexFloatExtremesRule extends RelOptRule {
     }
 
     private RelNode convert(LogicalAggregate aggregate) {
-        RelNode input = aggregate.getInput();
+        RexBuilder rex = aggregate.getCluster().getRexBuilder();
+        RelNode original = aggregate.getInput();
+        List<RelDataTypeField> inputFields = original.getRowType().getFieldList();
+        // an aggregate's own float ordering (WITHIN GROUP) sorts on a key column appended to its input,
+        // as Calcite's comparator fails on a NaN or an infinity (#909)
+        Map<Integer, Integer> keyColumns = new LinkedHashMap<>();
+        for (AggregateCall agg : aggregate.getAggCallList()) {
+            for (RelFieldCollation c : agg.collation.getFieldCollations()) {
+                if (FloatOrder.isFloat(inputFields.get(c.getFieldIndex()).getType())) {
+                    keyColumns.putIfAbsent(c.getFieldIndex(), inputFields.size() + keyColumns.size());
+                }
+            }
+        }
+        RelNode input = original;
+        if (!keyColumns.isEmpty()) {
+            List<RexNode> keyed = new ArrayList<>(rex.identityProjects(original.getRowType()));
+            keyColumns.keySet().forEach(column -> keyed.add(FloatOrder.key(rex, rex.makeInputRef(original, column))));
+            input = LogicalProject.create(original, List.of(), keyed, (List<String>) null, Set.of());
+        }
         RelDataTypeFactory types = aggregate.getCluster().getTypeFactory();
         RelDataType nullableDouble = types.createTypeWithNullability(types.createSqlType(SqlTypeName.DOUBLE), true);
         List<AggregateCall> calls = new ArrayList<>();
-        for (AggregateCall agg : aggregate.getAggCallList()) {
+        for (AggregateCall call : aggregate.getAggCallList()) {
+            AggregateCall agg = call;
+            if (!keyColumns.isEmpty()) {
+                List<RelFieldCollation> order = new ArrayList<>();
+                for (RelFieldCollation c : agg.collation.getFieldCollations()) {
+                    Integer key = keyColumns.get(c.getFieldIndex());
+                    order.add(key == null ? c : c.withFieldIndex(key));
+                }
+                agg = agg.withCollation(RelCollations.of(order));
+            }
             SqlKind kind = agg.getAggregation().getKind();
             if ((kind == SqlKind.MIN || kind == SqlKind.MAX) && agg.getArgList().size() == 1
                     && FloatOrder.isFloat(input.getRowType().getFieldList().get(agg.getArgList().getFirst()).getType())) {
@@ -100,7 +133,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
                 calls.add(agg);
             }
         }
-        if (calls.equals(aggregate.getAggCallList())) {
+        if (input == original && calls.equals(aggregate.getAggCallList())) {
             return delegate.convert(aggregate);
         }
         RelNode converted = delegate.convert(aggregate.copy(aggregate.getTraitSet(), input, aggregate.getGroupSet(),
@@ -109,7 +142,6 @@ final class VortexFloatExtremesRule extends RelOptRule {
             return null;
         }
         // the aggregates return a nullable DOUBLE: cast each back to the type the plan expects
-        RexBuilder rex = aggregate.getCluster().getRexBuilder();
         List<RexNode> projects = new ArrayList<>();
         List<RelDataTypeField> fields = aggregate.getRowType().getFieldList();
         for (int i = 0; i < fields.size(); i++) {

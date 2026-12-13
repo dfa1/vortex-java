@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ALP and ALP-RD ignore whatever a nullable float column holds at its null rows when choosing their parameters and exceptions, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 
 ### Fixed
+- SQL windows ordered by a float and `WITHIN GROUP (ORDER BY x)` no longer fail on a `NaN` or an infinity, and order them as DuckDB does. ([#909](https://github.com/dfa1/vortex-java/issues/909))
 - SQL comparisons the Calcite adapter does not push into the scan, such as `x = y`, `CASE`, `HAVING` and join conditions, order floats as DuckDB does instead of by IEEE 754. ([#896](https://github.com/dfa1/vortex-java/issues/896))
 - SQL `ORDER BY` a float column holding `NaN` or an infinity no longer fails, and sorts `NaN` last as DuckDB does. ([#895](https://github.com/dfa1/vortex-java/issues/895))
 - SQL `MIN`/`MAX` of a float column answered from its statistics no longer fails on an infinity or turns `-0.0` into `0.0`, nor does `ORDER BY ... LIMIT`. ([#895](https://github.com/dfa1/vortex-java/issues/895))

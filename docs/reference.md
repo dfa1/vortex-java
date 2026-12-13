@@ -879,8 +879,10 @@ other and sorts above every value, so `MAX` is `NaN` when any value is and `MIN`
 against a constant (`x > 1.0`, `x = CAST('NaN' AS DOUBLE)`, `IN`) pushed into the scan and
 `MIN`/`MAX` and `ORDER BY` follow it, and so does every comparison Calcite evaluates itself: two
 floats compare on `BIGINT` keys in that order, in a join, `CASE`, `HAVING` or a select list alike
-(#896). A window `MIN`/`MAX` is still IEEE 754, skipping `NaN`. A window `ORDER BY` or an aggregate's own `ORDER BY` (`ARRAY_AGG(x
-ORDER BY x)`) on a float still goes through Calcite's comparator, which fails on a `NaN` or an infinity. Rust's `vortex-sqllogictest` corpus checks these answers (#893).
+(#896), and windows: a window ordered by a float and an aggregate's own
+ordering (`LISTAGG(...) WITHIN GROUP (ORDER BY x)`, #909). A `RANGE` frame with an offset (`RANGE
+BETWEEN 1 PRECEDING ...`) on a float order key still orders through Calcite's comparator, which fails on
+a `NaN` or an infinity. Rust's `vortex-sqllogictest` corpus checks these answers (#893).
 `connect` is the
 supported entry point; `VortexSchema`/`VortexTable` (`io.github.dfa1.vortex.calcite`) are the
 underlying schema/table plumbing it assembles, exposed for callers building a Calcite schema tree
