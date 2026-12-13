@@ -403,6 +403,20 @@ class AlpEncodingEncoderTest {
         }
 
         @Test
+        void encodeCascade_patchedAllowedAtNoCascadeLevel_notApplicable() {
+            // Given — exceptions with vortex.patched.float allowed but no level left: ALP's ints
+            // are a cascaded child, so ALP is skipped there, wrapper or not
+            double[] values = {1.25, Math.PI, 2.5, 3.75};
+            EncodeContext ctx = EncodeContext.ofDepth(0, Arena.ofAuto(), WriteRegistry.loadAll(), Set.of());
+
+            // When
+            CascadeStep result = ENCODER.encodeCascade(DTypes.F64, values, ctx);
+
+            // Then
+            assertThat(result.applicable()).isFalse();
+        }
+
+        @Test
         void encodeCascade_nullable_patchesOnlyValidExceptions() {
             // Given — PI does not fit two decimals, so it is an exception at row 1 (valid) and at
             // row 3 (null): Rust keeps only the valid one, and the encoded ints keep the validity

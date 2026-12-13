@@ -186,6 +186,11 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     private static CascadeStep patchedStep(int expE, int expF, DType intDtype, Object encodedArr, boolean[] validity,
                                            long[] rows, Object patchValues, PType ptype, int n, MinMax stats,
                                            EncodeContext ctx) {
+        if (ctx.finishedCascading()) {
+            // ALP's ints are a cascaded child, so with no level left it is skipped, as its unpatched
+            // steps are; the terminal wrapper must not dodge that by compressing them past the budget
+            return CascadeStep.notApplicable();
+        }
         ChildSlot encoded = encodedSlot(intDtype, encodedArr, validity);
         MemorySegment values = PTypeIO.copyArray(ptype, patchValues, rows.length);
         EncodeResult ints = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
