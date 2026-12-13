@@ -41,8 +41,12 @@ public final class Compare {
         return Long.compare(totalOrderKey(a), totalOrderKey(b));
     }
 
-    // Rust's total_cmp: flip every bit but the sign of a negative value, so the bits order as signed longs
-    private static long totalOrderKey(double v) {
+    /// A `long` that orders as `v` does in IEEE 754 total order ([#floats(double, double)]): the bits
+    /// with every bit but the sign flipped on a negative value, as Rust's `total_cmp` takes them.
+    ///
+    /// @param v the float
+    /// @return its key, ordering as a signed `long`
+    public static long totalOrderKey(double v) {
         long bits = Double.doubleToRawLongBits(v);
         return bits ^ ((bits >> 63) >>> 1);
     }

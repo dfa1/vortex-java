@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ALP and ALP-RD ignore whatever a nullable float column holds at its null rows when choosing their parameters and exceptions, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 
 ### Fixed
+- SQL `ORDER BY` a float column holding `NaN` or an infinity no longer fails, and sorts `NaN` last as DuckDB does. ([#895](https://github.com/dfa1/vortex-java/issues/895))
 - Float filters order a `NaN` by its sign and bits, as Rust's `total_cmp` does: `x < 0.5` keeps a `-NaN` row and `x = NaN` matches only the same bits, and a zone that may hold a `NaN` is no longer pruned on its minimum. ([#902](https://github.com/dfa1/vortex-java/pull/902))
 - SQL `MIN`/`MAX` of a float that ties `-0.0` with `0.0` returns the later of the two, as DuckDB does, not always `-0.0`/`0.0`. ([#902](https://github.com/dfa1/vortex-java/pull/902))
 - SQL through the Calcite adapter and `jdbc:vortex:` driver orders floats as DuckDB does: `NaN` equals itself and sorts above every value, in comparisons with a constant and in `MIN`/`MAX`. ([#894](https://github.com/dfa1/vortex-java/pull/894))
