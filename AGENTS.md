@@ -402,6 +402,10 @@ procedure):
 - Bit-packing encodes about 45% faster. ([#475](https://github.com/dfa1/vortex-java/issues/475))
 ```
 
+- **As few entries as possible: one per user-visible story, not one per PR or per bug.** Before
+  adding an entry, look for one in the unreleased section telling the same story (a parity bump,
+  "SQL orders floats as DuckDB does") and widen it, appending the new link, instead of adding a line.
+  Name what a user sees, not the mechanism: 0.23.0 folded 22 entries into 7.
 - A headline figure ("by 10%") is fine. Rationale, benchmark tables and before/after numbers belong
   in the commit message and code, never the changelog.
 - No `Highlights` prose, and no tests/CI/build/docs-only entries.
