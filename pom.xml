@@ -8,8 +8,8 @@
     <packaging>pom</packaging>
 
     <name>vortex-java</name>
-    <description>Pure-Java reader/writer for the Vortex columnar file format. Zero-copy memory-mapped reads via the Java
-        FFM API (Java 25+), no JNI, no sun.misc.Unsafe.
+    <description>Read and write Vortex columnar files from plain Java: zero-copy memory-mapped reads through the
+        FFM API (Java 25+), no JNI or native binaries, with CSV, Parquet, JDBC, Arrow and SQL integrations.
     </description>
     <url>https://github.com/dfa1/vortex-java</url>
 

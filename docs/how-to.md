@@ -4,9 +4,49 @@ Task-oriented recipes. Each section solves one concrete goal.
 For API details (classes, methods, operator tables), see [reference.md](reference.md).
 For the design rationale behind the iterator lifecycle, see [explanation.md#memory-model](explanation.md#memory-model).
 
+## Contents
+
+- [Set up the CLI](#set-up-the-cli)
+  - [Build the CLI](#build-the-cli)
+  - [Start the CLI faster (JDK 25 AOT cache)](#start-the-cli-faster-jdk-25-aot-cache)
+- [Inspect a file](#inspect-a-file)
+  - [Count rows](#count-rows)
+  - [Inspect file structure](#inspect-file-structure)
+  - [Preview the first N rows](#preview-the-first-n-rows)
+  - [Explore in the browser](#explore-in-the-browser)
+  - [Inspect as a web page](#inspect-as-a-web-page)
+  - [Inspect interactively (TUI)](#inspect-interactively-tui)
+- [Read part of a file](#read-part-of-a-file)
+  - [Project columns](#project-columns)
+  - [Filter rows](#filter-rows)
+- [Convert and exchange data](#convert-and-exchange-data)
+  - [Convert CSV to Vortex](#convert-csv-to-vortex)
+  - [Convert Parquet to Vortex](#convert-parquet-to-vortex)
+  - [Convert Vortex to Parquet](#convert-vortex-to-parquet)
+  - [Export to CSV](#export-to-csv)
+  - [Import from a JDBC source](#import-from-a-jdbc-source)
+  - [Exchange data with Apache Arrow](#exchange-data-with-apache-arrow)
+  - [Re-encode a Vortex file](#re-encode-a-vortex-file)
+- [Query with SQL](#query-with-sql)
+  - [Query a Vortex file with SQL (Calcite)](#query-a-vortex-file-with-sql-calcite)
+  - [Query Vortex files from an SQL tool (IntelliJ, DBeaver)](#query-vortex-files-from-an-sql-tool-intellij-dbeaver)
+  - [Query a Vortex file with DuckDB](#query-a-vortex-file-with-duckdb)
+- [Control what gets written](#control-what-gets-written)
+  - [Write and read a Map column](#write-and-read-a-map-column)
+  - [Choose a column's encodings](#choose-a-columns-encodings)
+- [Extend vortex-java](#extend-vortex-java)
+  - [Register a custom encoding (write side)](#register-a-custom-encoding-write-side)
+  - [Add a custom extension type](#add-a-custom-extension-type)
+  - [Read files with unknown encodings](#read-files-with-unknown-encodings)
+- [Measure performance](#measure-performance)
+  - [Time a CLI command](#time-a-cli-command)
+  - [Find where a read or write spends its time (JFR)](#find-where-a-read-or-write-spends-its-time-jfr)
+
 ---
 
-## Build the CLI
+## Set up the CLI
+
+### Build the CLI
 
 Build the fat jar once; reuse it for every CLI recipe below:
 
@@ -17,9 +57,51 @@ java -jar cli/target/vortex-cli-*-all.jar <subcommand> [args]
 
 For the full subcommand list, see [reference.md#cli](reference.md#cli).
 
+### Start the CLI faster (JDK 25 AOT cache)
+
+A short CLI command spends most of its time warming up the JVM: loading classes, then running code that the JIT has not
+compiled yet. On JDK 25 you can record that work once in an *ahead-of-time cache* (JEP 483, with the one-step creation
+of JEP 514 and the method profiles of JEP 515) and reuse it. Build the cache by running a representative command once:
+
+```bash
+java -XX:AOTCacheOutput=vortex-cli.aot \
+     -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price --where "symbol = BTCUSDT"
+```
+
+Then pass it to later runs:
+
+```bash
+java -XX:AOTCache=vortex-cli.aot \
+     -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price --where "symbol = BTCUSDT" --timing
+```
+
+Measured with [`--timing`](#time-a-cli-command) on a 127 MB, 4.2-million-row file (five runs each, JDK 25.0.2):
+
+| Command | default | with the AOT cache |
+|---|---|---|
+| `count` | 33 ms | 13 ms |
+| `select … --where` (one hour of one pair) | 148 ms | 73 ms |
+
+The whole process for the second command went from 0.18 s to 0.10 s. The cache is about 15 to 17 MB. Notes:
+
+- **Rebuild the cache every time you rebuild the JAR.** In our tests the JVM did *not* check the cache against the JAR it
+  was given: after the JAR at the same path was replaced by a different build, the old cache kept supplying its own
+  classes, and the command ran the *old* code, with no message. Delete the cache whenever the JAR changes, and do not
+  ship or share one. To see where classes come from, run with `-Xlog:class+load` and look for `source: shared objects
+  file` against a `file:` path.
+- **A missing cache file is not fatal.** The JVM logs an error and runs normally.
+- **It only helps short runs.** A long `import` or `export` spends its time in hot, compiled code, so the cache gains
+  little there. We did not measure that.
+- **The training run matters.** The cache holds what the training run used, so train it on the commands you run.
+  Our numbers come from a cache trained on the very command we then timed, which is the best case.
+- `-XX:TieredStopAtLevel=1` (C1 only) takes the query down further, to about 64 ms, but gives up the optimizing
+  compiler, so use it only for short commands.
+
 ---
 
-## Count rows
+## Inspect a file
+
+### Count rows
 
 **API:**
 
@@ -38,9 +120,7 @@ System.out.println(total.get());
 java -jar cli/target/vortex-cli-*-all.jar count data.vortex
 ```
 
----
-
-## Inspect file structure
+### Inspect file structure
 
 **API:**
 
@@ -64,9 +144,31 @@ java -jar cli/target/vortex-cli-*-all.jar inspect data.vortex
 java -jar cli/target/vortex-cli-*-all.jar stats data.vortex
 ```
 
----
+### Preview the first N rows
 
-## Explore in the browser
+**API:**
+
+```java
+ScanOptions opts = ScanOptions.all().withLimit(ScanLimit.of(10));
+
+try (VortexReader vf = VortexReader.open(Path.of("data.vortex"));
+     var iter = vf.scan(opts)) {
+    while (iter.hasNext()) {
+        try (var chunk = iter.next()) {
+            // at most 10 rows total across all chunks
+        }
+    }
+}
+```
+
+**CLI:**
+
+```bash
+# export first 10 rows to CSV
+java -jar cli/target/vortex-cli-*-all.jar export data.vortex | head -n 11   # 1 header + 10 rows
+```
+
+### Explore in the browser
 
 `explore` is the data-first view, for asking what is in a file rather than how it is stored. By
 default (`--serve`) it serves a page on a local port and opens it in your browser, and runs until
@@ -109,9 +211,7 @@ The page is reachable only from this machine (`127.0.0.1`) and only under the ra
 at start-up. The file can also be an `http(s)://` URL, as for `inspect`; analyzing a column then
 downloads it.
 
----
-
-## Inspect as a web page
+### Inspect as a web page
 
 `inspect --html` writes a single self-contained HTML page to stdout — no scripts, no CDN,
 nothing to install. It shows where each column's bytes physically sit in the file, what
@@ -151,9 +251,7 @@ deficiency in both light and dark mode; past the eighth column the strip falls b
 neutral fill and the schema table names every column regardless. Click a column or a
 chunk to expand its detail table.
 
----
-
-## Inspect interactively (TUI)
+### Inspect interactively (TUI)
 
 For files where the static `inspect` output is too dense, the `tui` subcommand opens
 an interactive terminal browser. The layout tree is loaded lazily — per-array
@@ -231,7 +329,9 @@ toggle terminal modes.
 
 ---
 
-## Project columns
+## Read part of a file
+
+### Project columns
 
 **API:**
 
@@ -262,9 +362,7 @@ java -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price \
     --where "symbol = BTCUSDT" --where "ts >= 1718452800000" --where "ts < 1718456400000"
 ```
 
----
-
-## Filter rows
+### Filter rows
 
 **API:**
 
@@ -304,58 +402,56 @@ java -jar cli/target/vortex-cli-*-all.jar filter trades.vortex "volume >= 100000
 
 ---
 
-## Time a CLI command
+## Convert and exchange data
 
-Add `--timing` to any `vortex` subcommand to see how long the operation took. The time goes to **stderr**, so the data
-on stdout is untouched, and it leaves out the JVM's start-up:
-
-```bash
-java -jar cli/target/vortex-cli-*-all.jar count trades.vortex --timing
-```
-
-```
-4216320
-elapsed: 33.7 ms
-```
-
-It works in a pipeline too, where only the data is passed on and the time still appears on your terminal:
-
-```bash
-java -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price \
-    --where "symbol = BTCUSDT" --timing | head -3
-```
-
-Compare it with `time java -jar ...`, which also counts the JVM's own start-up (about 25 to 30 ms here).
-
----
-
-## Preview the first N rows
+### Convert CSV to Vortex
 
 **API:**
 
 ```java
-ScanOptions opts = ScanOptions.all().withLimit(ScanLimit.of(10));
+import io.github.dfa1.vortex.csv.CsvImporter;
 
-try (VortexReader vf = VortexReader.open(Path.of("data.vortex"));
-     var iter = vf.scan(opts)) {
-    while (iter.hasNext()) {
-        try (var chunk = iter.next()) {
-            // at most 10 rows total across all chunks
-        }
-    }
-}
+CsvImporter.importCsv(Path.of("data.csv"), Path.of("data.vortex"));
 ```
 
-**CLI:**
+From a remote CSV file over HTTP(S). CSV is read front to back in one streaming pass, so the
+response body is consumed directly — no Range requests, no local temp file:
+
+```java
+CsvImporter.importCsv(URI.create("https://example.com/data.csv"), Path.of("data.vortex"));
+```
+
+**CLI** (types are inferred from the data):
 
 ```bash
-# export first 10 rows to CSV
-java -jar cli/target/vortex-cli-*-all.jar export data.vortex | head -n 11   # 1 header + 10 rows
+java -jar cli/target/vortex-cli-*-all.jar import data.csv
+# writes data.vortex, prints size savings
+
+# remote source
+java -jar cli/target/vortex-cli-*-all.jar import https://example.com/data.csv out.vortex
+
+# straight to Parquet — chains CSV -> temp Vortex -> Parquet internally, local or remote source
+java -jar cli/target/vortex-cli-*-all.jar import data.csv out.parquet
+java -jar cli/target/vortex-cli-*-all.jar import https://example.com/data.csv out.parquet
 ```
 
----
+Text-heavy files (long, repetitive strings such as names, descriptions, accession lists) and
+numbers with structure that bit-packing cannot use (positions sorted within groups) compress
+better with `--compact`, Rust's compact preset (`with_compact`): Zstandard competes for strings
+and binary, and [Pco](https://github.com/pcodec/pcodec) for integers and floats, next to the
+default encodings, each winning a chunk only where it makes it smaller:
 
-## Convert Parquet to Vortex
+```bash
+java -jar cli/target/vortex-cli-*-all.jar import --compact data.csv
+```
+
+On the ClinVar variant summary (4.6M rows, 43 columns, mostly free text) the default import wrote
+392 MB and `--compact` 251 MB, in 16 s instead of 13 s. Both encodings are slower to write and to
+decode than the structural ones, so scans of those columns are slower. It is off by default, as in
+Rust. In Java, `WriteOptions#withCompact` does the same, and `WriteOptions#withColumnEncoding`
+forces the encodings of one column.
+
+### Convert Parquet to Vortex
 
 **API:**
 
@@ -406,9 +502,7 @@ at the default bound. `-Xmx4g` imports it only with a smaller one (`withMaxChunk
 runs out of heap at the default; `-Xmx2g` runs out of heap at the default. About 1 GB of the heap at 2g is the Parquet reader's read-ahead of wide values, which
 this project does not configure, so give such a file 8 GB. Files with narrow columns need far less.
 
----
-
-## Convert Vortex to Parquet
+### Convert Vortex to Parquet
 
 Leaves of `Bool`, `Primitive` including `F16`, `Decimal`, `Utf8`, `Binary` and `vortex.timestamp`,
 flat or nested in `Struct`, `List`, `FixedSizeList` and `Map` columns (exported as Parquet groups,
@@ -458,92 +552,22 @@ java -jar cli/target/vortex-cli-*-all.jar export data.vortex out.parquet
 java -jar cli/target/vortex-cli-*-all.jar export https://example.com/data.vortex out.parquet
 ```
 
----
+### Export to CSV
 
-## Convert CSV to Vortex
-
-**API:**
-
-```java
-import io.github.dfa1.vortex.csv.CsvImporter;
-
-CsvImporter.importCsv(Path.of("data.csv"), Path.of("data.vortex"));
-```
-
-From a remote CSV file over HTTP(S). CSV is read front to back in one streaming pass, so the
-response body is consumed directly — no Range requests, no local temp file:
-
-```java
-CsvImporter.importCsv(URI.create("https://example.com/data.csv"), Path.of("data.vortex"));
-```
-
-**CLI** (types are inferred from the data):
+**CLI:**
 
 ```bash
-java -jar cli/target/vortex-cli-*-all.jar import data.csv
-# writes data.vortex, prints size savings
+# all columns
+java -jar cli/target/vortex-cli-*-all.jar export data.vortex > out.csv
 
-# remote source
-java -jar cli/target/vortex-cli-*-all.jar import https://example.com/data.csv out.vortex
+# specific columns
+java -jar cli/target/vortex-cli-*-all.jar select data.vortex col1 col2 > out.csv
 
-# straight to Parquet — chains CSV -> temp Vortex -> Parquet internally, local or remote source
-java -jar cli/target/vortex-cli-*-all.jar import data.csv out.parquet
-java -jar cli/target/vortex-cli-*-all.jar import https://example.com/data.csv out.parquet
+# filtered rows
+java -jar cli/target/vortex-cli-*-all.jar filter data.vortex "price >= 100" > out.csv
 ```
 
-Text-heavy files (long, repetitive strings such as names, descriptions, accession lists) and
-numbers with structure that bit-packing cannot use (positions sorted within groups) compress
-better with `--compact`, Rust's compact preset (`with_compact`): Zstandard competes for strings
-and binary, and [Pco](https://github.com/pcodec/pcodec) for integers and floats, next to the
-default encodings, each winning a chunk only where it makes it smaller:
-
-```bash
-java -jar cli/target/vortex-cli-*-all.jar import --compact data.csv
-```
-
-On the ClinVar variant summary (4.6M rows, 43 columns, mostly free text) the default import wrote
-392 MB and `--compact` 251 MB, in 16 s instead of 13 s. Both encodings are slower to write and to
-decode than the structural ones, so scans of those columns are slower. It is off by default, as in
-Rust. In Java, `WriteOptions#withCompact` does the same, and `WriteOptions#withColumnEncoding`
-forces the encodings of one column.
-
----
-
-## Re-encode a Vortex file
-
-`rewrite` reads every chunk of a file and writes it again with the current writer, so the
-output is what today's writer picks, not what the writer that made the file picked. Use it to
-repack a file with `--compact`, to target an older edition, or to pick up a newer writer's
-encodings:
-
-```bash
-java -jar cli/target/vortex-cli-*-all.jar rewrite --compact in.vortex out.vortex
-
-# straight from a URL
-java -jar cli/target/vortex-cli-*-all.jar rewrite https://example.com/data.vortex out.vortex
-```
-
-| Option | Effect |
-|---|---|
-| `--compact` | Rust's compact preset (Zstandard for text, Pco for numbers), as for `import` |
-| `--no-zone-maps` | write no per-zone statistics, so filtered scans cannot prune |
-| `--no-global-dict` | no shared dictionary across chunks |
-| `--edition <id>` | write only the encodings of that edition, e.g. `core2025.10.0`; an edition too old for the data fails and names the one to enable |
-
-On the OpenPowerlifting sample (4.1M rows) a default rewrite wrote 161.6 MB and `--compact`
-104.8 MB. The rewrite of that file from a local copy took 8 s.
-
-Limits of this first version:
-
-- The file must be a flat struct of primitive (not `f16`), bool and utf8 columns, nullable or
-  not. Any other column (nested, decimal, binary, extension) fails before the output is created.
-- The output must not exist, so a rewrite can never overwrite its source. A failed run deletes its
-  partial output.
-- A URL source is read whole, chunk by chunk.
-
----
-
-## Import from a JDBC source
+### Import from a JDBC source
 
 **API:**
 
@@ -584,203 +608,7 @@ The schema is derived entirely from `ResultSetMetaData` — no separate schema s
 mapping to `vortex.date`/`vortex.time`/`vortex.timestamp`/`vortex.uuid` round-trip through the
 matching JDBC getter; other SQL types map to the closest `DType.Primitive`/`Utf8`.
 
----
-
-## Start the CLI faster (JDK 25 AOT cache)
-
-A short CLI command spends most of its time warming up the JVM: loading classes, then running code that the JIT has not
-compiled yet. On JDK 25 you can record that work once in an *ahead-of-time cache* (JEP 483, with the one-step creation
-of JEP 514 and the method profiles of JEP 515) and reuse it. Build the cache by running a representative command once:
-
-```bash
-java -XX:AOTCacheOutput=vortex-cli.aot \
-     -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price --where "symbol = BTCUSDT"
-```
-
-Then pass it to later runs:
-
-```bash
-java -XX:AOTCache=vortex-cli.aot \
-     -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price --where "symbol = BTCUSDT" --timing
-```
-
-Measured with [`--timing`](#time-a-cli-command) on a 127 MB, 4.2-million-row file (five runs each, JDK 25.0.2):
-
-| Command | default | with the AOT cache |
-|---|---|---|
-| `count` | 33 ms | 13 ms |
-| `select … --where` (one hour of one pair) | 148 ms | 73 ms |
-
-The whole process for the second command went from 0.18 s to 0.10 s. The cache is about 15 to 17 MB. Notes:
-
-- **Rebuild the cache every time you rebuild the JAR.** In our tests the JVM did *not* check the cache against the JAR it
-  was given: after the JAR at the same path was replaced by a different build, the old cache kept supplying its own
-  classes, and the command ran the *old* code, with no message. Delete the cache whenever the JAR changes, and do not
-  ship or share one. To see where classes come from, run with `-Xlog:class+load` and look for `source: shared objects
-  file` against a `file:` path.
-- **A missing cache file is not fatal.** The JVM logs an error and runs normally.
-- **It only helps short runs.** A long `import` or `export` spends its time in hot, compiled code, so the cache gains
-  little there. We did not measure that.
-- **The training run matters.** The cache holds what the training run used, so train it on the commands you run.
-  Our numbers come from a cache trained on the very command we then timed, which is the best case.
-- `-XX:TieredStopAtLevel=1` (C1 only) takes the query down further, to about 64 ms, but gives up the optimizing
-  compiler, so use it only for short commands.
-
----
-
-## Query a Vortex file with SQL (Calcite)
-
-**API:**
-
-```java
-import io.github.dfa1.vortex.calcite.VortexCalcite;
-
-import java.sql.ResultSet;
-import java.sql.Statement;
-
-try (Connection conn = VortexCalcite.connect("vtx", Map.of("ohlc", Path.of("ohlc.vortex")));
-     Statement st = conn.createStatement();
-     ResultSet rs = st.executeQuery("select symbol, avg(price) from vtx.ohlc group by symbol")) {
-    while (rs.next()) {
-        System.out.println(rs.getString(1) + ": " + rs.getDouble(2));
-    }
-}
-```
-
-Register several files under one schema — each map entry becomes `vtx.<tableName>`:
-
-```java
-Map<String, Path> tables = Map.of(
-    "ohlc", Path.of("ohlc.vortex"),
-    "trades", Path.of("trades.vortex")
-);
-try (Connection conn = VortexCalcite.connect("vtx", tables)) {
-    // select * from vtx.ohlc join vtx.trades on ...
-}
-```
-
-Or point at a directory — every `*.vortex` file in it becomes a table named after the file, and the
-columns come from each file's own schema:
-
-```java
-try (Connection conn = VortexCalcite.connect(Path.of("/data/vortex"))) {
-    // select * from vtx.ohlc   (ohlc.vortex)
-}
-```
-
-Whole-table `min`/`max`/`count` aggregates are answered straight from zone-map statistics — no data
-segment is decoded. `sum` needs a per-zone sum, which only files from older writers carry
-(vortex-java up to 0.22 targeting an edition before `core2026.08.0`, or older Rust); on any other
-file it is answered through a scan. Column names that collide with SQL reserved words (`close`, `open`, `value`,
-`year`, …) work unquoted; the handful that open a typed literal (`date`, `time`, `timestamp`,
-`interval`) still need double quotes: `select "date" from vtx.ohlc`. See
-[reference.md#calcite-sql-adapter](reference.md#calcite-sql-adapter) for the full lexical/parser
-policy.
-
----
-
-## Query Vortex files from an SQL tool (IntelliJ, DBeaver)
-
-`vortex-jdbc-driver` is a JDBC driver: one self-contained jar (Calcite and the Vortex modules
-inside), so a tool that only takes a driver jar and a URL can browse and query `.vortex` files. It is
-an embedded engine like DuckDB or SQLite: the query runs inside the tool's JVM, which must be JDK 25
-or later. It is read-only.
-
-### Set it up in IntelliJ
-
-1. **Get the jar.** Download `vortex-jdbc-driver-<version>-all.jar` from Maven Central, or build it:
-   `./mvnw package -pl jdbc-driver -am -DskipTests` leaves it in `jdbc-driver/target/`. Use the
-   `-all` jar, not the plain one.
-2. **Add the driver.** Open the *Database* tool window, then *+* → *Driver*. Name it `Vortex`. Under
-   *Driver Files* click *+* → *Custom JARs* and pick the jar. Set *Class* to
-   `io.github.dfa1.vortex.jdbc.driver.VortexDriver` (it appears in the dropdown once the jar is
-   added). Apply.
-3. **Add a data source.** *+* → *Data Source* → *Vortex*. Set the URL (see below), leave user and
-   password empty, and press *Test Connection*.
-4. **Browse.** In the schema list tick `vtx`. Each `.vortex` file is a table, with its columns and
-   types. Double-click a table for the data grid, or open a query console on the data source and run SQL.
-
-DBeaver is the same: *Database* → *Driver Manager* → *New* with the same jar and class, then a
-connection with the URL.
-
-### The URL
-
-```
-jdbc:vortex:/data/vortex
-jdbc:vortex:/data/vortex?schema=lake&table.trades=/other/trades.vortex
-```
-
-Every `*.vortex` file in the directory becomes a table named after the file (`ohlc.vortex` is
-`vtx.ohlc`); columns come from the file, so there is nothing to declare. `schema` renames `vtx`, and
-`table.<name>=<path>` adds a file from elsewhere or overrides a discovered one. Any other key is an
-error, so a typo cannot silently expose no tables. Values are URL-decoded.
-
-The directory is scanned when the connection opens, so a file added later needs a reconnect (and a
-*Synchronize* in the Database tool window).
-
-### Writing queries
-
-```sql
-select symbol, count(*), max(high) from vtx.ohlc group by symbol order by 2 desc;
-select close, open from vtx.ohlc where "date" > 20000 limit 100;
-```
-
-- **Quote with double quotes, not back-ticks.** Identifiers are case-sensitive, and `` `x` `` is not
-  an identifier. `date`, `time`, `timestamp` and `interval` still need double quotes even as column
-  names; other reserved words such as `close`, `open` and `value` work unquoted. IntelliJ and
-  DBeaver generate `"name"` themselves, so opening a table or sorting its grid works as is.
-- **Filters and `LIMIT` are cheap.** A `WHERE` on a clustered column skips whole chunks using the
-  files' zone maps, and the data grid only reads the page it shows.
-- **Low-cardinality string columns filter fastest.** A `WHERE symbol = 'AAPL'` (or `IN`, `<>`, a
-  range) on a dictionary-encoded column is decided once per distinct value, then only the matching
-  rows are read; a value missing from the dictionary returns at once, without reading the rows.
-- **`ORDER BY ... LIMIT` does not sort the table.** The first rows are kept while scanning, so a
-  top-10 over millions of rows costs about one pass over the sort column.
-- **A sort or grouping that returns thousands of values is handed to Calcite's own engine** instead
-  of being answered from the file's statistics. The result is the same, only slower. A huge result in
-  the grid is still paged.
-
-### Troubleshooting
-
-| Symptom | Cause |
-|---|---|
-| `class file has wrong version` or `UnsupportedClassVersionError` | The JDBC process runs on a JDK older than 25. Set the project or IDE SDK to 25+. |
-| `invalid Vortex URL ... unknown key` | A misspelled option; the message lists the keys that exist. |
-| `Object 'OHLC' not found ... did you mean 'ohlc'?` | Names are case-sensitive; write `ohlc` as the file is named. |
-| ``Lexical error ... Encountered: "`"`` | A back-ticked identifier, accepted before 0.19; use double quotes. |
-
-On JDK 25 the first query prints a `sun.misc.Unsafe` warning from protobuf, a Calcite dependency;
-it is harmless.
-
-## Query a Vortex file with DuckDB
-
-[DuckDB](https://duckdb.org) reads Vortex files through its `vortex` extension, which is built from the Rust reference
-implementation (the `vortex-duckdb` crate). Files written by vortex-java are read back by it, so you can use it for
-ad-hoc SQL without writing any Java:
-
-```sql
-INSTALL vortex;
-LOAD vortex;
-
-SELECT open_time, close
-FROM read_vortex('trades.vortex')
-WHERE symbol = 'BTCUSDT'
-  AND open_time >= 1718452800000 AND open_time < 1718456400000
-ORDER BY open_time;
-```
-
-String literals are quoted here, unlike in the vortex CLI's `--where`. As a check of the round trip, hash every value of
-every column in the original CSV and in the Vortex file and compare the sums (this was done with DuckDB 1.5.6 on a
-4,216,320-row, 13-column file):
-
-```sql
-SELECT count(*), sum(hash(symbol)::HUGEINT), sum(hash(close)::HUGEINT) /* ... one per column */
-FROM read_csv('data.csv', header = true);          -- and the same over read_vortex('data.vortex')
-```
-
----
-
-## Exchange data with Apache Arrow
+### Exchange data with Apache Arrow
 
 `vortex-arrow` turns a scan into an Arrow stream and an Arrow stream into a Vortex file, with the type
 mapping of Rust's `vortex-arrow` (full tables in [reference.md](reference.md#arrow-export-and-import)).
@@ -871,26 +699,195 @@ dictionary and run-end encoded columns as their values, and `arrow.uuid`, `arrow
 `geoarrow.*` as the matching Vortex extensions. To write batches into a writer you already hold, use
 `ArrowImport.write(writer, batch)` with a writer created for `ArrowImport.dtype(batch.getSchema())`.
 
----
+### Re-encode a Vortex file
 
-## Export to CSV
-
-**CLI:**
+`rewrite` reads every chunk of a file and writes it again with the current writer, so the
+output is what today's writer picks, not what the writer that made the file picked. Use it to
+repack a file with `--compact`, to target an older edition, or to pick up a newer writer's
+encodings:
 
 ```bash
-# all columns
-java -jar cli/target/vortex-cli-*-all.jar export data.vortex > out.csv
+java -jar cli/target/vortex-cli-*-all.jar rewrite --compact in.vortex out.vortex
 
-# specific columns
-java -jar cli/target/vortex-cli-*-all.jar select data.vortex col1 col2 > out.csv
+# straight from a URL
+java -jar cli/target/vortex-cli-*-all.jar rewrite https://example.com/data.vortex out.vortex
+```
 
-# filtered rows
-java -jar cli/target/vortex-cli-*-all.jar filter data.vortex "price >= 100" > out.csv
+| Option | Effect |
+|---|---|
+| `--compact` | Rust's compact preset (Zstandard for text, Pco for numbers), as for `import` |
+| `--no-zone-maps` | write no per-zone statistics, so filtered scans cannot prune |
+| `--no-global-dict` | no shared dictionary across chunks |
+| `--edition <id>` | write only the encodings of that edition, e.g. `core2025.10.0`; an edition too old for the data fails and names the one to enable |
+
+On the OpenPowerlifting sample (4.1M rows) a default rewrite wrote 161.6 MB and `--compact`
+104.8 MB. The rewrite of that file from a local copy took 8 s.
+
+Limits of this first version:
+
+- The file must be a flat struct of primitive (not `f16`), bool and utf8 columns, nullable or
+  not. Any other column (nested, decimal, binary, extension) fails before the output is created.
+- The output must not exist, so a rewrite can never overwrite its source. A failed run deletes its
+  partial output.
+- A URL source is read whole, chunk by chunk.
+
+---
+
+## Query with SQL
+
+### Query a Vortex file with SQL (Calcite)
+
+**API:**
+
+```java
+import io.github.dfa1.vortex.calcite.VortexCalcite;
+
+import java.sql.ResultSet;
+import java.sql.Statement;
+
+try (Connection conn = VortexCalcite.connect("vtx", Map.of("ohlc", Path.of("ohlc.vortex")));
+     Statement st = conn.createStatement();
+     ResultSet rs = st.executeQuery("select symbol, avg(price) from vtx.ohlc group by symbol")) {
+    while (rs.next()) {
+        System.out.println(rs.getString(1) + ": " + rs.getDouble(2));
+    }
+}
+```
+
+Register several files under one schema — each map entry becomes `vtx.<tableName>`:
+
+```java
+Map<String, Path> tables = Map.of(
+    "ohlc", Path.of("ohlc.vortex"),
+    "trades", Path.of("trades.vortex")
+);
+try (Connection conn = VortexCalcite.connect("vtx", tables)) {
+    // select * from vtx.ohlc join vtx.trades on ...
+}
+```
+
+Or point at a directory — every `*.vortex` file in it becomes a table named after the file, and the
+columns come from each file's own schema:
+
+```java
+try (Connection conn = VortexCalcite.connect(Path.of("/data/vortex"))) {
+    // select * from vtx.ohlc   (ohlc.vortex)
+}
+```
+
+Whole-table `min`/`max`/`count` aggregates are answered straight from zone-map statistics — no data
+segment is decoded. `sum` needs a per-zone sum, which only files from older writers carry
+(vortex-java up to 0.22 targeting an edition before `core2026.08.0`, or older Rust); on any other
+file it is answered through a scan. Column names that collide with SQL reserved words (`close`, `open`, `value`,
+`year`, …) work unquoted; the handful that open a typed literal (`date`, `time`, `timestamp`,
+`interval`) still need double quotes: `select "date" from vtx.ohlc`. See
+[reference.md#calcite-sql-adapter](reference.md#calcite-sql-adapter) for the full lexical/parser
+policy.
+
+### Query Vortex files from an SQL tool (IntelliJ, DBeaver)
+
+`vortex-jdbc-driver` is a JDBC driver: one self-contained jar (Calcite and the Vortex modules
+inside), so a tool that only takes a driver jar and a URL can browse and query `.vortex` files. It is
+an embedded engine like DuckDB or SQLite: the query runs inside the tool's JVM, which must be JDK 25
+or later. It is read-only.
+
+#### Set it up in IntelliJ
+
+1. **Get the jar.** Download `vortex-jdbc-driver-<version>-all.jar` from Maven Central, or build it:
+   `./mvnw package -pl jdbc-driver -am -DskipTests` leaves it in `jdbc-driver/target/`. Use the
+   `-all` jar, not the plain one.
+2. **Add the driver.** Open the *Database* tool window, then *+* → *Driver*. Name it `Vortex`. Under
+   *Driver Files* click *+* → *Custom JARs* and pick the jar. Set *Class* to
+   `io.github.dfa1.vortex.jdbc.driver.VortexDriver` (it appears in the dropdown once the jar is
+   added). Apply.
+3. **Add a data source.** *+* → *Data Source* → *Vortex*. Set the URL (see below), leave user and
+   password empty, and press *Test Connection*.
+4. **Browse.** In the schema list tick `vtx`. Each `.vortex` file is a table, with its columns and
+   types. Double-click a table for the data grid, or open a query console on the data source and run SQL.
+
+DBeaver is the same: *Database* → *Driver Manager* → *New* with the same jar and class, then a
+connection with the URL.
+
+#### The URL
+
+```
+jdbc:vortex:/data/vortex
+jdbc:vortex:/data/vortex?schema=lake&table.trades=/other/trades.vortex
+```
+
+Every `*.vortex` file in the directory becomes a table named after the file (`ohlc.vortex` is
+`vtx.ohlc`); columns come from the file, so there is nothing to declare. `schema` renames `vtx`, and
+`table.<name>=<path>` adds a file from elsewhere or overrides a discovered one. Any other key is an
+error, so a typo cannot silently expose no tables. Values are URL-decoded.
+
+The directory is scanned when the connection opens, so a file added later needs a reconnect (and a
+*Synchronize* in the Database tool window).
+
+#### Writing queries
+
+```sql
+select symbol, count(*), max(high) from vtx.ohlc group by symbol order by 2 desc;
+select close, open from vtx.ohlc where "date" > 20000 limit 100;
+```
+
+- **Quote with double quotes, not back-ticks.** Identifiers are case-sensitive, and `` `x` `` is not
+  an identifier. `date`, `time`, `timestamp` and `interval` still need double quotes even as column
+  names; other reserved words such as `close`, `open` and `value` work unquoted. IntelliJ and
+  DBeaver generate `"name"` themselves, so opening a table or sorting its grid works as is.
+- **Filters and `LIMIT` are cheap.** A `WHERE` on a clustered column skips whole chunks using the
+  files' zone maps, and the data grid only reads the page it shows.
+- **Low-cardinality string columns filter fastest.** A `WHERE symbol = 'AAPL'` (or `IN`, `<>`, a
+  range) on a dictionary-encoded column is decided once per distinct value, then only the matching
+  rows are read; a value missing from the dictionary returns at once, without reading the rows.
+- **`ORDER BY ... LIMIT` does not sort the table.** The first rows are kept while scanning, so a
+  top-10 over millions of rows costs about one pass over the sort column.
+- **A sort or grouping that returns thousands of values is handed to Calcite's own engine** instead
+  of being answered from the file's statistics. The result is the same, only slower. A huge result in
+  the grid is still paged.
+
+#### Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `class file has wrong version` or `UnsupportedClassVersionError` | The JDBC process runs on a JDK older than 25. Set the project or IDE SDK to 25+. |
+| `invalid Vortex URL ... unknown key` | A misspelled option; the message lists the keys that exist. |
+| `Object 'OHLC' not found ... did you mean 'ohlc'?` | Names are case-sensitive; write `ohlc` as the file is named. |
+| ``Lexical error ... Encountered: "`"`` | A back-ticked identifier, accepted before 0.19; use double quotes. |
+
+On JDK 25 the first query prints a `sun.misc.Unsafe` warning from protobuf, a Calcite dependency;
+it is harmless.
+
+### Query a Vortex file with DuckDB
+
+[DuckDB](https://duckdb.org) reads Vortex files through its `vortex` extension, which is built from the Rust reference
+implementation (the `vortex-duckdb` crate). Files written by vortex-java are read back by it, so you can use it for
+ad-hoc SQL without writing any Java:
+
+```sql
+INSTALL vortex;
+LOAD vortex;
+
+SELECT open_time, close
+FROM read_vortex('trades.vortex')
+WHERE symbol = 'BTCUSDT'
+  AND open_time >= 1718452800000 AND open_time < 1718456400000
+ORDER BY open_time;
+```
+
+String literals are quoted here, unlike in the vortex CLI's `--where`. As a check of the round trip, hash every value of
+every column in the original CSV and in the Vortex file and compare the sums (this was done with DuckDB 1.5.6 on a
+4,216,320-row, 13-column file):
+
+```sql
+SELECT count(*), sum(hash(symbol)::HUGEINT), sum(hash(close)::HUGEINT) /* ... one per column */
+FROM read_csv('data.csv', header = true);          -- and the same over read_vortex('data.vortex')
 ```
 
 ---
 
-## Write and read a Map column
+## Control what gets written
+
+### Write and read a Map column
 
 `DType.Map` has no dedicated write-side value type. Physically, a map column's `vortex.map`
 node has exactly one child — `entries`, a `ListView<Struct{key, value}>` — so you hand
@@ -977,9 +974,7 @@ try (var reader = VortexReader.open(Path.of("attrs.vortex"));
 child under the `vortex.map` node — see `docs/reference.md#core-types` for `DType.Map`'s full
 field list (`keyType`, `valueType`, `keysSorted`, `nullable`) and `entriesDtype()`.
 
----
-
-## Choose a column's encodings
+### Choose a column's encodings
 
 When a column's shape is known in advance — a fixed-precision decimal, an enum — restrict its
 encoder selection to the encodings that fit. The column then skips candidates that cannot win,
@@ -1012,7 +1007,11 @@ canonical encoding. Other columns keep the default cascade. Encodings are named 
 a custom encoding registered on the writer's `WriteRegistry` is named by its id the same way, and
 an id the writer cannot encode fails `VortexWriter.create`.
 
-## Register a custom encoding (write side)
+---
+
+## Extend vortex-java
+
+### Register a custom encoding (write side)
 
 `EncodingId` is a sealed `WellKnown`/`Custom` type — `EncodingId.Custom` lets a third party mint
 its own wire id (e.g. `"acme.xor64"`) without touching vortex-java itself. A custom
@@ -1133,9 +1132,7 @@ try (VortexReader vf = VortexReader.open(Path.of("data.vortex"), readRegistry)) 
 }
 ```
 
----
-
-## Add a custom extension type
+### Add a custom extension type
 
 An extension type gives a storage dtype a logical meaning, as `vortex.timestamp` does for `I64`.
 `ExtensionId` is a sealed `WellKnown`/`Custom` type like `EncodingId`, so a third party names its
@@ -1294,9 +1291,7 @@ change together. A second one,
 stores one `java.util.Currency` per row as its ISO 4217 code over `Utf8`, with no metadata, and
 refuses a code that is not ISO 4217 when it decodes.
 
----
-
-## Read files with unknown encodings
+### Read files with unknown encodings
 
 By default, a file containing an unrecognized encoding ID throws `VortexException`.
 Use `allowUnknown()` to read the file anyway — columns with unknown encodings are
@@ -1327,7 +1322,32 @@ try (VortexReader vf = VortexReader.open(Path.of("future.vortex"), registry);
 
 ---
 
-## Find where a read or write spends its time (JFR)
+## Measure performance
+
+### Time a CLI command
+
+Add `--timing` to any `vortex` subcommand to see how long the operation took. The time goes to **stderr**, so the data
+on stdout is untouched, and it leaves out the JVM's start-up:
+
+```bash
+java -jar cli/target/vortex-cli-*-all.jar count trades.vortex --timing
+```
+
+```
+4216320
+elapsed: 33.7 ms
+```
+
+It works in a pipeline too, where only the data is passed on and the time still appears on your terminal:
+
+```bash
+java -jar cli/target/vortex-cli-*-all.jar select trades.vortex ts price \
+    --where "symbol = BTCUSDT" --timing | head -3
+```
+
+Compare it with `time java -jar ...`, which also counts the JVM's own start-up (about 25 to 30 ms here).
+
+### Find where a read or write spends its time (JFR)
 
 The reader and writer emit [JFR events](reference.md#jfr-events), so a recording shows where the
 time goes, and why the compressor chose what it chose, with no code change and no dependency. There
@@ -1338,7 +1358,7 @@ are two families, and they cost very different amounts:
 | I/O, decode, encode, filter | `FileOpened`, `FileMapping`, `HttpRange`, `SegmentDecoded`, `ChunkFilter`, `SegmentEncoded`, `SegmentWait` | on in any recording | one event per file, request or segment |
 | Compressor decisions | `Candidate`, `Winner`, `Compress` | **off** | tens of thousands per write: about 200 for one 16,384-row column |
 
-### Record a run
+#### Record a run
 
 Any recording picks up the first family. The compressor events need a leading `+`:
 
@@ -1363,7 +1383,7 @@ same switches in a settings file:
 </configuration>
 ```
 
-### Read it
+#### Read it
 
 ```bash
 jfr summary rec.jfr | grep vortex                 # which events fired, and how many
@@ -1391,7 +1411,7 @@ jfr print --json --events Winner rec.jfr \
            | [.column, .cascadePath, .schemeChosen, .estimatedRatio, .achievedRatio] | @tsv'
 ```
 
-### What to look for
+#### What to look for
 
 - **Slow open**: `FileOpened` (its duration) with `FileMapping`, or, over HTTP, the `HttpRange` events inside it.
 - **Slow remote read**: many `HttpRange` events, or long ones; `status` 0 is a request that got no response.
@@ -1405,11 +1425,11 @@ jfr print --json --events Winner rec.jfr \
   - `cascade_exhausted`: a scheme that needs a child, with no cascade depth left.
 - **Which array a decision belongs to**: `cascadePath` reads root first, `dict.0/runend.0` meaning the first child of a dict, then the first child of a run-end inside it; the root is empty. `segment` is the index in the file, and `-1` is the global-dict admission probe. Zone-table and dictionary segments carry their data column's name.
 
-### Compare with Rust
+#### Compare with Rust
 
 The compressor events follow the spans of Rust's `vortex-compressor` trace (`scheme_eval`, `winner_compress`, `compress`), so a Java decision log can be read next to Rust's. Rust prints the cascade path differently (`root`, `scheme[i] > scheme[i]`) and names schemes its own way, so read the two side by side rather than joining them. vortex-jni does not expose Rust's compressor trace; to see why Rust chose a scheme, run its compressor with span events on, then compare with the `Winner` for the same column.
 
-### From code
+#### From code
 
 A `RecordingStream` reads the events in the same process, with nothing written to disk:
 

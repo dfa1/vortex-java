@@ -137,8 +137,9 @@ class DocsJavaCompilerTest {
         String heading = "(preamble)";
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
-            if (line.startsWith("## ")) {
-                heading = line.substring("## ".length()).trim();
+            // a section ("## ", the tutorial's steps) or a recipe ("### ", how-to.md's under its groups)
+            if (line.startsWith("## ") || line.startsWith("### ")) {
+                heading = line.substring(line.indexOf(' ') + 1).trim();
                 continue;
             }
             if (!line.equals("```java")) {
