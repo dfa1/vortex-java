@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Scans of sparse integer and boolean columns are up to 1.6× faster. ([#901](https://github.com/dfa1/vortex-java/issues/901))
+
 ## [0.23.0] — 2026-12-13
 
 ### Added
