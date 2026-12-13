@@ -16,7 +16,9 @@ import java.util.function.LongToIntFunction;
 ///   [#findPatch(Array, long, long)] for exact hit-or-miss and
 ///   [#findFirstAtOrAfter(Array, long, long)] for the forEach run-walker; and
 /// - [#walkPatches(Array, long, long, long, Runnable, IntConsumer)] for sequential
-///   traversal shared by the typed forEach variants.
+///   traversal shared by the typed forEach variants, and
+///   [#forEachPatchInRange(Array, long, long, long, PatchSink)] for the scatter pass of a bulk
+///   materialize.
 final class SparseArrays {
 
     private SparseArrays() {
@@ -89,18 +91,7 @@ final class SparseArrays {
             if (patchAbs >= absEnd) {
                 break;
             }
-            // patchIndices is a wire-supplied, untrusted array that the format requires to be
-            // sorted ascending: findFirstAtOrAfter's binary search assumes it, and this walk
-            // advances `pos` to `patchAbs + 1` on each patch. A patch that goes backwards moves
-            // `pos` backwards too, so a later fill/patch run re-covers already-emitted
-            // positions — the walk then emits more callbacks than `absEnd - absStart`, which
-            // overflows a caller's fixed-size output buffer as a raw IndexOutOfBoundsException
-            // rather than a VortexException (ADR 0003). Checked once per patch, not per row.
-            if (patchAbs < pos) {
-                throw new VortexException(
-                        "Sparse patch indices not sorted: index " + patchAbs + " at patch " + p
-                                + " precedes position " + pos);
-            }
+            requireAscending(patchAbs, p, pos);
             for (long r = pos; r < patchAbs; r++) {
                 fillSlot.run();
             }
@@ -110,6 +101,77 @@ final class SparseArrays {
         }
         for (long r = pos; r < absEnd; r++) {
             fillSlot.run();
+        }
+    }
+
+    /// Receives one in-range patch from [#forEachPatchInRange(Array, long, long, long, PatchSink)].
+    @FunctionalInterface
+    interface PatchSink {
+
+        /// Accepts patch `p`, which lands on output row `row`.
+        ///
+        /// @param p   the patch index, into the patch values
+        /// @param row the output row, `patchIndex - absStart`, in `[0, absEnd - absStart)`
+        void accept(int p, long row);
+    }
+
+    /// Visits every patch whose absolute position lies in `[absStart, absEnd)`, once each and in
+    /// order, without touching the fill positions: the scatter half of a bulk decode that first
+    /// writes the fill value (or the unpatched decode) to every row, as Rust's sparse and ALP-RD
+    /// decoders do. Costs a binary search plus one step per in-range patch.
+    ///
+    /// @param patchIndices sorted absolute patch positions
+    /// @param numPatches   number of patches
+    /// @param absStart     inclusive start of the output range
+    /// @param absEnd       exclusive end of the output range
+    /// @param sink         invoked with each in-range patch and its output row
+    /// @throws VortexException if the patch indices are not strictly ascending
+    static void forEachPatchInRange(Array patchIndices, long numPatches, long absStart, long absEnd,
+            PatchSink sink) {
+        int p = findFirstAtOrAfter(patchIndices, numPatches, absStart);
+        long pos = absStart;
+        for (; p < numPatches; p++) {
+            long patchAbs = readPatchIdx(patchIndices, p);
+            if (patchAbs >= absEnd) {
+                break;
+            }
+            requireAscending(patchAbs, p, pos);
+            sink.accept(p, patchAbs - absStart);
+            pos = patchAbs + 1;
+        }
+    }
+
+    /// The output row of patch `p`, for a row loop that keeps a cursor on the next patch instead of
+    /// searching per row: `Long.MAX_VALUE` once the patches run out, so the loop's `i == next` never
+    /// matches again.
+    ///
+    /// @param patchIndices sorted absolute patch positions (may be `null` when `numPatches == 0`)
+    /// @param numPatches   number of patches
+    /// @param p            the patch to locate
+    /// @param origin       the absolute position of output row 0
+    /// @param prevRow      the output row of patch `p - 1`, or `-1` for the first patch
+    /// @return the output row of patch `p`, or `Long.MAX_VALUE` when `p >= numPatches`
+    /// @throws VortexException if the patch indices are not strictly ascending
+    static long patchRow(Array patchIndices, long numPatches, int p, long origin, long prevRow) {
+        if (p >= numPatches) {
+            return Long.MAX_VALUE;
+        }
+        long patchAbs = readPatchIdx(patchIndices, p);
+        requireAscending(patchAbs, p, origin + prevRow + 1);
+        return patchAbs - origin;
+    }
+
+    /// Rejects patch `p` at `patchAbs` when it lies before `pos`, the position just past the
+    /// previous patch. `patchIndices` is wire-supplied and untrusted, and the format requires it
+    /// sorted ascending: [#findFirstAtOrAfter(Array, long, long)]'s binary search assumes it, and
+    /// every walker advances to `patchAbs + 1` on each patch. A patch going backwards would re-cover
+    /// emitted rows, or land outside the output range, as a raw IndexOutOfBoundsException rather
+    /// than a VortexException (ADR 0003). Called once per patch, not per row.
+    private static void requireAscending(long patchAbs, int p, long pos) {
+        if (patchAbs < pos) {
+            throw new VortexException(
+                    "Sparse patch indices not sorted: index " + patchAbs + " at patch " + p
+                            + " precedes position " + pos);
         }
     }
 

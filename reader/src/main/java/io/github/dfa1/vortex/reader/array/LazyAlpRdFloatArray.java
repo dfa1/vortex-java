@@ -1,7 +1,10 @@
 package io.github.dfa1.vortex.reader.array;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.util.function.DoubleBinaryOperator;
 
 /// Lazy ALP-RD-encoded [FloatArray]. See [LazyAlpRdDoubleArray] for the
@@ -27,30 +30,69 @@ public record LazyAlpRdFloatArray(
 
     @Override
     public float getFloat(long i) {
-        int leftU16 = lookupLeft(i);
-        int leftBits = (leftU16 & 0xFFFF) << rightBitWidth;
-        int rightBits = rightArr.getInt(i);
-        return Float.intBitsToFloat(leftBits | rightBits);
+        return combine(lookupLeft(i), rightArr.getInt(i));
     }
 
     @Override
     public double fold(double identity, DoubleBinaryOperator op) {
+        long np = numPatches();
+        int p = SparseArrays.findFirstAtOrAfter(patchIndices, np, patchOffset);
+        long next = SparseArrays.patchRow(patchIndices, np, p, patchOffset, -1);
         double acc = identity;
-        long n = length;
-        for (long i = 0; i < n; i++) {
-            acc = op.applyAsDouble(acc, getFloat(i));
+        for (long i = 0; i < length; i++) {
+            int left;
+            if (i == next) {
+                left = patchLeftValues[p++];
+                next = SparseArrays.patchRow(patchIndices, np, p, patchOffset, i);
+            } else {
+                left = dictLeft(i);
+            }
+            acc = op.applyAsDouble(acc, combine(left, rightArr.getInt(i)));
         }
         return acc;
     }
 
-    private int lookupLeft(long i) {
-        if (patchIndices != null) {
-            int p = SparseArrays.findPatch(patchIndices, patchLeftValues.length, i + patchOffset);
-            if (p >= 0) {
-                return patchLeftValues[p];
-            }
+    /// Decodes every row through the dictionary, then overwrites the patched rows: one pass plus
+    /// one step per patch, as Rust decodes ALP-RD, instead of a patch search per row.
+    ///
+    /// @param arena allocator for the output segment
+    /// @return a little-endian `f32` segment of `length()` elements
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate(length * 4L, 4);
+        for (long i = 0; i < length; i++) {
+            dst.setAtIndex(VortexFormat.LE_FLOAT, i, combine(dictLeft(i), rightArr.getInt(i)));
         }
-        short code = leftArr.getShort(i);
-        return dict[Short.toUnsignedInt(code)];
+        SparseArrays.forEachPatchInRange(patchIndices, numPatches(), patchOffset, patchOffset + length,
+                (p, row) -> dst.setAtIndex(VortexFormat.LE_FLOAT, row, combine(patchLeftValues[p], rightArr.getInt(row))));
+        return dst;
+    }
+
+    private float combine(int left, int rightBits) {
+        return Float.intBitsToFloat(((left & 0xFFFF) << rightBitWidth) | rightBits);
+    }
+
+    /// Zero-copy truncation: patches are found by absolute position and the children are read by
+    /// row, so only the row count shrinks.
+    ///
+    /// @param rows number of leading rows to keep
+    /// @return a length-`rows` view over the same children and patches
+    @Override
+    public Array limited(long rows) {
+        return rows >= length ? this : new LazyAlpRdFloatArray(dtype, rows, dict, rightBitWidth,
+                leftArr, rightArr, patchIndices, patchLeftValues, patchOffset);
+    }
+
+    private long numPatches() {
+        return patchIndices == null ? 0 : patchLeftValues.length;
+    }
+
+    private int lookupLeft(long i) {
+        int p = SparseArrays.findPatch(patchIndices, numPatches(), i + patchOffset);
+        return p >= 0 ? patchLeftValues[p] : dictLeft(i);
+    }
+
+    private int dictLeft(long i) {
+        return dict[Short.toUnsignedInt(leftArr.getShort(i))];
     }
 }
