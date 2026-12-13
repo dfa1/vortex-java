@@ -280,8 +280,7 @@ class DictEncodingEncoderTest {
         assertThat(result.ownedBytes()).isZero();
         assertThat(result.openChildren()).hasSize(2);
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
-                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
-                EncodingId.FASTLANES_DELTA);
+                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG);
         assertThat(result.openChildren().get(1).excluded()).containsExactlyInAnyOrder(
                 EncodingId.parse("vortex.int.dict"), EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
         assertThat((int[]) result.openChildren().get(1).childData()).containsExactly(10, 20, 30);
@@ -316,8 +315,7 @@ class DictEncodingEncoderTest {
         // second string dict plus run-end and RLE: the per-slot exclusion exists precisely because
         // two children of one encoding differ
         assertThat(result.openChildren().get(0).excluded()).containsExactlyInAnyOrder(EncodingId.VORTEX_DICT,
-                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
-                EncodingId.FASTLANES_DELTA);
+                EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG);
         assertThat(result.openChildren().get(1).excluded()).containsExactlyInAnyOrder(
                 EncodingId.parse("vortex.string.dict"), EncodingId.VORTEX_RUNEND, EncodingId.FASTLANES_RLE);
     }

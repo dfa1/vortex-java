@@ -19,6 +19,7 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -37,10 +38,11 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Rust's pull rules keep delta and zigzag off every dictionary's codes (#809). vortex-jni writes
-/// only the `core` edition, which has no delta, so no jni-written tree can show this: Java writes
-/// under `preview2026.08.0` and the test checks the codes subtree directly, then that vortex-jni
-/// reads the file back. The global dictionary is off, since a dict layout's codes are compressed
+/// Rust's pull rules keep zigzag anywhere below every dictionary's codes (#809), and delta directly
+/// on them only (Rust 0.97, vortex-data/vortex#12667): a monotone child further down, such as
+/// run-end's ends, may still take delta. vortex-jni writes only the `core` edition, which has no
+/// delta, so no jni-written tree can show this: Java writes under `preview2026.08.0` and the test
+/// checks the codes subtree directly, then that vortex-jni reads the file back. The global dictionary is off, since a dict layout's codes are compressed
 /// with no dictionary scheme above them, where Rust does allow delta.
 class DictChildExclusionInteropIntegrationTest {
 
@@ -57,7 +59,8 @@ class DictChildExclusionInteropIntegrationTest {
         return Stream.of(
                 Arguments.of("cycle of 1024", cycle(1024, 8192)),
                 Arguments.of("cycle of 2048", cycle(2048, 16384)),
-                Arguments.of("cycle of 4096", cycle(4096, 16384)));
+                Arguments.of("cycle of 4096", cycle(4096, 16384)),
+                Arguments.of("runs of 1024 values", runs(1024, 65536)));
     }
 
     /// Wide sorted values, each repeated equally often in ascending order. Ties in frequency go to
@@ -71,9 +74,23 @@ class DictChildExclusionInteropIntegrationTest {
         return values;
     }
 
+    /// The values of [#cycle(int, int)], each held for a run of 1 to 64 rows, so the codes are
+    /// runs whose run-end ends climb steadily.
+    private static long[] runs(int distinct, int rows) {
+        long[] sorted = Arrays.stream(RANDOM, 0, distinct).map(v -> v >>> 8).sorted().toArray();
+        long[] values = new long[rows];
+        for (int i = 0, run = 0; i < rows; run++) {
+            int length = 1 + (int) Math.floorMod(RANDOM[run % RANDOM.length] >>> 32, 64L);
+            for (int j = 0; j < length && i < rows; j++) {
+                values[i++] = sorted[run % distinct];
+            }
+        }
+        return values;
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("shapes")
-    void dictCodesNeverDeltaOrZigzag_andJniReadsTheFile(String name, long[] values, @TempDir Path tmp)
+    void dictCodesNeverDirectlyDeltaNorZigzag_andJniReadsTheFile(String name, long[] values, @TempDir Path tmp)
             throws Exception {
         // Given
         Path file = tmp.resolve("java.vortex");
@@ -83,9 +100,35 @@ class DictChildExclusionInteropIntegrationTest {
 
         // Then
         List<String> tree = EncodingTrees.of(file);
-        assertThat(codesSubtrees(tree)).noneMatch(line -> line.contains("fastlanes.delta")
-                || line.contains("vortex.zigzag"));
+        assertThat(codesRoots(tree)).noneMatch(line -> line.contains("fastlanes.delta"));
+        assertThat(codesSubtrees(tree)).noneMatch(line -> line.contains("vortex.zigzag"));
         assertThat(readWithJni(file)).isEqualTo(values);
+    }
+
+    @Test
+    void deltaStillTakesRunEndEndsBelowCodes(@TempDir Path tmp) throws Exception {
+        // Given — runs of codes: run-end over the codes, its climbing ends a fit for delta, which
+        // Rust 0.96 barred anywhere below the codes and 0.97 bars only directly on them
+        Path file = tmp.resolve("java.vortex");
+        long[] values = runs(1024, 65536);
+
+        // When
+        writeWithJava(file, values);
+
+        // Then
+        assertThat(codesSubtrees(EncodingTrees.of(file))).anyMatch(line -> line.contains("fastlanes.delta"));
+        assertThat(readWithJni(file)).isEqualTo(values);
+    }
+
+    /// The first child (the codes) of each `vortex.dict` array.
+    private static List<String> codesRoots(List<String> tree) {
+        List<String> codes = new ArrayList<>();
+        for (int i = 0; i < tree.size(); i++) {
+            if (tree.get(i).strip().equals("vortex.dict")) {
+                codes.add(tree.get(i + 1));
+            }
+        }
+        return codes;
     }
 
     /// Every line below the first child (the codes) of each `vortex.dict` array.
