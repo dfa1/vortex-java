@@ -13,6 +13,7 @@ import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.logical.LogicalWindow;
+import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
@@ -22,6 +23,8 @@ import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexWindowBound;
 import org.apache.calcite.rex.RexWindowBounds;
 import org.apache.calcite.sql.SqlAggFunction;
+import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeName;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,10 +32,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/// Windows ordered by a float as DuckDB orders it: one holding `NaN` or an infinity answers instead of
-/// failing in Calcite's `BigDecimal` comparator (#909). Each float order key gets a `BIGINT` key column
-/// ([FloatOrder#KEY]) appended to the window's input, the window orders by it instead, and the keys
-/// are projected away after. Done in the conversion, replacing Calcite's window converter, for the reason
+/// Windows over floats as DuckDB computes them: a window `MIN`/`MAX` takes `NaN` as the largest value
+/// (#908), and a window ordered by a float holding `NaN` or an infinity answers instead of failing in
+/// Calcite's `BigDecimal` comparator (#909). Each float order key gets a `BIGINT` key column
+/// ([FloatOrder#KEY]) appended to the window's input, the window orders by it instead, and a float
+/// `MIN`/`MAX` becomes the total-order aggregate [VortexFloatExtremesRule] uses; the keys are projected
+/// away after. Done in the conversion, replacing Calcite's window converter, for the reason
 /// [VortexFloatExtremesRule] gives. A `RANGE` frame with an offset keeps its float order key, which
 /// its bound is arithmetic on.
 // Same justification as VortexAggregatePushDownRule: the classic operand() constructor is deprecated
@@ -72,6 +77,7 @@ final class VortexFloatWindowRule extends RelOptRule {
         int width = fields.size();
         // the float order keys to key, in first-seen order: each gets a column after the input's
         Map<Integer, Integer> keyColumns = new LinkedHashMap<>();
+        boolean extremes = false;
         for (Window.Group group : window.groups) {
             if (keysOrder(group)) {
                 for (RelFieldCollation c : group.orderKeys.getFieldCollations()) {
@@ -80,8 +86,9 @@ final class VortexFloatWindowRule extends RelOptRule {
                     }
                 }
             }
+            extremes |= group.aggCalls.stream().anyMatch(a -> isFloatExtreme(a));
         }
-        if (keyColumns.isEmpty()) {
+        if (keyColumns.isEmpty() && !extremes) {
             return CALCITE_WINDOW.convert(window);
         }
         RexBuilder rex = window.getCluster().getRexBuilder();
@@ -97,6 +104,8 @@ final class VortexFloatWindowRule extends RelOptRule {
                 return ref.getIndex() < width ? ref : new RexInputRef(ref.getIndex() + shift, ref.getType());
             }
         };
+        RelDataType nullableDouble = types.createTypeWithNullability(
+                types.createSqlType(SqlTypeName.DOUBLE), true);
         List<Window.Group> groups = new ArrayList<>();
         RelDataTypeFactory.Builder rowType = types.builder().addAll(keyedInput.getRowType().getFieldList());
         int aggField = width;
@@ -109,8 +118,15 @@ final class VortexFloatWindowRule extends RelOptRule {
             List<Window.RexWinAggCall> calls = new ArrayList<>();
             for (Window.RexWinAggCall a : group.aggCalls) {
                 List<RexNode> operands = shiftConstants.apply(a.getOperands());
-                Window.RexWinAggCall shifted = new Window.RexWinAggCall(a.getParserPosition(),
-                        (SqlAggFunction) a.getOperator(), a.getType(), operands, a.ordinal, a.distinct, a.ignoreNulls);
+                Window.RexWinAggCall shifted;
+                if (isFloatExtreme(a)) {
+                    shifted = new Window.RexWinAggCall(a.getParserPosition(),
+                            VortexFloatExtremesRule.totalOrder(a.getKind()), nullableDouble, operands, a.ordinal,
+                            a.distinct, a.ignoreNulls);
+                } else {
+                    shifted = new Window.RexWinAggCall(a.getParserPosition(), (SqlAggFunction) a.getOperator(), a.getType(),
+                            operands, a.ordinal, a.distinct, a.ignoreNulls);
+                }
                 calls.add(shifted);
                 rowType.add(window.getRowType().getFieldList().get(aggField++).getName(), shifted.getType());
             }
@@ -123,10 +139,13 @@ final class VortexFloatWindowRule extends RelOptRule {
         if (converted == null) {
             return null;
         }
-        // the input's columns, then the aggregates, past the keys
+        // the input's columns, then each aggregate cast back to the type the plan expects
         List<RexNode> projects = new ArrayList<>();
-        for (int i = 0; i < window.getRowType().getFieldCount(); i++) {
-            projects.add(rex.makeInputRef(converted, i < width ? i : i + shift));
+        List<RelDataTypeField> outFields = window.getRowType().getFieldList();
+        for (int i = 0; i < outFields.size(); i++) {
+            RexNode ref = rex.makeInputRef(converted, i < width ? i : i + shift);
+            RelDataType type = outFields.get(i).getType();
+            projects.add(ref.getType().equals(type) ? ref : rex.makeAbstractCast(type, ref, false));
         }
         return EnumerableProject.create(converted, projects, window.getRowType());
     }
@@ -135,6 +154,11 @@ final class VortexFloatWindowRule extends RelOptRule {
     /// key, which a key would not keep.
     private static boolean keysOrder(Window.Group group) {
         return group.isRows || group.lowerBound.getOffset() == null && group.upperBound.getOffset() == null;
+    }
+
+    private static boolean isFloatExtreme(Window.RexWinAggCall call) {
+        return (call.getKind() == SqlKind.MIN || call.getKind() == SqlKind.MAX) && call.getOperands().size() == 1
+                && FloatOrder.isFloat(call.getOperands().getFirst().getType());
     }
 
     private static RexWindowBound shift(RexWindowBound bound, RexShuttle shuttle) {

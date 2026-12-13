@@ -91,6 +91,14 @@ final class VortexFloatExtremesRule extends RelOptRule {
         }
     }
 
+    /// The total-order aggregate standing in for a float `MIN` or `MAX`.
+    ///
+    /// @param kind [SqlKind#MIN] or [SqlKind#MAX]
+    /// @return the aggregate ordering by [FloatOrder.Key]
+    static SqlAggFunction totalOrder(SqlKind kind) {
+        return kind == SqlKind.MIN ? TOTAL_MIN : TOTAL_MAX;
+    }
+
     private RelNode convert(LogicalAggregate aggregate) {
         RexBuilder rex = aggregate.getCluster().getRexBuilder();
         RelNode original = aggregate.getInput();
@@ -127,7 +135,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
             SqlKind kind = agg.getAggregation().getKind();
             if ((kind == SqlKind.MIN || kind == SqlKind.MAX) && agg.getArgList().size() == 1
                     && FloatOrder.isFloat(input.getRowType().getFieldList().get(agg.getArgList().getFirst()).getType())) {
-                calls.add(AggregateCall.create(kind == SqlKind.MIN ? TOTAL_MIN : TOTAL_MAX, agg.isDistinct(),
+                calls.add(AggregateCall.create(totalOrder(kind), agg.isDistinct(),
                         agg.getArgList(), agg.filterArg, input, nullableDouble, agg.getName()));
             } else {
                 calls.add(agg);
