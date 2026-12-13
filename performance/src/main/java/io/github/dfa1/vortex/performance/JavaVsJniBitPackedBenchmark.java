@@ -8,11 +8,10 @@ import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.inspect.InspectorTree;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -59,9 +58,9 @@ import java.util.concurrent.TimeUnit;
 ///
 /// Corpus: 1 M uniform-random values in `[0, 1024)` — a 10-bit range starting at zero, so raw
 /// bitpacking (not `fastlanes.for`, which pays for a base offset a zero-based range gets no
-/// benefit from) is the cheapest encoding. `@Setup` verifies via the inspector that
-/// `fastlanes.bitpacked` was actually selected, so a future dispatch change can't silently turn
-/// this into a no-op benchmark of some other encoding.
+/// benefit from) is the cheapest encoding. `@Setup` checks with [EncodingGuard] that both the
+/// vortex-java and the vortex-jni file hold `fastlanes.bitpacked`, so a compressor change on either
+/// side can't silently turn this into a benchmark of some other encoding.
 ///
 /// Run: java -jar performance/target/benchmarks.jar JavaVsJniBitPackedBenchmark
 @State(Scope.Benchmark)
@@ -125,7 +124,8 @@ public class JavaVsJniBitPackedBenchmark {
         writeJava(javaReadFile);
         writeJni(jniReadFile);
 
-        verifyBitPackedSelected(javaReadFile);
+        EncodingGuard.requireEncoding(javaReadFile, registry, EncodingId.FASTLANES_BITPACKED);
+        EncodingGuard.requireEncoding(jniReadFile, registry, EncodingId.FASTLANES_BITPACKED);
 
         System.out.printf("[JavaVsJniBitPackedBenchmark] corpus pre-generated: %d rows in %d batches; "
                         + "java read file=%.1f KB, jni read file=%.1f KB%n",
@@ -233,19 +233,6 @@ public class JavaVsJniBitPackedBenchmark {
                  ArrowSchema schema = ArrowSchema.allocateNew(allocator)) {
                 Data.exportVectorSchemaRoot(allocator, root, null, arr, schema);
                 writer.writeBatch(arr.memoryAddress(), schema.memoryAddress());
-            }
-        }
-    }
-
-    /// Fails loudly if the Java writer did not route the column through `fastlanes.bitpacked`,
-    /// so a future dispatch change can't silently turn the decode benchmarks into a no-op
-    /// measurement of some other encoding.
-    private void verifyBitPackedSelected(Path path) throws IOException {
-        try (VortexReader vf = VortexReader.open(path, registry)) {
-            InspectorTree tree = InspectorTree.build(vf);
-            if (!tree.usedEncodings().contains("fastlanes.bitpacked")) {
-                throw new VortexException("expected fastlanes.bitpacked to be selected, but used encodings were "
-                        + tree.usedEncodings());
             }
         }
     }

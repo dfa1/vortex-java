@@ -8,11 +8,9 @@ import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.inspect.InspectorTree;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -55,14 +53,16 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 /// Dict benchmark: Java writer/reader vs JNI (Rust) writer/reader on a single low-cardinality
-/// Utf8 column that the cost-based dispatch routes through `vortex.dict` — the per-encoding
-/// sibling of [JavaVsJniFsstBenchmark], same corpus shape (short strings) but the opposite
-/// cardinality regime so Dict, not FSST, wins the cost competition.
+/// Utf8 column that both writers dictionary-encode — the per-encoding sibling of
+/// [JavaVsJniFsstBenchmark], same corpus shape (short strings) but the opposite cardinality
+/// regime. As Rust does, the column is written as a `vortex.dict` layout (one dictionary shared
+/// across chunks) rather than as a `vortex.dict` encoding inside each chunk.
 ///
 /// Corpus: 30 distinct ticker-like symbols cycling uniformly across 1 M rows — low enough
 /// cardinality that a per-chunk dictionary is far cheaper than storing each row's bytes.
-/// `@Setup` verifies via the inspector that `vortex.dict` was actually selected, so a future
-/// dispatch change can't silently turn this into a no-op benchmark of some other encoding.
+/// `@Setup` checks with [EncodingGuard] that both the vortex-java and the vortex-jni file hold a
+/// dictionary, so a compressor change on either side can't silently turn this into a benchmark of
+/// some other encoding.
 ///
 /// Run: java -jar performance/target/benchmarks.jar JavaVsJniDictBenchmark
 @State(Scope.Benchmark)
@@ -136,7 +136,8 @@ public class JavaVsJniDictBenchmark {
         writeJava(javaReadFile);
         writeJni(jniReadFile);
 
-        verifyDictSelected(javaReadFile);
+        EncodingGuard.requireDict(javaReadFile, registry);
+        EncodingGuard.requireDict(jniReadFile, registry);
 
         System.out.printf("[JavaVsJniDictBenchmark] corpus pre-generated: %d rows in %d batches; "
                         + "java read file=%.1f KB, jni read file=%.1f KB%n",
@@ -244,19 +245,6 @@ public class JavaVsJniDictBenchmark {
                  ArrowSchema schema = ArrowSchema.allocateNew(allocator)) {
                 Data.exportVectorSchemaRoot(allocator, root, null, arr, schema);
                 writer.writeBatch(arr.memoryAddress(), schema.memoryAddress());
-            }
-        }
-    }
-
-    /// Fails loudly if the Java writer did not route the column through `vortex.dict`, so a
-    /// future dispatch change can't silently turn the decode benchmarks into a no-op measurement
-    /// of some other encoding.
-    private void verifyDictSelected(Path path) throws IOException {
-        try (VortexReader vf = VortexReader.open(path, registry)) {
-            InspectorTree tree = InspectorTree.build(vf);
-            if (!tree.usedEncodings().contains("vortex.dict")) {
-                throw new VortexException("expected vortex.dict to be selected, but used encodings were "
-                        + tree.usedEncodings());
             }
         }
     }

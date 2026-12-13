@@ -8,11 +8,10 @@ import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.inspect.InspectorTree;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -57,9 +56,10 @@ import java.util.concurrent.TimeUnit;
 /// [JavaVsJniAlpBenchmark] / [JavaVsJniBitPackedBenchmark].
 ///
 /// Corpus: 1 M rows, a new level every 2 000 rows (`row / 2000`) — 500 runs total, so storing
-/// `(value, run_length)` pairs is far cheaper than one value per row. `@Setup` verifies via the
-/// inspector that `vortex.runend` was actually selected, so a future dispatch change can't
-/// silently turn this into a no-op benchmark of some other encoding.
+/// `(value, run_length)` pairs is far cheaper than one value per row. `@Setup` checks with
+/// [EncodingGuard] that both the vortex-java and the vortex-jni file hold `vortex.runend`, so a
+/// compressor change on either side can't silently turn this into a benchmark of some other
+/// encoding.
 ///
 /// Run: java -jar performance/target/benchmarks.jar JavaVsJniRunEndBenchmark
 @State(Scope.Benchmark)
@@ -123,7 +123,8 @@ public class JavaVsJniRunEndBenchmark {
         writeJava(javaReadFile);
         writeJni(jniReadFile);
 
-        verifyRunEndSelected(javaReadFile);
+        EncodingGuard.requireEncoding(javaReadFile, registry, EncodingId.VORTEX_RUNEND);
+        EncodingGuard.requireEncoding(jniReadFile, registry, EncodingId.VORTEX_RUNEND);
 
         System.out.printf("[JavaVsJniRunEndBenchmark] corpus pre-generated: %d rows in %d batches; "
                         + "java read file=%.1f KB, jni read file=%.1f KB%n",
@@ -231,19 +232,6 @@ public class JavaVsJniRunEndBenchmark {
                  ArrowSchema schema = ArrowSchema.allocateNew(allocator)) {
                 Data.exportVectorSchemaRoot(allocator, root, null, arr, schema);
                 writer.writeBatch(arr.memoryAddress(), schema.memoryAddress());
-            }
-        }
-    }
-
-    /// Fails loudly if the Java writer did not route the column through `vortex.runend`, so a
-    /// future dispatch change can't silently turn the decode benchmarks into a no-op measurement
-    /// of some other encoding.
-    private void verifyRunEndSelected(Path path) throws IOException {
-        try (VortexReader vf = VortexReader.open(path, registry)) {
-            InspectorTree tree = InspectorTree.build(vf);
-            if (!tree.usedEncodings().contains("vortex.runend")) {
-                throw new VortexException("expected vortex.runend to be selected, but used encodings were "
-                        + tree.usedEncodings());
             }
         }
     }

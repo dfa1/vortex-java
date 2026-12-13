@@ -8,11 +8,10 @@ import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.inspect.InspectorTree;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -59,8 +58,9 @@ import java.util.concurrent.TimeUnit;
 ///
 /// Corpus: 1 M prices in `[50, 150)` rounded to 2 decimal digits — ALP's target shape (few
 /// significant decimal digits, so every value re-encodes losslessly as a scaled integer).
-/// `@Setup` verifies via the inspector that `vortex.alp` was actually selected, so a future
-/// dispatch change can't silently turn this into a no-op benchmark of some other encoding.
+/// `@Setup` checks with [EncodingGuard] that both the vortex-java and the vortex-jni file hold
+/// `vortex.alp`, so a compressor change on either side can't silently turn this into a benchmark
+/// of some other encoding.
 ///
 /// Run: java -jar performance/target/benchmarks.jar JavaVsJniAlpBenchmark
 @State(Scope.Benchmark)
@@ -128,7 +128,8 @@ public class JavaVsJniAlpBenchmark {
         writeJava(javaReadFile);
         writeJni(jniReadFile);
 
-        verifyAlpSelected(javaReadFile);
+        EncodingGuard.requireEncoding(javaReadFile, registry, EncodingId.VORTEX_ALP);
+        EncodingGuard.requireEncoding(jniReadFile, registry, EncodingId.VORTEX_ALP);
 
         System.out.printf("[JavaVsJniAlpBenchmark] corpus pre-generated: %d rows in %d batches; "
                         + "java read file=%.1f KB, jni read file=%.1f KB%n",
@@ -236,19 +237,6 @@ public class JavaVsJniAlpBenchmark {
                  ArrowSchema schema = ArrowSchema.allocateNew(allocator)) {
                 Data.exportVectorSchemaRoot(allocator, root, null, arr, schema);
                 writer.writeBatch(arr.memoryAddress(), schema.memoryAddress());
-            }
-        }
-    }
-
-    /// Fails loudly if the Java writer did not route the column through `vortex.alp`, so a
-    /// future dispatch change can't silently turn the decode benchmarks into a no-op measurement
-    /// of some other encoding.
-    private void verifyAlpSelected(Path path) throws IOException {
-        try (VortexReader vf = VortexReader.open(path, registry)) {
-            InspectorTree tree = InspectorTree.build(vf);
-            if (!tree.usedEncodings().contains("vortex.alp")) {
-                throw new VortexException("expected vortex.alp to be selected, but used encodings were "
-                        + tree.usedEncodings());
             }
         }
     }
