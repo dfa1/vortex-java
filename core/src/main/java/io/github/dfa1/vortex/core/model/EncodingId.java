@@ -115,6 +115,12 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
         VORTEX_MASKED("vortex.masked"),
         /// Patched encoding (`vortex.patched`): base child with sparse positional patch overrides.
         VORTEX_PATCHED("vortex.patched"),
+        /// Chunk-relative patches over a boolean base (`vortex.patched.bool`, Rust 0.97, unstable edition).
+        VORTEX_PATCHED_BOOL("vortex.patched.bool"),
+        /// Chunk-relative patches over an integer base (`vortex.patched.integer`, Rust 0.97, unstable edition).
+        VORTEX_PATCHED_INTEGER("vortex.patched.integer"),
+        /// Chunk-relative patches over a float base (`vortex.patched.float`, Rust 0.97, unstable edition).
+        VORTEX_PATCHED_FLOAT("vortex.patched.float"),
         /// Variant logical encoding: canonical container over `core_storage` plus an optional shredded child.
         VORTEX_VARIANT("vortex.variant"),
         /// Parquet Variant physical encoding (`vortex.parquet.variant`): per-row Apache Variant binary
@@ -260,6 +266,12 @@ public sealed interface EncodingId extends Serializable permits EncodingId.WellK
     WellKnown VORTEX_MASKED = WellKnown.VORTEX_MASKED;
     /// Well-known `vortex.patched` id.
     WellKnown VORTEX_PATCHED = WellKnown.VORTEX_PATCHED;
+    /// Well-known `vortex.patched.bool` id.
+    WellKnown VORTEX_PATCHED_BOOL = WellKnown.VORTEX_PATCHED_BOOL;
+    /// Well-known `vortex.patched.integer` id.
+    WellKnown VORTEX_PATCHED_INTEGER = WellKnown.VORTEX_PATCHED_INTEGER;
+    /// Well-known `vortex.patched.float` id.
+    WellKnown VORTEX_PATCHED_FLOAT = WellKnown.VORTEX_PATCHED_FLOAT;
     /// Well-known `vortex.variant` id.
     WellKnown VORTEX_VARIANT = WellKnown.VORTEX_VARIANT;
     /// Well-known `vortex.parquet.variant` id.

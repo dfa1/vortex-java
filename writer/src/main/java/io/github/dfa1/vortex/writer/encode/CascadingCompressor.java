@@ -1342,10 +1342,10 @@ public final class CascadingCompressor {
     /// (`compress_extension_storage`), and an extension is only ever reached at the depth the
     /// cascade started from, so its storage keeps that depth rather than losing a level to the
     /// `vortex.ext` wrapper (#861).
-    private static EncodeContext childContext(EncodeContext ctx, EncodingEncoder parent, ChildSlot slot) {
-        EncodeContext next = parent.encodingId().equals(EncodingId.VORTEX_EXT) ? ctx : ctx.withDecrementedDepth();
+    static EncodeContext childContext(EncodeContext ctx, EncodingId parent, ChildSlot slot) {
+        EncodeContext next = parent.equals(EncodingId.VORTEX_EXT) ? ctx : ctx.withDecrementedDepth();
         return next.withExcluded(slot.excluded())
-                .withTrace(ctx.trace().child(parent.encodingId(), slot.parentChildIdx()));
+                .withTrace(ctx.trace().child(parent, slot.parentChildIdx()));
     }
 
     private long measureStep(EncodingEncoder enc, CascadeStep step, EncodeContext ctx) {
@@ -1362,7 +1362,7 @@ public final class CascadingCompressor {
             if (slot.childData() instanceof EncodeResult encoded) {
                 childBytes[i] = totalBytes(encoded);
             } else {
-                childBytes[i] = measureBestChild(slot.childDtype(), slot.childData(), childContext(ctx, enc, slot));
+                childBytes[i] = measureBestChild(slot.childDtype(), slot.childData(), childContext(ctx, enc.encodingId(), slot));
             }
             total += childBytes[i];
         }
@@ -1488,7 +1488,7 @@ public final class CascadingCompressor {
             if (slot.childData() instanceof EncodeResult encoded) {
                 childResult = encoded;
             } else {
-                childResult = encodeWithCtx(slot.childDtype(), slot.childData(), childContext(ctx, winner, slot));
+                childResult = encodeWithCtx(slot.childDtype(), slot.childData(), childContext(ctx, winner.encodingId(), slot));
             }
 
             EncodeNode childRoot = childResult.rootNode();

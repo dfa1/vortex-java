@@ -16,6 +16,7 @@ import io.github.dfa1.vortex.reader.decode.ArrayNode;
 import io.github.dfa1.vortex.reader.decode.BitpackedEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.BoolEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.ByteBoolEncodingDecoder;
+import io.github.dfa1.vortex.reader.decode.ChunkPatchedEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.ChunkedEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.ConstantEncodingDecoder;
 import io.github.dfa1.vortex.reader.decode.DateTimePartsEncodingDecoder;
@@ -399,6 +400,9 @@ public final class ReadRegistry {
                     .register(new OnPairEncodingDecoder())
                     .register(new ParquetVariantEncodingDecoder())
                     .register(new PatchedEncodingDecoder())
+                    .register(ChunkPatchedEncodingDecoder.bool())
+                    .register(ChunkPatchedEncodingDecoder.integer())
+                    .register(ChunkPatchedEncodingDecoder.floating())
                     .register(new PcoEncodingDecoder())
                     .register(new PrimitiveEncodingDecoder())
                     .register(new RleEncodingDecoder())

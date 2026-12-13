@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.io.PTypeIO;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoALPMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
@@ -79,8 +80,9 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     @Override
     public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
         if (data instanceof NullableData) {
-            // No cascade to fill the encoded ints with: they stay a primitive keeping the validity
-            CascadeStep step = encodeCascade(dtype, data, ctx);
+            // No cascade to fill the encoded ints with: they stay a primitive keeping the validity,
+            // and the patches stay in ALP, as the non-null encode keeps them
+            CascadeStep step = encodeCascade(dtype, data, ctx.withExcluded(EncodingId.VORTEX_PATCHED_FLOAT));
             ChildSlot slot = step.openChildren().getFirst();
             EncodeResult child = new PrimitiveEncodingEncoder().encode(slot.childDtype(), slot.childData(), ctx);
             List<EncodedBuffer> buffers = new ArrayList<>(step.ownedBuffers());
@@ -175,6 +177,34 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
     /// the plain `alp` encode, as Rust's `Mask::AllTrue` does.
     static boolean masked(boolean[] validity) {
         return validity != null && !BitmapCompressor.allTrue(validity);
+    }
+
+    /// Rust 0.97's `PatchedALPScheme` (`refine` when the edition allows `vortex.patched.float`): the
+    /// exceptions leave the ALP array for a `vortex.patched.float` around it, their positions, values
+    /// and chunk starts kept uncompressed (`KeptPatches::Patched`). The encoded integers compress as
+    /// ALP's own child would, the wrapper taking no cascade level.
+    private static CascadeStep patchedStep(int expE, int expF, DType intDtype, Object encodedArr, boolean[] validity,
+                                           long[] rows, Object patchValues, PType ptype, int n, MinMax stats,
+                                           EncodeContext ctx) {
+        ChildSlot encoded = encodedSlot(intDtype, encodedArr, validity);
+        MemorySegment values = PTypeIO.copyArray(ptype, patchValues, rows.length);
+        EncodeResult ints = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
+                .encode(encoded.childDtype(), encoded.childData(),
+                        CascadingCompressor.childContext(ctx, EncodingId.VORTEX_ALP, encoded));
+        EncodeNode alp = new EncodeNode(EncodingId.VORTEX_ALP,
+                MemorySegment.ofArray(new ProtoALPMetadata(expE, expF, null).encode()),
+                new EncodeNode[]{ints.rootNode()}, new int[0]);
+        ChunkPatches patches = ChunkPatches.of(n, Arrays.stream(rows).mapToInt(Math::toIntExact).toArray());
+        EncodeResult[] parts = {new EncodeResult(alp, ints.encodedBuffers(), null, null), patches.indices(ctx),
+                EncodeResult.simple(EncodingId.VORTEX_PRIMITIVE, EncodedBuffer.of(values, ptype)), patches.offsets(ctx)};
+        List<EncodedBuffer> buffers = new ArrayList<>();
+        EncodeNode[] children = new EncodeNode[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            children[i] = EncodeNode.remapBufferIndices(parts[i].rootNode(), buffers.size());
+            buffers.addAll(parts[i].encodedBuffers());
+        }
+        EncodeNode root = new EncodeNode(EncodingId.VORTEX_PATCHED_FLOAT, patches.metadata(), children, new int[0]);
+        return CascadeStep.terminal(new EncodeResult(root, buffers, null, null)).withStats(stats);
     }
 
     /// The encoded ints, keeping the column's validity when it has one.
@@ -402,6 +432,10 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
             return new CascadeStep(partialRoot, List.of(), List.of(slot), d.statsMin(), d.statsMax(), true);
         }
 
+        if (!ctx.excluded().contains(EncodingId.VORTEX_PATCHED_FLOAT)) {
+            return patchedStep(d.expE(), d.expF(), DTypes.I64, d.encodedArr(), validity, d.patchIndices(),
+                    d.patchValues(), PType.F64, values.length, new MinMax(d.statsMin(), d.statsMax()), ctx);
+        }
         PatchBuffers patchBuffers = PatchBuffers.of(Arrays.copyOf(d.patchIndices(), kept), values.length, ctx);
         List<EncodedBuffer> buffers = new ArrayList<>();
         EncodeNode[] patchNodes = patchBuffers.append(Arrays.copyOf(d.patchValues(), kept), PType.F64, buffers, ctx);
@@ -575,6 +609,10 @@ public final class AlpEncodingEncoder implements EncodingEncoder {
             return new CascadeStep(partialRoot, List.of(), List.of(slot), d.statsMin(), d.statsMax(), true);
         }
 
+        if (!ctx.excluded().contains(EncodingId.VORTEX_PATCHED_FLOAT)) {
+            return patchedStep(d.expE(), d.expF(), DTypes.I32, d.encodedArr(), validity, d.patchIndices(),
+                    d.patchValues(), PType.F32, values.length, new MinMax(d.statsMin(), d.statsMax()), ctx);
+        }
         PatchBuffers patchBuffers = PatchBuffers.of(Arrays.copyOf(d.patchIndices(), kept), values.length, ctx);
         List<EncodedBuffer> buffers = new ArrayList<>();
         EncodeNode[] patchNodes = patchBuffers.append(Arrays.copyOf(d.patchValues(), kept), PType.F32, buffers, ctx);

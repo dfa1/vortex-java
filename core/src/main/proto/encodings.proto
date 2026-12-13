@@ -161,6 +161,15 @@ message PatchedMetadata {
   uint32 offset = 3;
 }
 
+// Rust 0.97's `vortex.patched.{bool,integer,float}` metadata (`arrays/patched/vtable/plugin.rs`):
+// the index layout, then the operation, scoped by the wire id (0 = replace).
+message ChunkPatchedMetadata {
+  oneof indices {
+    PatchesMetadata chunk_relative = 1;
+  }
+  optional int32 operation = 2;
+}
+
 message VariantMetadata {
   optional vortex.dtype.DType shredded_dtype = 1;
 }

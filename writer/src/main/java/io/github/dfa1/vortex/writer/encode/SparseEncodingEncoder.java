@@ -7,6 +7,7 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.PTypeIO;
 import io.github.dfa1.vortex.core.proto.ProtoNullValue;
+import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.proto.ProtoPatchesMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoScalarValue;
 import io.github.dfa1.vortex.core.proto.ProtoSparseMetadata;
@@ -196,8 +197,8 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
 
         Object valArr = PrimitiveArrays.fromBitsArray(
                 patchBits.stream().mapToLong(Long::longValue).toArray(), ptype, EncodingId.VORTEX_SPARSE);
-        return cascadeStep(dtype, scalar(ptype, fill), patchIdx.stream().mapToInt(Integer::intValue).toArray(),
-                idxPtype, valArr, stats, ctx);
+        int[] rows = patchIdx.stream().mapToInt(Integer::intValue).toArray();
+        return step(p, scalar(ptype, fill), n, rows, idxPtype, valArr, stats, ctx);
     }
 
     /// Rust 0.97's sparse schemes on a nullable array. A float (only ever null-dominated here), the
@@ -225,8 +226,8 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
             boolean[] allValid = new boolean[idx.length];
             Arrays.fill(allValid, true);
             ProtoScalarValue nullFill = ProtoScalarValue.ofNullValue(ProtoNullValue.NULL_VALUE);
-            return cascadeStep(dtype, nullFill, idx, idxPtype, new NullableData(data.validValues(), allValid),
-                    stats, ctx);
+            return step(dtype, nullFill, n, idx, idxPtype, new NullableData(data.validValues(), allValid), stats,
+                    ctx);
         }
         PType idxPtype = PType.narrowestUnsigned(n);
         Object values = data.values();
@@ -252,8 +253,40 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
             }
         }
         Object patchValues = PrimitiveArrays.fromBitsArray(bits, ptype, EncodingId.VORTEX_SPARSE);
-        return cascadeStep(dtype, scalar(ptype, fill), idx, idxPtype, new NullableData(patchValues, patchValidity),
+        return step(dtype, scalar(ptype, fill), n, idx, idxPtype, new NullableData(patchValues, patchValidity),
                 stats, ctx);
+    }
+
+    /// The sparse step, or Rust 0.97's `SparseScheme::refine`: with `vortex.patched.integer` allowed
+    /// (the `unstable` edition), the integer scheme writes its patches around a constant fill
+    /// instead. Its sample variant, an estimate only, is not refined.
+    private CascadeStep step(DType.Primitive dtype, ProtoScalarValue fill, int n, int[] rows, PType idxPtype,
+                             Object patchValues, MinMax stats, EncodeContext ctx) {
+        if (dtype.ptype().isInteger() && minIndexPType == null
+                && !ctx.excluded().contains(EncodingId.VORTEX_PATCHED_INTEGER)) {
+            return patchedStep(dtype, fill, n, rows, patchValues, stats, ctx);
+        }
+        return cascadeStep(dtype, fill, rows, idxPtype, patchValues, stats, ctx);
+    }
+
+    /// Rust's `encode_patched_constant`: a `vortex.patched.integer` node over a `vortex.constant`
+    /// base of the fill, the patches' positions local to their 1024-row chunk as `u16`, the patch
+    /// values, and per chunk the index of its first patch, narrowed. The values and positions are
+    /// open, barring what sparse's bar; the base and chunk offsets are kept as built.
+    private static CascadeStep patchedStep(DType dtype, ProtoScalarValue fillScalar, int n, int[] rows,
+                                           Object patchValues, MinMax stats, EncodeContext ctx) {
+        ChunkPatches patches = ChunkPatches.of(n, rows);
+        EncodeResult base = EncodeResult.simple(EncodingId.VORTEX_CONSTANT,
+                EncodedBuffer.bytes(MemorySegment.ofArray(fillScalar.encode())));
+        EncodeNode partialRoot = new EncodeNode(EncodingId.VORTEX_PATCHED_INTEGER, patches.metadata(),
+                new EncodeNode[4], new int[0]);
+        List<ChildSlot> slots = List.of(
+                new ChildSlot(dtype, base, 0, Set.of()),
+                new ChildSlot(DTypes.U16, patches.localArray(), 1, POSITIONS_EXCLUDED),
+                new ChildSlot(dtype, patchValues, 2, SELF),
+                new ChildSlot(new DType.Primitive(patches.offsetsPtype(), false), patches.offsets(ctx), 3, Set.of()));
+        return new CascadeStep(partialRoot, List.of(), slots, ZoneMapStats.minOf(stats), ZoneMapStats.maxOf(stats),
+                true);
     }
 
     /// The sparse node with its fill scalar as the one owned buffer and the patch indices and
