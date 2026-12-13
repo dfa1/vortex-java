@@ -123,6 +123,10 @@ public final class ChunkPatchedEncodingDecoder implements EncodingDecoder {
             MemorySegment local = ctx.decodeChildSegment(1, DTypes.U16, count);
             MaskedArray.Unwrapped values = MaskedArray.unwrap(ctx.decodeChild(2, ctx.dtype(), count));
             MemorySegment starts = ctx.decodeChildSegment(3, new DType.Primitive(offsetsPtype, false), chunks);
+            // Rust's children.get checks each child's length; a one-element broadcast passes
+            // decodeChildSegment, so check here, before sizing the rows by the untrusted count
+            requireElements(local, 2, count, "patch positions");
+            requireElements(starts, offsetsPtype.byteSize(), chunks, "chunk offsets");
             long[] rows = rows(local, starts, offsetsPtype, count, chunks, offset);
 
             BoolArray validity = validity(base.validity(), values.validity(), rows);
@@ -188,7 +192,7 @@ public final class ChunkPatchedEncodingDecoder implements EncodingDecoder {
                 long base = (firstChunk + chunk) * CHUNK;
                 int previous = -1;
                 for (long p = start; p < stop; p++) {
-                    int position = Short.toUnsignedInt(local.get(VortexFormat.LE_SHORT, SegmentBroadcast.elementOffset(local, p, 2)));
+                    int position = Short.toUnsignedInt(local.get(VortexFormat.LE_SHORT, p * 2));
                     long row = base + position;
                     if (position <= previous || position >= CHUNK || row < offset || row >= end) {
                         throw fail("patch position " + position + " out of order or range in chunk " + chunk);
@@ -207,9 +211,9 @@ public final class ChunkPatchedEncodingDecoder implements EncodingDecoder {
             MemorySegment out = ctx.arena().allocate(n * elemBytes, elemBytes);
             SegmentBroadcast.broadcastCopy(ctx.materialize(base), out, n, elemBytes);
             MemorySegment patches = ctx.materialize(values);
+            requireElements(patches, elemBytes, rows.length, "patch values");
             for (int p = 0; p < rows.length; p++) {
-                MemorySegment.copy(patches, SegmentBroadcast.elementOffset(patches, p, elemBytes), out,
-                        rows[p] * elemBytes, elemBytes);
+                MemorySegment.copy(patches, (long) p * elemBytes, out, rows[p] * elemBytes, elemBytes);
             }
             return MaterializedArrays.of(ctx.dtype(), ptype, n, out);
         }
@@ -257,13 +261,19 @@ public final class ChunkPatchedEncodingDecoder implements EncodingDecoder {
         }
 
         private static long unsigned(MemorySegment seg, PType ptype, long i) {
-            long at = SegmentBroadcast.elementOffset(seg, i, ptype.byteSize());
+            long at = i * ptype.byteSize();
             return switch (ptype) {
                 case U8 -> Byte.toUnsignedLong(seg.get(ValueLayout.JAVA_BYTE, at));
                 case U16 -> Short.toUnsignedLong(seg.get(VortexFormat.LE_SHORT, at));
                 case U32 -> Integer.toUnsignedLong(seg.get(VortexFormat.LE_INT, at));
                 default -> seg.get(VortexFormat.LE_LONG, at);
             };
+        }
+
+        private void requireElements(MemorySegment seg, int elemBytes, long count, String role) {
+            if (seg.byteSize() < count * elemBytes) {
+                throw fail(role + " hold " + seg.byteSize() / elemBytes + " element(s), " + count + " declared");
+            }
         }
 
         private VortexException fail(String message) {

@@ -70,10 +70,10 @@ class ChunkPatchedEncodingDecoderTest {
     }
 
     @Test
-    void integer_oneElementPositions_readAsABroadcast() {
-        // Given — one patch at the start of each of three chunks, every local position 0, stored as
-        // a single element: decodeChildSegment admits a one-element child as a broadcast, so the
-        // positions must be read through it rather than indexed past its end
+    void integer_oneElementPositions_throwsVortexException() {
+        // Given — three patches whose positions child holds one element: decodeChildSegment admits
+        // it as a broadcast, but Rust checks a child's length, and the row array must not be sized
+        // by a count no child backs (a tiny file could claim hundreds of millions of patches)
         int n = 3000;
         MemorySegment zero = TestSegments.leShorts((short) 0);
         MemorySegment starts = MemorySegment.ofArray(new byte[]{0, 1, 2});
@@ -87,14 +87,10 @@ class ChunkPatchedEncodingDecoderTest {
                 new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{2}),
                 new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{3})}, new int[0]);
 
-        // When
-        IntArray result = (IntArray) INTEGER.decode(
-                new DecodeContext(node, DTypes.I32, n, segments, REGISTRY, Arena.ofAuto()));
-
-        // Then
-        assertThat(result.getInt(0)).isEqualTo(1);
-        assertThat(result.getInt(1024)).isEqualTo(2);
-        assertThat(result.getInt(2048)).isEqualTo(3);
+        // When / Then
+        assertThatThrownBy(() -> INTEGER.decode(
+                new DecodeContext(node, DTypes.I32, n, segments, REGISTRY, Arena.ofAuto())))
+                .isInstanceOf(VortexException.class).hasMessageContaining("patch positions hold 1 element(s)");
     }
 
     @Test
