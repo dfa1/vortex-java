@@ -2,8 +2,10 @@ package io.github.dfa1.vortex.writer.encode;
 
 import io.github.dfa1.vortex.core.model.EncodingId;
 
-/// Where in a write the compressor is, for its JFR events: the column and segment being encoded
-/// and the cascade path down to the array in hand, as Rust's `ctx.cascade_path()`.
+/// Where in a write the compressor is: the column and segment being encoded, for its JFR events,
+/// and the cascade path down to the array in hand, as Rust's `ctx.cascade_path()`. The path also
+/// decides pull rules scoped to the direct parent (Rust's `AncestorScope::DirectParent`, delta on a
+/// dictionary's codes), so every descent into a child records its step.
 ///
 /// The path is a linked list so deriving a child costs one allocation; it is rendered to a string
 /// only when an event is committed.
