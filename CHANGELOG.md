@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `JdbcImporter` imports an `ARRAY` column of numbers, booleans or strings as a list. ([#898](https://github.com/dfa1/vortex-java/issues/898))
 - Reads Rust 0.97's `vortex.patched.bool`, `.integer` and `.float`, and with the unstable edition writes integer sparse columns and ALP exceptions as them, as vortex 0.97 does. ([#891](https://github.com/dfa1/vortex-java/pull/891))
 
 ### Changed

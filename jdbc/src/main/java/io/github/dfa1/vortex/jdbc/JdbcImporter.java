@@ -5,6 +5,8 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteSummary;
+import io.github.dfa1.vortex.writer.encode.ListData;
+import io.github.dfa1.vortex.writer.encode.NullableData;
 
 import io.github.dfa1.vortex.core.model.ExtensionId;
 
@@ -29,8 +31,9 @@ import java.util.UUID;
 
 /// Reads rows from a JDBC [ResultSet] and writes a Vortex file.
 ///
-/// The schema is derived from [ResultSetMetaData] — no type inference is needed.
-/// SQL NULL values are mapped to `0`, `0.0`, `false`, or `""` depending on column type.
+/// The schema is derived from [ResultSetMetaData] — no type inference is needed. An `ARRAY` column
+/// becomes a list, its element type read off the column's type name (`INTEGER ARRAY`, as Calcite
+/// writes it). A SQL `NULL` is a null row of a nullable column, an array's `NULL` element a null element.
 /// Use [JdbcImportOptions#withFetchSize] to control driver-side streaming for large tables.
 public final class JdbcImporter {
 
@@ -157,6 +160,7 @@ public final class JdbcImporter {
         return switch (dt) {
             case DType.Primitive p -> p.nullable();
             case DType.Utf8(var nullable) -> nullable;
+            case DType.List l -> l.nullable();
             default -> false;
         };
     }
@@ -182,6 +186,8 @@ public final class JdbcImporter {
             // Extension columns buffer as domain-typed lists; VortexWriter.writeChunk
             // auto-routes Collection<DomainT> through the matching extension impl.
             case DType.Extension _ -> new ArrayList<>(size);
+            // a list column buffers each row's elements, boxed, until the chunk becomes ListData
+            case DType.List _ -> new ArrayList<Object[]>(size);
             default -> throw new UnsupportedOperationException("unsupported dtype: " + dtype);
         };
     }
@@ -211,6 +217,10 @@ public final class JdbcImporter {
             // NULL → empty string placeholder; validity bit records the actual null
             ((String[]) buffer)[rowIdx] = val != null ? val : "";
             return val == null;
+        } else if (dtype instanceof DType.List) {
+            java.sql.Array array = rs.getArray(colIdx);
+            ((List<Object[]>) buffer).add(array == null ? new Object[0] : elements(array.getArray()));
+            return array == null;
         } else if (dtype instanceof DType.Extension ext) {
             fillExtensionCell((List<Object>) buffer, rs, colIdx, ext);
             // Extensions track their own nulls in the Collection buffer.
@@ -251,6 +261,54 @@ public final class JdbcImporter {
         }
     }
 
+    /// An array's elements, boxed: a driver may hand back a primitive array (`int[]`) or an `Object[]`.
+    private static Object[] elements(Object array) {
+        if (array instanceof Object[] objects) {
+            return objects;
+        }
+        Object[] boxed = new Object[java.lang.reflect.Array.getLength(array)];
+        for (int i = 0; i < boxed.length; i++) {
+            boxed[i] = java.lang.reflect.Array.get(array, i);
+        }
+        return boxed;
+    }
+
+    /// A chunk of list rows as [ListData]: their elements concatenated, and each row's range of them.
+    private static ListData listData(DType.List dtype, List<Object[]> rows) {
+        long[] offsets = new long[rows.size() + 1];
+        List<Object> flat = new ArrayList<>();
+        for (int r = 0; r < rows.size(); r++) {
+            flat.addAll(Arrays.asList(rows.get(r)));
+            offsets[r + 1] = flat.size();
+        }
+        return new ListData(elementData(dtype.elementType(), flat), offsets, rows.size());
+    }
+
+    /// Boxed elements as the carrier of their dtype, a `NULL` element a null in its validity.
+    private static Object elementData(DType element, List<Object> values) {
+        int n = values.size();
+        boolean[] validity = new boolean[n];
+        boolean anyNull = false;
+        Object data = allocateBuffer(element, n);
+        for (int i = 0; i < n; i++) {
+            Object v = values.get(i);
+            validity[i] = v != null;
+            anyNull |= v == null;
+            switch (data) {
+                case long[] a -> a[i] = v == null ? 0L : ((Number) v).longValue();
+                case int[] a -> a[i] = v == null ? 0 : ((Number) v).intValue();
+                case short[] a -> a[i] = v == null ? 0 : ((Number) v).shortValue();
+                case byte[] a -> a[i] = v == null ? 0 : ((Number) v).byteValue();
+                case double[] a -> a[i] = v == null ? 0.0 : ((Number) v).doubleValue();
+                case float[] a -> a[i] = v == null ? 0.0f : ((Number) v).floatValue();
+                case boolean[] a -> a[i] = v != null && (Boolean) v;
+                case String[] a -> a[i] = v == null ? "" : v.toString();
+                default -> throw new UnsupportedOperationException("unsupported SQL array element type: " + element);
+            }
+        }
+        return anyNull ? new NullableData(data, validity) : data;
+    }
+
     private static UUID toUuid(Object raw) {
         // Driver representations vary: PostgreSQL returns java.util.UUID, H2 returns
         // UUID for native UUID columns but byte[16] for BINARY(16), other drivers fall
@@ -277,18 +335,21 @@ public final class JdbcImporter {
                 "unsupported JDBC UUID representation: " + (raw == null ? "null" : raw.getClass().getName()));
     }
 
+    @SuppressWarnings("unchecked") // a list column's buffer holds Object[] rows, by allocateBuffer
     private static Map<ColumnName, Object> toChunkMap(DType.Struct schema, Object[] buffers,
             boolean[][] validity, boolean[] anyNull, int rows) {
         List<ColumnName> names = schema.fieldNames();
         Map<ColumnName, Object> chunk = new LinkedHashMap<>();
         for (int c = 0; c < names.size(); c++) {
             Object trimmed = trimBuffer(buffers[c], rows);
+            if (schema.fieldTypes().get(c) instanceof DType.List list) {
+                trimmed = listData(list, (List<Object[]>) trimmed);
+            }
             if (validity[c] != null && anyNull[c]) {
                 boolean[] trimmedValidity = rows == validity[c].length
                         ? validity[c]
                         : Arrays.copyOf(validity[c], rows);
-                chunk.put(names.get(c),
-                        new io.github.dfa1.vortex.writer.encode.NullableData(trimmed, trimmedValidity));
+                chunk.put(names.get(c), new NullableData(trimmed, trimmedValidity));
             } else {
                 chunk.put(names.get(c), trimmed);
             }

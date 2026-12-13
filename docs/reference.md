@@ -680,7 +680,10 @@ Reads rows from a JDBC `ResultSet` and writes a Vortex file. The schema is deriv
 placeholder plus a validity bit (`0`, `0.0`, `false`, `""`); `vortex.date`/`vortex.time`/
 `vortex.timestamp`/`vortex.uuid` columns round-trip through the matching JDBC getter
 (`getDate`/`getTime`/`getTimestamp`/`getObject`, the last handling `java.util.UUID`, `byte[16]`, and
-36-char string driver representations).
+36-char string driver representations). An `ARRAY` column of a number, boolean or string type becomes a nullable
+list of nullable elements, the element type read off the column's type name (`INTEGER ARRAY` as Calcite writes it,
+`CHARACTER VARYING ARRAY` as H2 does), since result-set metadata names none; a nested array or a `STRUCT` column is
+refused.
 
 | Method                                                       | Notes                                            |
 |-----------------------------------------------------------------|----------------------------------------------------|
