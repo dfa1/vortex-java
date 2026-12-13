@@ -13,11 +13,15 @@ import org.apache.calcite.linq4j.Enumerator;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
 import java.nio.channels.FileChannel;
@@ -26,6 +30,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -137,6 +142,35 @@ class FilterTranslationTest {
 
         // Then
         assertThat(result).isEmpty();
+    }
+
+    /// SQL compares floats on their DuckDB keys (#896), which Calcite folds to a `BIGINT` when the
+    /// other side is a constant: `x > 1.5` arrives as `VORTEX_FLOAT_KEY(x) > 4609434218613702656`. Read
+    /// back to its float, it must push exactly as the bare comparison does, or every float filter
+    /// would stop pruning zones.
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("keyedComparisons")
+    void keyedComparison_translatesAsTheFloatComparison(SqlOperator op, double constant) {
+        // Given the comparison on keys, its constant side folded, and the bare one
+        RelDataType dbl = REX.getTypeFactory().createSqlType(SqlTypeName.DOUBLE);
+        RexNode column = REX.makeInputRef(dbl, 0);
+        RexNode keyed = REX.makeCall(op, FloatOrder.key(REX, column),
+                REX.makeExactLiteral(BigDecimal.valueOf(FloatOrder.Key.key(constant)), BIGINT));
+        RexNode bare = REX.makeCall(op, column, REX.makeApproxLiteral(new BigDecimal(Double.toString(constant)), dbl));
+        List<ColumnName> names = List.of(ColumnName.of("x"));
+        List<DType> types = List.of(DTypes.F64);
+
+        // When
+        var result = RexFilterTranslator.translateStrict(List.of(keyed), names, types);
+
+        // Then
+        assertThat(result).isPresent().isEqualTo(RexFilterTranslator.translateStrict(List.of(bare), names, types));
+    }
+
+    static Stream<Arguments> keyedComparisons() {
+        return Stream.of(SqlStdOperatorTable.GREATER_THAN, SqlStdOperatorTable.LESS_THAN_OR_EQUAL,
+                        SqlStdOperatorTable.EQUALS, SqlStdOperatorTable.NOT_EQUALS)
+                .flatMap(op -> Stream.of(1.5, -2.25, 0.0, -0.0).map(c -> Arguments.of(op, c)));
     }
 
     private static void assertScan(RexNode predicate, List<Long> expectedIds, long expectedChunks) {
