@@ -4,6 +4,8 @@
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=dfa1_vortex-java&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=dfa1_vortex-java)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=dfa1_vortex-java&metric=coverage)](https://sonarcloud.io/summary/new_code?id=dfa1_vortex-java)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.dfa1.vortex/vortex-reader.svg)](https://central.sonatype.com/artifact/io.github.dfa1.vortex/vortex-reader)
+[![Rust parity](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdfa1%2Fvortex-java%2Fmain%2Fpom.xml&query=%2F%2F*%5Blocal-name()%3D%27vortex-jni.version%27%5D&label=Rust%20parity&prefix=v&color=orange)](docs/compatibility.md)
+[![vortex upstream](https://img.shields.io/github/v/release/vortex-data/vortex?label=vortex%20upstream&color=orange)](https://github.com/vortex-data/vortex/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/license/Apache-2.0)
 
 Pure-Java reader/writer for the [Vortex](https://github.com/vortex-data/vortex) columnar file format.
