@@ -7,31 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-13
+
 ### Added
-- `JdbcImporter` imports an `ARRAY` column of numbers, booleans or strings as a list. ([#898](https://github.com/dfa1/vortex-java/issues/898))
-- Reads Rust 0.97's `vortex.patched.bool`, `.integer` and `.float`, and with the unstable edition writes integer sparse columns and ALP exceptions as them, as vortex 0.97 does. ([#891](https://github.com/dfa1/vortex-java/pull/891))
+- `JdbcImporter` imports `ARRAY` columns as lists. ([#898](https://github.com/dfa1/vortex-java/issues/898))
+- Reads vortex 0.97's `vortex.patched.*` encodings, and writes them with the unstable edition. ([#891](https://github.com/dfa1/vortex-java/pull/891))
 
 ### Changed
-- SQL through the Calcite adapter and `jdbc:vortex:` driver matches names in any case and has PostgreSQL's functions (`repeat`, `lpad`, …), as DuckDB does. ([#897](https://github.com/dfa1/vortex-java/issues/897))
-- Scans decode sparse and ALP-RD float columns in one pass instead of searching their patches on every row, scanning real files up to 1.8× faster. ([#905](https://github.com/dfa1/vortex-java/issues/905))
-- With the preview edition, delta may compress a monotone child below a dictionary's codes, such as run-end's ends, barring itself only directly on the codes, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))
-- Mostly-null text columns weigh sparse with an FSST or OnPair table charged once, not scaled up from the sample, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))
-- Compact writes split a text column's Zstd frames at about 1 MiB of values, so a selective read of wide strings decompresses less, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
-- An array of at most 1024 rows is compared on its own rows with no sampling, its schemes' children sampling as they would on the real write, so short text columns pick OnPair where vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
-- Mostly-null and dominant-value numeric columns pick sparse by its byte size, measured on a sample with its children compressed when over 90% null, and a null fill whenever nulls outnumber the top value, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
-- Validity and boolean columns pick run-end or sparse with their positions priced at the width they are stored in, as vortex 0.97 does, so more mostly-null columns compress their validity. ([#889](https://github.com/dfa1/vortex-java/pull/889))
-- ALP and ALP-RD ignore whatever a nullable float column holds at its null rows when choosing their parameters and exceptions, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
+- The compressor picks sparse, run-end, OnPair, delta and ALP as vortex 0.97 does, and compact writes cut wide text into ~1 MiB Zstd frames. ([#889](https://github.com/dfa1/vortex-java/pull/889), [#890](https://github.com/dfa1/vortex-java/pull/890))
+- Scans of sparse and ALP-RD float columns are up to 1.8× faster. ([#905](https://github.com/dfa1/vortex-java/issues/905))
+- SQL matches names in any case and has PostgreSQL's functions (`repeat`, `lpad`, …), as DuckDB does. ([#897](https://github.com/dfa1/vortex-java/issues/897))
 
 ### Fixed
-- SQL window `MIN`/`MAX` over a float column holding `NaN` returns `NaN`, as DuckDB does and the plain aggregate already did. ([#908](https://github.com/dfa1/vortex-java/issues/908))
-- SQL windows ordered by a float and `WITHIN GROUP (ORDER BY x)` no longer fail on a `NaN` or an infinity, and order them as DuckDB does. ([#909](https://github.com/dfa1/vortex-java/issues/909))
-- SQL comparisons the Calcite adapter does not push into the scan, such as `x = y`, `CASE`, `HAVING` and join conditions, order floats as DuckDB does instead of by IEEE 754. ([#896](https://github.com/dfa1/vortex-java/issues/896))
-- SQL `ORDER BY` a float column holding `NaN` or an infinity no longer fails, and sorts `NaN` last as DuckDB does. ([#895](https://github.com/dfa1/vortex-java/issues/895))
-- SQL `MIN`/`MAX` of a float column answered from its statistics no longer fails on an infinity or turns `-0.0` into `0.0`, nor does `ORDER BY ... LIMIT`. ([#895](https://github.com/dfa1/vortex-java/issues/895))
-- Float filters order a `NaN` by its sign and bits, as Rust's `total_cmp` does: `x < 0.5` keeps a `-NaN` row and `x = NaN` matches only the same bits, and a zone that may hold a `NaN` is no longer pruned on its minimum. ([#902](https://github.com/dfa1/vortex-java/pull/902))
-- SQL `MIN`/`MAX` of a float that ties `-0.0` with `0.0` returns the later of the two, as DuckDB does, not always `-0.0`/`0.0`. ([#902](https://github.com/dfa1/vortex-java/pull/902))
-- SQL through the Calcite adapter and `jdbc:vortex:` driver orders floats as DuckDB does: `NaN` equals itself and sorts above every value, in comparisons with a constant and in `MIN`/`MAX`. ([#894](https://github.com/dfa1/vortex-java/pull/894))
-- The Calcite adapter and `jdbc:vortex:` driver no longer drop `-0.0` rows from `x = 0.0`, `IN` and range filters on float columns. ([#894](https://github.com/dfa1/vortex-java/pull/894))
+- SQL orders floats as DuckDB does in filters, `MIN`/`MAX`, `ORDER BY`, windows, joins and `CASE`, where `NaN`, infinities and `-0.0` gave wrong answers or failed. ([#894](https://github.com/dfa1/vortex-java/pull/894), [#895](https://github.com/dfa1/vortex-java/issues/895), [#896](https://github.com/dfa1/vortex-java/issues/896), [#902](https://github.com/dfa1/vortex-java/pull/902), [#908](https://github.com/dfa1/vortex-java/issues/908), [#909](https://github.com/dfa1/vortex-java/issues/909))
+- Float filters order `NaN` by its sign and bits, as Rust's `total_cmp` does. ([#902](https://github.com/dfa1/vortex-java/pull/902))
 
 ## [0.22.1] — 2026-12-12
 
