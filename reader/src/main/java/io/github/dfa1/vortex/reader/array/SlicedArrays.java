@@ -34,6 +34,21 @@ public final class SlicedArrays {
         return switch (full) {
             // a view of a view reads the array it windows, at the sum of the offsets
             case OffsetView o -> slice(o.inner(), offset + o.offset(), length, dtype);
+            // Patched floats stay themselves over the window, so its bulk decode keeps the fill pass
+            // and patch scatter: an offset view would fall back to a patch search per row (#905).
+            // Patches are found by absolute position, so the window only moves the origin.
+            case LazySparseDoubleArray a -> new LazySparseDoubleArray(dtype, length, a.fillValue(),
+                    a.patchValues(), a.patchIndices(), a.offset() + offset);
+            case LazySparseFloatArray a -> new LazySparseFloatArray(dtype, length, a.fillValue(),
+                    a.patchValues(), a.patchIndices(), a.offset() + offset);
+            case LazyAlpRdDoubleArray a -> new LazyAlpRdDoubleArray(dtype, length, a.dict(), a.rightBitWidth(),
+                    (ShortArray) slice(a.leftArr(), offset, length, a.leftArr().dtype()),
+                    (LongArray) slice(a.rightArr(), offset, length, a.rightArr().dtype()),
+                    a.patchIndices(), a.patchLeftValues(), a.patchOffset() + offset);
+            case LazyAlpRdFloatArray a -> new LazyAlpRdFloatArray(dtype, length, a.dict(), a.rightBitWidth(),
+                    (ShortArray) slice(a.leftArr(), offset, length, a.leftArr().dtype()),
+                    (IntArray) slice(a.rightArr(), offset, length, a.rightArr().dtype()),
+                    a.patchIndices(), a.patchLeftValues(), a.patchOffset() + offset);
             case LongArray a -> new OffsetLongArray(dtype, length, a, offset);
             case IntArray a -> new OffsetIntArray(dtype, length, a, offset);
             case DoubleArray a -> new OffsetDoubleArray(dtype, length, a, offset);
