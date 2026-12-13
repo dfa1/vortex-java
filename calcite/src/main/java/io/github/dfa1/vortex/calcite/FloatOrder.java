@@ -1,6 +1,12 @@
 package io.github.dfa1.vortex.calcite;
 
 import io.github.dfa1.vortex.reader.compute.Compare;
+import org.apache.calcite.adapter.enumerable.EnumerableProject;
+import org.apache.calcite.rel.RelCollation;
+import org.apache.calcite.rel.RelCollations;
+import org.apache.calcite.rel.RelFieldCollation;
+import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
@@ -15,8 +21,13 @@ import org.apache.calcite.sql.type.ReturnTypes;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.validate.SqlUserDefinedFunction;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.IntUnaryOperator;
 
 /// DuckDB's order of floats, which SQL here follows: every `NaN` equals every other and sorts above
 /// every value, `+Infinity` included, and `-0.0` equals `0.0`. Calcite's own operators follow IEEE 754
@@ -60,6 +71,73 @@ final class FloatOrder {
                     node);
         }
         return rex.makeCall(KEY, value);
+    }
+
+    /// The float columns `collations` order by, each with the index of the key column that
+    /// [#withKeys(RexBuilder, RelNode, Map)] appends after the `rowType`'s columns, in first-seen order.
+    ///
+    /// @param rowType    the row type the collations index
+    /// @param collations the orders to key
+    /// @return float column to key column, empty when none orders by a float
+    static Map<Integer, Integer> keyColumns(RelDataType rowType, Iterable<RelCollation> collations) {
+        Map<Integer, Integer> keys = new LinkedHashMap<>();
+        for (RelCollation collation : collations) {
+            for (RelFieldCollation c : collation.getFieldCollations()) {
+                if (isFloat(rowType.getFieldList().get(c.getFieldIndex()).getType())) {
+                    keys.putIfAbsent(c.getFieldIndex(), rowType.getFieldCount() + keys.size());
+                }
+            }
+        }
+        return keys;
+    }
+
+    /// `input` with the key of each float column in `keys` appended, or `input` itself when there is none.
+    ///
+    /// @param rex   the builder
+    /// @param input the relational expression to key
+    /// @param keys  float column to key column, from [#keyColumns(RelDataType, Iterable)]
+    /// @return the keyed input
+    static RelNode withKeys(RexBuilder rex, RelNode input, Map<Integer, Integer> keys) {
+        if (keys.isEmpty()) {
+            return input;
+        }
+        List<RexNode> keyed = new ArrayList<>(rex.identityProjects(input.getRowType()));
+        keys.keySet().forEach(column -> keyed.add(key(rex, rex.makeInputRef(input, column))));
+        return LogicalProject.create(input, List.of(), keyed, (List<String>) null, Set.of());
+    }
+
+    /// `collation` ordering each float column by its key column instead.
+    ///
+    /// @param collation the order
+    /// @param keys      float column to key column
+    /// @return the keyed order
+    static RelCollation rekey(RelCollation collation, Map<Integer, Integer> keys) {
+        List<RelFieldCollation> order = new ArrayList<>();
+        for (RelFieldCollation c : collation.getFieldCollations()) {
+            Integer key = keys.get(c.getFieldIndex());
+            order.add(key == null ? c : c.withFieldIndex(key));
+        }
+        return RelCollations.of(order);
+    }
+
+    /// The `rowType` the plan expects over `converted`: field `i` read from `source(i)` and cast back
+    /// to its type, or `converted` itself when that changes nothing.
+    ///
+    /// @param rex       the builder
+    /// @param converted the rewritten relational expression
+    /// @param rowType   the row type the plan expects
+    /// @param source    the field of `converted` each expected field comes from
+    /// @return the projection, or `converted`
+    static RelNode castBack(RexBuilder rex, RelNode converted, RelDataType rowType, IntUnaryOperator source) {
+        List<RexNode> projects = new ArrayList<>();
+        boolean identity = converted.getRowType().getFieldCount() == rowType.getFieldCount();
+        for (int i = 0; i < rowType.getFieldCount(); i++) {
+            RexNode ref = rex.makeInputRef(converted, source.applyAsInt(i));
+            RelDataType type = rowType.getFieldList().get(i).getType();
+            identity &= source.applyAsInt(i) == i && ref.getType().equals(type);
+            projects.add(ref.getType().equals(type) ? ref : rex.makeAbstractCast(type, ref, false));
+        }
+        return identity ? converted : EnumerableProject.create(converted, projects, rowType);
     }
 
     /// Rewrites each comparison of two floats in `node` to compare their keys.

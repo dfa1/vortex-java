@@ -1,23 +1,17 @@
 package io.github.dfa1.vortex.calcite;
 
-import org.apache.calcite.adapter.enumerable.EnumerableProject;
 import org.apache.calcite.adapter.enumerable.EnumerableRules;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptRuleCall;
-import org.apache.calcite.rel.RelCollations;
-import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.logical.LogicalAggregate;
-import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
-import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
-import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.schema.impl.AggregateFunctionImpl;
 import org.apache.calcite.sql.SqlAggFunction;
 import org.apache.calcite.sql.SqlIdentifier;
@@ -30,10 +24,8 @@ import org.apache.calcite.sql.validate.SqlUserDefinedAggFunction;
 import org.apache.calcite.util.Optionality;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /// `MIN`/`MAX` of a float as DuckDB computes them: `NaN` above every value, so `MAX` is `NaN` when
 /// any value is and `MIN` when all are. Calcite's own compare with `<`/`>`, which `NaN` never
@@ -41,8 +33,9 @@ import java.util.Set;
 /// is converted to its enumerable form with such calls swapped for aggregates ordering by
 /// [Double#compare(double, double)], the total order the pushed filters use, then cast back to the
 /// original type. Done in the conversion, replacing Calcite's two aggregate converter rules, rather
-/// than as a logical rewrite, which would only add an alternative the planner may pass over. The
-/// statistics push-down ([VortexAggregatePushDownRule]) still answers a column proven to hold no `NaN`.
+/// than as a logical rewrite: that would only add an alternative the planner may pass over, miss the
+/// aggregates the planner makes itself, and hide `MIN`/`MAX` from the statistics push-down
+/// ([VortexAggregatePushDownRule]), which still answers a column proven to hold no `NaN`.
 // Same justification as VortexAggregatePushDownRule: the classic operand() constructor is deprecated
 // but needs no Immutables-annotated Config, which ConverterRule's would drag into the compile.
 @SuppressWarnings("deprecation")
@@ -91,57 +84,50 @@ final class VortexFloatExtremesRule extends RelOptRule {
         }
     }
 
-    /// The total-order aggregate standing in for a float `MIN` or `MAX`.
+    /// The total-order aggregate standing in for an aggregate of `kind` over `operands`: `MIN`/`MAX` of
+    /// one float. A window's `MIN`/`MAX` ([VortexFloatWindowRule]) takes it too.
     ///
-    /// @param kind [SqlKind#MIN] or [SqlKind#MAX]
-    /// @return the aggregate ordering by [FloatOrder.Key]
-    static SqlAggFunction totalOrder(SqlKind kind) {
-        return kind == SqlKind.MIN ? TOTAL_MIN : TOTAL_MAX;
+    /// @param kind     the aggregate's kind
+    /// @param operands the types of its operands
+    /// @return the aggregate ordering by [FloatOrder.Key], or `null` when the call keeps its own
+    static SqlAggFunction totalOrder(SqlKind kind, List<RelDataType> operands) {
+        if (operands.size() != 1 || !FloatOrder.isFloat(operands.getFirst())) {
+            return null;
+        }
+        return switch (kind) {
+            case MIN -> TOTAL_MIN;
+            case MAX -> TOTAL_MAX;
+            default -> null;
+        };
+    }
+
+    /// The type [#totalOrder(SqlKind, List)]'s aggregates return.
+    ///
+    /// @param types the type factory
+    /// @return a nullable `DOUBLE`
+    static RelDataType totalOrderType(RelDataTypeFactory types) {
+        return types.createTypeWithNullability(types.createSqlType(SqlTypeName.DOUBLE), true);
     }
 
     private RelNode convert(LogicalAggregate aggregate) {
         RexBuilder rex = aggregate.getCluster().getRexBuilder();
-        RelNode original = aggregate.getInput();
-        List<RelDataTypeField> inputFields = original.getRowType().getFieldList();
         // an aggregate's own float ordering (WITHIN GROUP) sorts on a key column appended to its input,
         // as Calcite's comparator fails on a NaN or an infinity (#909)
-        Map<Integer, Integer> keyColumns = new LinkedHashMap<>();
-        for (AggregateCall agg : aggregate.getAggCallList()) {
-            for (RelFieldCollation c : agg.collation.getFieldCollations()) {
-                if (FloatOrder.isFloat(inputFields.get(c.getFieldIndex()).getType())) {
-                    keyColumns.putIfAbsent(c.getFieldIndex(), inputFields.size() + keyColumns.size());
-                }
-            }
-        }
-        RelNode input = original;
-        if (!keyColumns.isEmpty()) {
-            List<RexNode> keyed = new ArrayList<>(rex.identityProjects(original.getRowType()));
-            keyColumns.keySet().forEach(column -> keyed.add(FloatOrder.key(rex, rex.makeInputRef(original, column))));
-            input = LogicalProject.create(original, List.of(), keyed, (List<String>) null, Set.of());
-        }
-        RelDataTypeFactory types = aggregate.getCluster().getTypeFactory();
-        RelDataType nullableDouble = types.createTypeWithNullability(types.createSqlType(SqlTypeName.DOUBLE), true);
+        Map<Integer, Integer> keys = FloatOrder.keyColumns(aggregate.getInput().getRowType(),
+                aggregate.getAggCallList().stream().map(a -> a.collation).toList());
+        RelNode input = FloatOrder.withKeys(rex, aggregate.getInput(), keys);
         List<AggregateCall> calls = new ArrayList<>();
         for (AggregateCall call : aggregate.getAggCallList()) {
-            AggregateCall agg = call;
-            if (!keyColumns.isEmpty()) {
-                List<RelFieldCollation> order = new ArrayList<>();
-                for (RelFieldCollation c : agg.collation.getFieldCollations()) {
-                    Integer key = keyColumns.get(c.getFieldIndex());
-                    order.add(key == null ? c : c.withFieldIndex(key));
-                }
-                agg = agg.withCollation(RelCollations.of(order));
+            AggregateCall agg = call.withCollation(FloatOrder.rekey(call.collation, keys));
+            SqlAggFunction totalOrder = totalOrder(agg.getAggregation().getKind(),
+                    agg.getArgList().stream().map(i -> input.getRowType().getFieldList().get(i).getType()).toList());
+            if (totalOrder != null) {
+                agg = AggregateCall.create(totalOrder, agg.isDistinct(), agg.getArgList(), agg.filterArg, input,
+                        totalOrderType(aggregate.getCluster().getTypeFactory()), agg.getName());
             }
-            SqlKind kind = agg.getAggregation().getKind();
-            if ((kind == SqlKind.MIN || kind == SqlKind.MAX) && agg.getArgList().size() == 1
-                    && FloatOrder.isFloat(input.getRowType().getFieldList().get(agg.getArgList().getFirst()).getType())) {
-                calls.add(AggregateCall.create(totalOrder(kind), agg.isDistinct(),
-                        agg.getArgList(), agg.filterArg, input, nullableDouble, agg.getName()));
-            } else {
-                calls.add(agg);
-            }
+            calls.add(agg);
         }
-        if (input == original && calls.equals(aggregate.getAggCallList())) {
+        if (keys.isEmpty() && calls.equals(aggregate.getAggCallList())) {
             return delegate.convert(aggregate);
         }
         RelNode converted = delegate.convert(aggregate.copy(aggregate.getTraitSet(), input, aggregate.getGroupSet(),
@@ -150,14 +136,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
             return null;
         }
         // the aggregates return a nullable DOUBLE: cast each back to the type the plan expects
-        List<RexNode> projects = new ArrayList<>();
-        List<RelDataTypeField> fields = aggregate.getRowType().getFieldList();
-        for (int i = 0; i < fields.size(); i++) {
-            RexNode ref = rex.makeInputRef(converted, i);
-            RelDataType type = fields.get(i).getType();
-            projects.add(ref.getType().equals(type) ? ref : rex.makeAbstractCast(type, ref, false));
-        }
-        return EnumerableProject.create(converted, projects, aggregate.getRowType());
+        return FloatOrder.castBack(rex, converted, aggregate.getRowType(), i -> i);
     }
 
     /// `value` when it orders on the `sign` side of `acc` or ties with it, else `acc`; `null` ignored.

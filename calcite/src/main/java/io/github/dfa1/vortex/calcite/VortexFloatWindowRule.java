@@ -1,19 +1,15 @@
 package io.github.dfa1.vortex.calcite;
 
-import org.apache.calcite.adapter.enumerable.EnumerableProject;
 import org.apache.calcite.adapter.enumerable.EnumerableRules;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptRuleCall;
-import org.apache.calcite.rel.RelCollations;
-import org.apache.calcite.rel.RelFieldCollation;
+import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.Window;
-import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.logical.LogicalWindow;
-import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
@@ -23,14 +19,10 @@ import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexWindowBound;
 import org.apache.calcite.rex.RexWindowBounds;
 import org.apache.calcite.sql.SqlAggFunction;
-import org.apache.calcite.sql.SqlKind;
-import org.apache.calcite.sql.type.SqlTypeName;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /// Windows over floats as DuckDB computes them: a window `MIN`/`MAX` takes `NaN` as the largest value
 /// (#908), and a window ordered by a float holding `NaN` or an infinity answers instead of failing in
@@ -73,92 +65,70 @@ final class VortexFloatWindowRule extends RelOptRule {
 
     private static RelNode convert(LogicalWindow window) {
         RelNode input = window.getInput();
-        List<RelDataTypeField> fields = input.getRowType().getFieldList();
-        int width = fields.size();
-        // the float order keys to key, in first-seen order: each gets a column after the input's
-        Map<Integer, Integer> keyColumns = new LinkedHashMap<>();
-        boolean extremes = false;
-        for (Window.Group group : window.groups) {
-            if (keysOrder(group)) {
-                for (RelFieldCollation c : group.orderKeys.getFieldCollations()) {
-                    if (FloatOrder.isFloat(fields.get(c.getFieldIndex()).getType())) {
-                        keyColumns.putIfAbsent(c.getFieldIndex(), width + keyColumns.size());
-                    }
-                }
-            }
-            extremes |= group.aggCalls.stream().anyMatch(a -> isFloatExtreme(a));
-        }
-        if (keyColumns.isEmpty() && !extremes) {
+        int width = input.getRowType().getFieldCount();
+        Map<Integer, Integer> keys = FloatOrder.keyColumns(input.getRowType(),
+                window.groups.stream().filter(VortexFloatWindowRule::keysOrder).map(g -> g.orderKeys).toList());
+        boolean extremes = window.groups.stream().flatMap(g -> g.aggCalls.stream())
+                .anyMatch(a -> totalOrder(a) != null);
+        if (keys.isEmpty() && !extremes) {
             return CALCITE_WINDOW.convert(window);
         }
         RexBuilder rex = window.getCluster().getRexBuilder();
-        RelDataTypeFactory types = window.getCluster().getTypeFactory();
-        List<RexNode> keyed = new ArrayList<>(rex.identityProjects(input.getRowType()));
-        keyColumns.keySet().forEach(column -> keyed.add(FloatOrder.key(rex, rex.makeInputRef(input, column))));
-        RelNode keyedInput = LogicalProject.create(input, List.of(), keyed, (List<String>) null, Set.of());
+        RelNode keyedInput = FloatOrder.withKeys(rex, input, keys);
         // a constant is an input ref past the input's columns, so the key columns shift it
-        int shift = keyColumns.size();
+        int shift = keys.size();
         RexShuttle shiftConstants = new RexShuttle() {
             @Override
             public RexNode visitInputRef(RexInputRef ref) {
                 return ref.getIndex() < width ? ref : new RexInputRef(ref.getIndex() + shift, ref.getType());
             }
         };
-        RelDataType nullableDouble = types.createTypeWithNullability(
-                types.createSqlType(SqlTypeName.DOUBLE), true);
-        List<Window.Group> groups = new ArrayList<>();
+        RelDataTypeFactory types = window.getCluster().getTypeFactory();
         RelDataTypeFactory.Builder rowType = types.builder().addAll(keyedInput.getRowType().getFieldList());
-        int aggField = width;
+        List<RelDataTypeField> aggFields = window.getRowType().getFieldList().subList(width, window.getRowType().getFieldCount());
+        List<Window.Group> groups = new ArrayList<>();
+        int aggField = 0;
         for (Window.Group group : window.groups) {
-            List<RelFieldCollation> order = new ArrayList<>();
-            for (RelFieldCollation c : group.orderKeys.getFieldCollations()) {
-                Integer key = keysOrder(group) ? keyColumns.get(c.getFieldIndex()) : null;
-                order.add(key == null ? c : c.withFieldIndex(key));
-            }
             List<Window.RexWinAggCall> calls = new ArrayList<>();
             for (Window.RexWinAggCall a : group.aggCalls) {
-                List<RexNode> operands = shiftConstants.apply(a.getOperands());
-                Window.RexWinAggCall shifted;
-                if (isFloatExtreme(a)) {
-                    shifted = new Window.RexWinAggCall(a.getParserPosition(),
-                            VortexFloatExtremesRule.totalOrder(a.getKind()), nullableDouble, operands, a.ordinal,
-                            a.distinct, a.ignoreNulls);
-                } else {
-                    shifted = new Window.RexWinAggCall(a.getParserPosition(), (SqlAggFunction) a.getOperator(), a.getType(),
-                            operands, a.ordinal, a.distinct, a.ignoreNulls);
-                }
-                calls.add(shifted);
-                rowType.add(window.getRowType().getFieldList().get(aggField++).getName(), shifted.getType());
+                Window.RexWinAggCall call = rewrite(a, shiftConstants.apply(a.getOperands()), types);
+                calls.add(call);
+                rowType.add(aggFields.get(aggField++).getName(), call.getType());
             }
+            RelCollation order = keysOrder(group) ? FloatOrder.rekey(group.orderKeys, keys) : group.orderKeys;
             groups.add(new Window.Group(group.keys, group.isRows, shift(group.lowerBound, shiftConstants),
-                    shift(group.upperBound, shiftConstants), group.exclude, RelCollations.of(order), calls));
+                    shift(group.upperBound, shiftConstants), group.exclude, order, calls));
         }
-        LogicalWindow keyedWindow = LogicalWindow.create(window.getTraitSet(), keyedInput, window.getConstants(),
-                rowType.build(), groups);
-        RelNode converted = CALCITE_WINDOW.convert(keyedWindow);
+        RelNode converted = CALCITE_WINDOW.convert(LogicalWindow.create(window.getTraitSet(), keyedInput,
+                window.getConstants(), rowType.build(), groups));
         if (converted == null) {
             return null;
         }
-        // the input's columns, then each aggregate cast back to the type the plan expects
-        List<RexNode> projects = new ArrayList<>();
-        List<RelDataTypeField> outFields = window.getRowType().getFieldList();
-        for (int i = 0; i < outFields.size(); i++) {
-            RexNode ref = rex.makeInputRef(converted, i < width ? i : i + shift);
-            RelDataType type = outFields.get(i).getType();
-            projects.add(ref.getType().equals(type) ? ref : rex.makeAbstractCast(type, ref, false));
+        // the input's columns, then each aggregate past the keys, cast back to the type the plan expects
+        return FloatOrder.castBack(rex, converted, window.getRowType(), i -> i < width ? i : i + shift);
+    }
+
+    /// `call` over `operands`, a float `MIN`/`MAX` taking the total-order aggregate.
+    private static Window.RexWinAggCall rewrite(Window.RexWinAggCall call, List<RexNode> operands,
+                                                RelDataTypeFactory types) {
+        SqlAggFunction totalOrder = totalOrder(call);
+        if (totalOrder == null) {
+            return new Window.RexWinAggCall(call.getParserPosition(), (SqlAggFunction) call.getOperator(),
+                    call.getType(), operands, call.ordinal, call.distinct, call.ignoreNulls);
         }
-        return EnumerableProject.create(converted, projects, window.getRowType());
+        return new Window.RexWinAggCall(call.getParserPosition(), totalOrder,
+                VortexFloatExtremesRule.totalOrderType(types), operands, call.ordinal, call.distinct, call.ignoreNulls);
+    }
+
+    private static SqlAggFunction totalOrder(Window.RexWinAggCall call) {
+        return VortexFloatExtremesRule.totalOrder(call.getKind(),
+                call.getOperands().stream().map(RexNode::getType).toList());
     }
 
     /// Whether a group may order by keys: a `RANGE` frame with an offset is arithmetic on its order
     /// key, which a key would not keep.
     private static boolean keysOrder(Window.Group group) {
         return group.isRows || group.lowerBound.getOffset() == null && group.upperBound.getOffset() == null;
-    }
-
-    private static boolean isFloatExtreme(Window.RexWinAggCall call) {
-        return (call.getKind() == SqlKind.MIN || call.getKind() == SqlKind.MAX) && call.getOperands().size() == 1
-                && FloatOrder.isFloat(call.getOperands().getFirst().getType());
     }
 
     private static RexWindowBound shift(RexWindowBound bound, RexShuttle shuttle) {
