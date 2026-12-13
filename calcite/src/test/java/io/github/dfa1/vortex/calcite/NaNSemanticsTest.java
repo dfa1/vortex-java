@@ -27,11 +27,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// nothing, skipped by `MIN`/`MAX`); Rust's `1_aggregates_edge_cases_floats.slt` caught the
 /// difference.
 ///
-/// `nan` holds `NaN, 1, 2` and `allnan` only `NaN`. `zoned` holds `1, 2` then `NaN, 3` in two
+/// `nan` holds `NaN, 1, 2`, `negnan` `-NaN, 1, 2` and `allnan` only `NaN`. `zoned` holds `1, 2` then `NaN, 3` in two
 /// zones: the second's max statistic is 3, as min/max skip `NaN`, so `x > 5` must not prune it.
 class NaNSemanticsTest {
 
     private static final ColumnName X = ColumnName.of("x");
+    // javac may fold -Double.NaN to the canonical NaN: spell the sign bit out
+    private static final double NEG_NAN = Double.longBitsToDouble(0xfff8_0000_0000_0000L);
 
     @TempDir
     static Path tmp;
@@ -43,7 +45,8 @@ class NaNSemanticsTest {
                 "nan", write("nan", new double[]{Double.NaN, 1.0, 2.0}),
                 "allnan", write("allnan", new double[]{Double.NaN, Double.NaN}),
                 "zoned", write("zoned", new double[]{1.0, 2.0}, new double[]{Double.NaN, 3.0}),
-                "real", writeReal());
+                "real", writeReal(),
+                "negnan", write("negnan", new double[]{NEG_NAN, 1.0, 2.0}));
     }
 
     private static Path write(String name, double[]... chunks) throws Exception {
@@ -83,7 +86,19 @@ class NaNSemanticsTest {
             "SELECT MAX(x) FROM vtx.zoned WHERE x > 1.5                   | NaN",
             "SELECT MAX(x) FROM vtx.real                                  | NaN",
             "SELECT MIN(x) FROM vtx.real                                  | 0.1",
-            "SELECT COUNT(*) FROM vtx.real WHERE x = CAST('0.1' AS REAL)  | 1"})
+            "SELECT COUNT(*) FROM vtx.real WHERE x = CAST('0.1' AS REAL)  | 1",
+            // -NaN is NaN to DuckDB; the reader's total order puts it below -Infinity
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x < 0.5                | 0",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x <= 0.0               | 0",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x > 1.0                | 2",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x <> 1.0               | 2",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x = CAST('NaN' AS DOUBLE)  | 1",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x >= CAST('NaN' AS DOUBLE) | 1",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x < CAST('NaN' AS DOUBLE)  | 2",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x <= CAST('NaN' AS DOUBLE) | 3",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x > CAST('NaN' AS DOUBLE)  | 0",
+            "SELECT COUNT(*) FROM vtx.negnan WHERE x <> CAST('NaN' AS DOUBLE) | 2",
+            "SELECT MAX(x) FROM vtx.negnan                                | NaN"})
     void floatsCompareAsDuckDbDoes(String sql, String expected) throws Exception {
         // Given — the files written in write()
 

@@ -1544,7 +1544,7 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
     /// or the outcome is uncertain, so a chunk is skipped only when it provably holds no match. All
     /// ordering routes through [Compare#values(Object, Object, DType)] so the test stays
     /// width-agnostic and unsigned/float-aware, identically to the row-level scan it gates. Floats order
-    /// totally, as in Rust: `-0.0 < 0.0`, `NaN` is the maximum.
+    /// totally, as in Rust: `-0.0 < 0.0`, `-NaN` below `-Infinity`, `NaN` above `+Infinity`.
     ///
     /// @param predicate the value-test bound to the column
     /// @param stats     the column's per-chunk min/max/nullCount statistics
@@ -1652,9 +1652,11 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
             }
         }
         if (ct instanceof DType.Primitive p && p.ptype().isFloating() && stats.mayHoldNaN()) {
-            // Float min/max skip NaN, but filters order floats totally (Rust), where NaN is the
-            // maximum: a chunk that may hold one has a NaN upper bound.
-            max = Double.NaN;
+            // Float min/max skip NaN, but filters order floats totally (Rust), where a NaN sorts
+            // below -inf or above +inf by its sign: a chunk that may hold one has no bound, as Rust
+            // prunes no comparison without proof of no NaN.
+            min = null;
+            max = null;
         }
         return new Bounds(min, max);
     }

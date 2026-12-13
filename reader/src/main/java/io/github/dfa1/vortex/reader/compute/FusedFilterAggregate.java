@@ -856,7 +856,7 @@ final class FusedFilterAggregate {
     }
 
     /// Builds a hoisted double-domain comparison leaf: the predicate lowers once to its operator and
-    /// bounds, compared with [Double#compare(double, double)] like [PrimitiveFilter].
+    /// bounds, compared in total order ([Compare#floats(double, double)]) like [PrimitiveFilter].
     ///
     /// @param data      the unwrapped double-domain filter array
     /// @param validity  the filter validity bitmap, or `null` when every row is valid
