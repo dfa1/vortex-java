@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Mostly-null text columns weigh sparse with an FSST or OnPair table charged once, not scaled up from the sample, as vortex 0.97 does. ([#890](https://github.com/dfa1/vortex-java/pull/890))
 - Compact writes split a text column's Zstd frames at about 1 MiB of values, so a selective read of wide strings decompresses less, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 - An array of at most 1024 rows is compared on its own rows with no sampling, its schemes' children sampling as they would on the real write, so short text columns pick OnPair where vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))
 - Mostly-null and dominant-value numeric columns pick sparse by its byte size, measured on a sample with its children compressed when over 90% null, and a null fill whenever nulls outnumber the top value, as vortex 0.97 does. ([#889](https://github.com/dfa1/vortex-java/pull/889))

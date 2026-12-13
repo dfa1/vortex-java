@@ -410,7 +410,7 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
         return seg;
     }
 
-    /// Rust 0.95's `NullDominatedSparseScheme` for text (`schemes/string/sparse.rs`): a column more
+    /// Rust 0.97's `NullDominatedSparseScheme` for text (`schemes/string/sparse.rs`): a column more
     /// than 90% null keeps only its valid rows, as patches under a null fill, and the other text
     /// schemes compress those values.
     private static final class NullDominatedText {
@@ -442,7 +442,7 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
             }
             long before = CascadingCompressor.viewBytes(nullable, Integer.MAX_VALUE, 0L);
             long values = before - (long) nulls * VIEW_BYTES;
-            long indices = (long) valueCount * PType.narrowestUnsigned(len).byteSize();
+            long indices = (long) valueCount * PType.narrowestUnsigned(len - 1L).byteSize();
             if (ctx.finishedCascading()) {
                 return Estimate.ratio((double) before / (values + indices));
             }
@@ -453,12 +453,21 @@ public final class SparseEncodingEncoder implements EncodingEncoder {
                 }
                 NullableData sample = sampleValues(validRows(nullable));
                 long sampleBefore = CascadingCompressor.viewBytes(sample, Integer.MAX_VALUE, 0L);
-                long sampleAfter = CascadingCompressor.totalBytes(
-                        compressor.encode(dtype, sample, valuesContext(trialCtx)));
+                // A subsample is measured as a sample, so constant detection cannot collapse a
+                // uniform subsample and the string trainers take their sample settings.
+                EncodeContext valuesCtx = valuesContext(trialCtx);
+                if (sample.length() < valueCount) {
+                    valuesCtx = valuesCtx.withSampling();
+                }
+                EncodeResult compressed = compressor.encode(dtype, sample, valuesCtx);
+                long sampleAfter = CascadingCompressor.totalBytes(compressed);
                 if (sampleBefore == 0 || sampleAfter == 0) {
                     return Estimate.SKIP;
                 }
-                double compressedValues = values * (double) sampleAfter / sampleBefore;
+                // A symbol table or token dictionary is paid once for all the values, not scaled
+                // with the sample.
+                long fixed = Math.min(CascadingCompressor.fixedBytes(compressed), sampleAfter);
+                double compressedValues = fixed + values * (double) (sampleAfter - fixed) / sampleBefore;
                 return Estimate.ratio(before / (compressedValues + indices));
             });
         }

@@ -85,6 +85,10 @@ class NullableTextInteropIntegrationTest {
                 shape("unique, 95% null", unique, i -> Math.floorMod(RANDOM[i] >>> 20, 100) < 95),
                 shape("long unique, 95% null", i -> "a longer row that is not inlined " + RANDOM[i],
                         i -> Math.floorMod(RANDOM[i] >>> 20, 100) < 95),
+                // sampled hex: Rust 0.97 charges the trial's FSST symbol table once, not scaled up
+                // with the sample, which picks sparse on this near-tie as vortex-jni does
+                shape("hex, 93% null", i -> Long.toHexString(RANDOM[i]) + Long.toHexString(RANDOM[i] * 31),
+                        i -> Math.floorMod(RANDOM[i] >>> 20, 100) < 93),
                 // a dict layout whose FSST values keep a plain bitmap for their one null entry:
                 // Rust's fsst_compress rebuilds it from the mask, the sparse it compressed to lost
                 shape("unique, 99% null", unique, i -> Math.floorMod(RANDOM[i] >>> 20, 100) < 99),

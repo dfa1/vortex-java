@@ -1389,6 +1389,33 @@ public final class CascadingCompressor {
         return 0;
     }
 
+    /// [#fixedBytes(EncodingEncoder, CascadeStep, long[])] of a finished `result`: the fixed bytes
+    /// of its root, as Rust's `FSSTScheme.fixed_nbytes(..).max(OnPairScheme.fixed_nbytes(..))` on
+    /// a compressed array.
+    static long fixedBytes(EncodeResult result) {
+        EncodeNode root = result.rootNode();
+        List<EncodedBuffer> buffers = result.encodedBuffers();
+        if (root.encodingId().equals(EncodingId.VORTEX_FSST)) {
+            return buffers.get(root.bufferIndices()[0]).data().byteSize()
+                    + buffers.get(root.bufferIndices()[1]).data().byteSize();
+        }
+        if (root.encodingId().equals(EncodingId.VORTEX_ONPAIR)) {
+            return buffers.get(root.bufferIndices()[0]).data().byteSize() + nodeBytes(root.children()[0], buffers);
+        }
+        return 0;
+    }
+
+    private static long nodeBytes(EncodeNode node, List<EncodedBuffer> buffers) {
+        long total = 0;
+        for (int index : node.bufferIndices()) {
+            total += buffers.get(index).data().byteSize();
+        }
+        for (EncodeNode child : node.children()) {
+            total += nodeBytes(child, buffers);
+        }
+        return total;
+    }
+
     /// Rust 0.95's `amortize_fixed_nbytes`: a sample pays its `fixed` bytes only at the share its
     /// `sampleLen` rows make up of the array's `fullLen`, rounded up, so a large table is not
     /// ranked by a cost that vanishes at full size. A sample of the whole array pays them in full.
