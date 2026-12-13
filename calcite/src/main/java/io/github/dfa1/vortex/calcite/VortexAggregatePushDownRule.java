@@ -548,8 +548,7 @@ public final class VortexAggregatePushDownRule extends RelOptRule {
             // a DECIMAL literal is exact: a decimal sum or extreme must not round through a double
             case DECIMAL -> rexBuilder.makeExactLiteral(number instanceof BigDecimal d ? d
                     : new BigDecimal(number.toString()), type);
-            case FLOAT, REAL, DOUBLE ->
-                    rexBuilder.makeApproxLiteral(BigDecimal.valueOf(number.doubleValue()), type);
+            case FLOAT, REAL, DOUBLE -> VortexSortPushDownRule.literal(rexBuilder, number, type);
             default -> null;
         };
     }

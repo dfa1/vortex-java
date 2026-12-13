@@ -50,7 +50,9 @@ class NaNSemanticsTest {
                 "zeros", write("zeros", new double[]{Double.NaN, 0.0, -0.0}),
                 "orezs", write("orezs", new double[]{Double.NaN, -0.0, 0.0}),
                 "mixed", write("mixed", new double[]{1.0, Double.NaN, Double.NEGATIVE_INFINITY, -0.0,
-                        Double.POSITIVE_INFINITY, NEG_NAN, -1.0}));
+                        Double.POSITIVE_INFINITY, NEG_NAN, -1.0}),
+                // no NaN, so the statistics answer MIN/MAX/SUM, as literals
+                "edges", write("edges", new double[]{-0.0, 1.0, Double.POSITIVE_INFINITY}));
     }
 
     private static Path write(String name, double[]... chunks) throws Exception {
@@ -105,7 +107,11 @@ class NaNSemanticsTest {
             "SELECT MAX(x) FROM vtx.negnan                                | NaN",
             // the zeros tie, and DuckDB keeps the later one (the NaN keeps the statistics out of it)
             "SELECT MIN(x) FROM vtx.zeros                                 | -0.0",
-            "SELECT MIN(x) FROM vtx.orezs                                 | 0.0"})
+            "SELECT MIN(x) FROM vtx.orezs                                 | 0.0",
+            "SELECT MIN(x) FROM vtx.edges                                 | -0.0",
+            "SELECT MAX(x) FROM vtx.edges                                 | Infinity",
+            "SELECT SUM(x) FROM vtx.edges                                 | Infinity",
+            "SELECT x FROM vtx.edges ORDER BY x LIMIT 1                   | -0.0"})
     void floatsCompareAsDuckDbDoes(String sql, String expected) throws Exception {
         // Given — the files written in write()
 
@@ -123,6 +129,7 @@ class NaNSemanticsTest {
             "SELECT x FROM vtx.mixed ORDER BY x                | -Infinity;-1.0;-0.0;1.0;Infinity;NaN;NaN",
             "SELECT x FROM vtx.mixed ORDER BY x DESC           | NaN;NaN;Infinity;1.0;-0.0;-1.0;-Infinity",
             "SELECT x FROM vtx.mixed ORDER BY x DESC LIMIT 3   | NaN;NaN;Infinity",
+            "SELECT x FROM vtx.mixed ORDER BY x LIMIT 2 OFFSET 1 | -1.0;-0.0",
             "SELECT x FROM vtx.real ORDER BY x DESC            | NaN;2.0;0.1"})
     void orderByPutsNaNLast(String sql, String expected) throws Exception {
         // Given — the files written in write()

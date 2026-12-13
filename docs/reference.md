@@ -866,7 +866,7 @@ row, reading only the sort keys of a row until it is still among the first `n` a
 chunk. `SELECT DISTINCT` (or a `GROUP BY` with no aggregate) under such a sort keeps the first `n`
 distinct rows the same way instead of hashing every row; rows equal on the sort keys come out in
 the order of their other columns. Both fall back to Calcite's sort when a returned value has no SQL literal of its type (`NaN`,
-an infinity, a string outside Latin-1, binary, `UUID`, nested), and is also capped by the 4,000
+an infinity, `-0.0`, a string outside Latin-1, binary, `UUID`, nested), and is also capped by the 4,000
 literal cells (rows times columns) one compiled `VALUES` can hold, past which Calcite sorts. An
 `ORDER BY` with no `LIMIT` over a table of more than 100,000 rows is read lazily: the first 1,024 rows
 come from a bounded buffer, and a client that reads further triggers another pass for eight times as
