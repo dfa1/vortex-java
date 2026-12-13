@@ -285,6 +285,9 @@ final class RexFilterTranslator {
             return Optional.empty();
         }
         ColumnName col = names.get(ref.getIndex());
+        if (isFloatZero(val)) {
+            return Optional.of(zeroComparison(kind, col, val));
+        }
         Comparable<?> cmp = (Comparable<?>) val;
         return Optional.of(switch (kind) {
             case EQUALS -> ScanFilter.eq(col, val);
@@ -295,6 +298,36 @@ final class RexFilterTranslator {
             case GREATER_THAN_OR_EQUAL -> ScanFilter.gte(col, cmp);
             default -> throw new IllegalStateException("unreachable kind: " + kind);
         });
+    }
+
+    private static boolean isFloatZero(Object val) {
+        return val instanceof Double d && d == 0.0 || val instanceof Float f && f == 0.0f;
+    }
+
+    /// A comparison with a float zero. SQL holds `-0.0 = 0.0`, but a pushed filter compares floats in
+    /// total order, as Rust's do, where `-0.0 < 0.0`: `x = 0.0` would drop a `-0.0` row (Rust's
+    /// `10_floats.slt`). The bounds are widened to take in both zeros: equality covers `[-0.0, 0.0]`,
+    /// a strict bound excludes both, an inclusive one includes both.
+    private static ScanFilter zeroComparison(SqlKind kind, ColumnName col, Object zero) {
+        Comparable<?> neg;
+        Comparable<?> pos;
+        if (zero instanceof Float) {
+            neg = -0.0f;
+            pos = 0.0f;
+        } else {
+            neg = -0.0;
+            pos = 0.0;
+        }
+        return switch (kind) {
+            // gte/lte, not Between: the zone classifier prunes these, and treats Between as unknown
+            case EQUALS -> ScanFilter.and(ScanFilter.gte(col, neg), ScanFilter.lte(col, pos));
+            case NOT_EQUALS -> new ScanFilter.Column(col, new Predicate.Or(new Predicate.Lt(neg), new Predicate.Gt(pos)));
+            case LESS_THAN -> ScanFilter.lt(col, neg);
+            case LESS_THAN_OR_EQUAL -> ScanFilter.lte(col, pos);
+            case GREATER_THAN -> ScanFilter.gt(col, pos);
+            case GREATER_THAN_OR_EQUAL -> ScanFilter.gte(col, neg);
+            default -> throw new IllegalStateException("unreachable kind: " + kind);
+        };
     }
 
     /// The column a comparison operand reads: a bare reference, or one under a `CAST` that widens it
