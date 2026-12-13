@@ -122,6 +122,7 @@ scripts/simd-benchmark.sh                  # auto-vectorized vs Vector API kerne
 scripts/hydrate-raincloud-corpus.sh --max-mb 200   # hydrate real-world conformance corpus (#205), then:
 ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudConformanceIntegrationTest"   # every value against the dataset's parquet sibling
 ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudArrowOracleIntegrationTest"   # every read against vortex-jni through Arrow (#824)
+./mvnw verify -pl integration -am -Dit.test="RustSqlLogicTestIntegrationTest"   # Rust's vortex-sqllogictest corpus through Calcite, java and jni writers (#893)
 java --add-opens java.base/java.nio=ALL-UNNAMED -cp "$(cat integration/target/test-classpath.txt)" scripts/RaincloudCompare.java [slug ...]  # size/speed vs Rust and vortex-jni per slug (classpath: docs/compatibility.md)
 JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw test -pl fuzz -am -Dtest='VortexReaderFuzzTest#scanMalformedFile' -Dsurefire.failIfNoSpecifiedTests=false  # fuzz one target (ADR 0020)
 JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test='WriteReadFuzzIntegrationTest#jniReadsJavaWrite' -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false
@@ -512,6 +513,12 @@ Generated proto records live in `io.github.dfa1.vortex.core.proto`; the runtime 
   Write it first, so it fails without the change. Java-only tests share Java's assumptions;
   cross-checks are what caught unknown extension ids that Rust refuses, absent extension metadata
   that made files unreadable, and `vortex.date` milliseconds read as days (#547).
+- **Rust's SQL logic tests run verbatim** (`RustSqlLogicTestIntegrationTest`, #893): the `.slt`
+  files of `vortex-sqllogictest/slt` at the pinned tag, copied byte for byte to
+  `integration/src/test/resources/slt/rust/`, run through the Calcite adapter with every `COPY` written
+  by vortex-java and again by vortex-jni. A record the SQL layer cannot run goes in `slt/rust/SKIPS`
+  with the reason; a wrong answer is a bug, its record the regression test. On every pin bump, re-copy
+  the files and re-triage `SKIPS`.
 - **Comparing two reads of the same file goes through `ArrowOracle`** (`integration`, #824): it
   scans the file through the Arrow export (#729) and through vortex-jni and asserts the two Arrow
   streams agree, schema and rows alike, so a test states the scan once as a `ScanOptions` instead of
