@@ -816,10 +816,12 @@ In a model, write a Windows path with forward slashes (`C:/data`) or doubled bac
 starts a JSON escape sequence. A model cannot set connection properties, so put `lex=JAVA` in the URL (without it Calcite
 uppercases unquoted names and `vtx.ohlc` is not found). For reserved-word columns such as `close`
 unquoted, also add `parserFactory=org.apache.calcite.sql.parser.babel.SqlBabelParserImpl#FACTORY`;
-[`VortexCalcite`] sets both for you.
+for DuckDB-style names and functions, `caseSensitive=false;fun=standard,postgresql`. [`VortexCalcite`] sets all of them for you.
 
-The connection uses Calcite's `JAVA` lexical policy (case-sensitive identifiers, unquoted case
-preserved) with standard double-quote identifiers, and the **Babel** SQL parser, so a column named after a reserved word — `close`, `open`,
+The connection uses Calcite's `JAVA` lexical policy (unquoted case preserved) with case sensitivity off, so names match in
+any case (`select PRICE` reads `price`, quoted or not) as in DuckDB and PostgreSQL, and two columns differing only by case
+are ambiguous. Calcite's PostgreSQL functions (`repeat`, `lpad`, `string_agg`, …) come on top of the standard ones. It
+uses standard double-quote identifiers, and the **Babel** SQL parser, so a column named after a reserved word — `close`, `open`,
 `value`, `year`, … — is queryable unquoted (`select close, open from vtx.ohlc`). The exception is
 keywords that open a typed literal (`date`, `time`, `timestamp`, `interval`), which stay reserved
 even under Babel and need double quotes: `select "date" from vtx.ohlc`. Back-ticks, which the

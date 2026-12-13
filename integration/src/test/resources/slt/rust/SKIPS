@@ -5,10 +5,6 @@
 # The adapter orders floats as DuckDB does, every NaN above every value; DataFusion orders -NaN below.
 1_aggregates_edge_cases_floats.slt:47 DuckDB semantics: -NaN is NaN, not below 0.5 (DataFusion-only record)
 
-# Calcite's standard library has no repeat or lpad (only its BigQuery/Oracle libraries do)
-3_aggregates_edge_cases_strings.slt:28 Calcite: no repeat/lpad
-3_aggregates_edge_cases_strings.slt:32 reads the file the record above writes
-
 # JdbcImporter imports no ARRAY column, so a list column cannot be written through it yet
 11_int_lists.slt:4 JdbcImporter: no ARRAY import
 11_int_lists.slt:15 reads the file the record above writes
