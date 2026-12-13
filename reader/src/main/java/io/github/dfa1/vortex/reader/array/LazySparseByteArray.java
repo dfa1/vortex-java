@@ -2,6 +2,9 @@ package io.github.dfa1.vortex.reader.array;
 
 import io.github.dfa1.vortex.core.model.DType;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.ValueLayout;
 import java.util.function.LongBinaryOperator;
 
 /// Lazy Sparse-encoded [ByteArray]. See [LazySparseLongArray] for semantics.
@@ -50,5 +53,20 @@ public record LazySparseByteArray(
 
     private int patchInt(long p) {
         return patchValues.getInt(p);
+    }
+
+    /// Writes the fill value to every row, then each in-range patch over it: one pass plus one
+    /// step per patch, as Rust decodes a sparse array, instead of a callback per row.
+    ///
+    /// @param arena allocator for the output segment
+    /// @return a little-endian `i8`/`u8` segment of `length()` elements
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate(length);
+        dst.fill(fillValue);
+        long numPatches = patchValues == null ? 0 : patchValues.length();
+        SparseArrays.forEachPatchInRange(patchIndices, numPatches, offset, offset + length,
+                (p, row) -> dst.set(ValueLayout.JAVA_BYTE, row, patchValues.getByte(p)));
+        return dst;
     }
 }

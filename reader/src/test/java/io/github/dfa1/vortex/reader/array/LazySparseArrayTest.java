@@ -5,11 +5,14 @@ import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.testing.TestSegments;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Random;
 
 import static io.github.dfa1.vortex.core.model.DTypes.BOOL;
 import static io.github.dfa1.vortex.core.model.DTypes.F16;
@@ -475,6 +478,170 @@ class LazySparseArrayTest {
             assertThatThrownBy(() -> sut.fold(0L, java.lang.Long::sum))
                     .isInstanceOf(VortexException.class)
                     .hasMessageContaining("not sorted");
+        }
+    }
+
+    /// The `materialize` overrides write the fill value, then scatter the in-range patches: every
+    /// row must equal what the per-row getter returns, with or without an offset.
+    @Nested
+    class Materialize {
+
+        private static final int LENGTH = 200;
+
+        @ParameterizedTest
+        @ValueSource(longs = {1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L})
+        void integerTypesMatchPerRowGetters(long seed) {
+            // Given — random patches over 300 absolute rows, a window of 200 starting at a random offset
+            Random rnd = new Random(seed);
+            int[] patchAt = randomPatchPositions(rnd, 300);
+            long offset = rnd.nextInt(100);
+            var byteSut = new LazySparseByteArray(I8, LENGTH, (byte) -3, -3, bytes(randomBytes(rnd, patchAt.length)),
+                    ints(patchAt), offset);
+            var shortSut = new LazySparseShortArray(I16, LENGTH, (short) -300, -300,
+                    shorts(randomShorts(rnd, patchAt.length)), ints(patchAt), offset);
+            var intSut = new LazySparseIntArray(I32, LENGTH, -70_000, ints(rnd.ints(patchAt.length).toArray()),
+                    ints(patchAt), offset);
+            var longSut = new LazySparseLongArray(I64, LENGTH, -5_000_000_000L,
+                    longs(rnd.longs(patchAt.length).toArray()), ints(patchAt), offset);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment byteOut = byteSut.materialize(arena);
+                MemorySegment shortOut = shortSut.materialize(arena);
+                MemorySegment intOut = intSut.materialize(arena);
+                MemorySegment longOut = longSut.materialize(arena);
+
+                // Then
+                assertThat(byteOut.byteSize()).isEqualTo(LENGTH);
+                assertThat(shortOut.byteSize()).isEqualTo(LENGTH * 2L);
+                assertThat(intOut.byteSize()).isEqualTo(LENGTH * 4L);
+                assertThat(longOut.byteSize()).isEqualTo(LENGTH * 8L);
+                for (long i = 0; i < LENGTH; i++) {
+                    assertThat(byteOut.get(ValueLayout.JAVA_BYTE, i)).as("byte row %d", i).isEqualTo(byteSut.getByte(i));
+                    assertThat(shortOut.getAtIndex(VortexFormat.LE_SHORT, i)).as("short row %d", i)
+                            .isEqualTo(shortSut.getShort(i));
+                    assertThat(intOut.getAtIndex(VortexFormat.LE_INT, i)).as("int row %d", i).isEqualTo(intSut.getInt(i));
+                    assertThat(longOut.getAtIndex(VortexFormat.LE_LONG, i)).as("long row %d", i)
+                            .isEqualTo(longSut.getLong(i));
+                }
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L})
+        void boolMatchesPerRowGetter(long seed) {
+            // Given — either fill value, random patch values, a length that is not a multiple of 8
+            Random rnd = new Random(seed);
+            int[] patchAt = randomPatchPositions(rnd, 300);
+            boolean[] patchValues = new boolean[patchAt.length];
+            for (int p = 0; p < patchValues.length; p++) {
+                patchValues[p] = rnd.nextBoolean();
+            }
+            long length = LENGTH - 3;
+            var sut = new LazySparseBoolArray(BOOL, length, rnd.nextBoolean(), bools(patchValues), ints(patchAt),
+                    rnd.nextInt(100));
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then
+                assertThat(result.byteSize()).isEqualTo((length + 7) / 8);
+                for (long i = 0; i < length; i++) {
+                    boolean bit = ((result.get(ValueLayout.JAVA_BYTE, i >>> 3) >>> (i & 7)) & 1) != 0;
+                    assertThat(bit).as("row %d", i).isEqualTo(sut.getBoolean(i));
+                }
+            }
+        }
+
+        @Test
+        void boolTrueFillLeavesPaddingBitsClear() {
+            // Given — 10 rows, fill true, row 9 patched to false: bits 10..15 are padding
+            var sut = new LazySparseBoolArray(BOOL, 10, true, bools(false), ints(9), 0L);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then — rows 0..7 set, row 8 set, row 9 cleared, padding clear
+                assertThat(result.get(ValueLayout.JAVA_BYTE, 0)).isEqualTo((byte) 0xFF);
+                assertThat(result.get(ValueLayout.JAVA_BYTE, 1)).isEqualTo((byte) 0b01);
+            }
+        }
+
+        @Test
+        void boolFalseFillSetsOnlyPatchBits() {
+            // Given — 16 rows, fill false, rows 0 and 15 patched to true
+            var sut = new LazySparseBoolArray(BOOL, 16, false, bools(true, true), ints(0, 15), 0L);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then
+                assertThat(result.get(ValueLayout.JAVA_BYTE, 0)).isEqualTo((byte) 0x01);
+                assertThat(result.get(ValueLayout.JAVA_BYTE, 1)).isEqualTo((byte) 0x80);
+            }
+        }
+
+        @Test
+        void emptyArrayMaterializesEmpty() {
+            // Given
+            var sut = new LazySparseIntArray(I32, 0, 7, ints(1), ints(0), 0L);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then
+                assertThat(result.byteSize()).isZero();
+            }
+        }
+
+        @Test
+        void nullPatchesIsAllFill() {
+            // Given — no patch values at all
+            var sut = new LazySparseLongArray(I64, 4, 42L, null, ints(), 0L);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When
+                MemorySegment result = sut.materialize(arena);
+
+                // Then
+                assertThat(result.toArray(ValueLayout.JAVA_LONG)).isEqualTo(new long[]{42L, 42L, 42L, 42L});
+            }
+        }
+
+        @Test
+        void unsortedPatchIndicesThrowVortexException() {
+            // Given — patch indices out of order (5 before 1)
+            var sut = new LazySparseShortArray(I16, 10, (short) 0, 0, shorts((short) 50, (short) 10), ints(5, 1), 0L);
+
+            try (Arena arena = Arena.ofConfined()) {
+                // When / Then
+                assertThatThrownBy(() -> sut.materialize(arena))
+                        .isInstanceOf(VortexException.class)
+                        .hasMessageContaining("not sorted");
+            }
+        }
+
+        // Sorted distinct absolute positions in [0, bound), about one in eight.
+        private static int[] randomPatchPositions(Random rnd, int bound) {
+            return java.util.stream.IntStream.range(0, bound).filter(i -> rnd.nextInt(8) == 0).toArray();
+        }
+
+        private static byte[] randomBytes(Random rnd, int n) {
+            byte[] out = new byte[n];
+            rnd.nextBytes(out);
+            return out;
+        }
+
+        private static short[] randomShorts(Random rnd, int n) {
+            short[] out = new short[n];
+            for (int i = 0; i < n; i++) {
+                out[i] = (short) rnd.nextInt();
+            }
+            return out;
         }
     }
 }
