@@ -45,6 +45,7 @@ class AggregateWhereCleanPartitionTest {
     private static final int CHUNK = 1_000;
     private static final int CHUNKS = 8;
     private static final int ROWS = CHUNK * CHUNKS;
+    private static final WriteOptions OPTIONS = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false);
 
     @TempDir
     static Path tmp;
@@ -278,11 +279,13 @@ class AggregateWhereCleanPartitionTest {
         // before PredicateEvaluator/PrimitiveFilter became NaN-correct, ANY floating filter column
         // abandoned the fold outright, even in a case with no NaN in play at all and every zone
         // provably excluded — a correct, decode-free empty answer the fold can now recognize.
+        // Today's writer: a NaN sorts above 1000, so only a zone whose NaN count proves none is out,
+        // which the legacy fixtures (no NaN count) cannot
         DType.Struct schema = new DType.Struct(
                 List.of(ColumnName.of("price"), ColumnName.of("vol")),
                 List.of(new DType.Primitive(PType.F64, false), new DType.Primitive(PType.I64, false)),
                 false);
-        Path f = writeChunks("floating-out.vortex", schema,
+        Path f = writeCurrent("floating-out.vortex", schema,
                 Map.of(ColumnName.of("price"), new double[]{1.0, 2.0, 3.0, 4.0},
                         ColumnName.of("vol"), new long[]{10, 20, 30, 40}),
                 Map.of(ColumnName.of("price"), new double[]{5.0, 6.0, 7.0, 8.0},
@@ -524,15 +527,25 @@ class AggregateWhereCleanPartitionTest {
     /// A legacy two-batch file, one zone per batch: the fixture `name`.
     private static Path writeChunks(String name, DType.Struct schema, Map<ColumnName, Object> chunk0,
                                     Map<ColumnName, Object> chunk1) throws Exception {
-        return LegacyFiles.file("clean-" + name, file -> {
-            WriteOptions opts = WriteOptions.cascading(0).withZoneMaps(true).withGlobalDict(false)
-                    .withEdition(Editions.CORE_2025_10_0);
-            try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
-                writer.writeChunk(chunk0);
-                writer.writeChunk(chunk1);
-            }
-        });
+        return LegacyFiles.file("clean-" + name, file -> write(file, schema, OPTIONS.withEdition(Editions.CORE_2025_10_0),
+                chunk0, chunk1));
+    }
+
+    /// A two-batch file of the current writer, whose zones carry the `NaN` count legacy ones lack.
+    private static Path writeCurrent(String name, DType.Struct schema, Map<ColumnName, Object> chunk0,
+                                     Map<ColumnName, Object> chunk1) throws Exception {
+        Path file = tmp.resolve(name);
+        write(file, schema, OPTIONS, chunk0, chunk1);
+        return file;
+    }
+
+    private static void write(Path file, DType.Struct schema, WriteOptions opts, Map<ColumnName, Object> chunk0,
+                              Map<ColumnName, Object> chunk1) throws Exception {
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             VortexWriter writer = VortexWriter.create(ch, schema, opts)) {
+            writer.writeChunk(chunk0);
+            writer.writeChunk(chunk1);
+        }
     }
 
     private static Connection connect(Path f) throws Exception {

@@ -2,13 +2,8 @@
 # Only a gap in the SQL layer (Calcite, the JDBC import) belongs here; a wrong answer from vortex-java is
 # a bug to fix, with its record as the regression test. Re-triage on every pinned-tag bump.
 
-# Calcite compares floats by IEEE 754: NaN is unordered and equal to nothing (its MIN of only NaN keeps
-# its Double.MAX_VALUE seed). DuckDB and DataFusion order NaN above every value and equal to itself.
-1_aggregates_edge_cases_floats.slt:28 Calcite NaN semantics: MAX ignores NaN
-1_aggregates_edge_cases_floats.slt:33 Calcite NaN semantics: MAX ignores NaN
-1_aggregates_edge_cases_floats.slt:38 Calcite NaN semantics: NaN = NaN is false
-1_aggregates_edge_cases_floats.slt:47 Calcite NaN semantics: -NaN is not below 0.5
-1_aggregates_edge_cases_floats.slt:53 Calcite NaN semantics: MIN/MAX of only NaN
+# The adapter orders floats as DuckDB does, every NaN above every value; DataFusion orders -NaN below.
+1_aggregates_edge_cases_floats.slt:47 DuckDB semantics: -NaN is NaN, not below 0.5 (DataFusion-only record)
 
 # Calcite's standard library has no repeat or lpad (only its BigQuery/Oracle libraries do)
 3_aggregates_edge_cases_strings.slt:28 Calcite: no repeat/lpad

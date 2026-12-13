@@ -1651,11 +1651,9 @@ public final class ScanIterator implements Iterator<Chunk>, AutoCloseable {
                 max = null;
             }
         }
-        if (ct instanceof DType.Primitive p && p.ptype().isFloating()
-                && (stats.nanCount() == null || stats.nanCount() != 0)) {
+        if (ct instanceof DType.Primitive p && p.ptype().isFloating() && stats.mayHoldNaN()) {
             // Float min/max skip NaN, but filters order floats totally (Rust), where NaN is the
-            // maximum: a chunk that may hold one (nan_count absent or nonzero) has a NaN upper bound.
-            // nan_count is u64: a count past 2^63 reads as a negative Long, still not zero.
+            // maximum: a chunk that may hold one has a NaN upper bound.
             max = Double.NaN;
         }
         return new Bounds(min, max);

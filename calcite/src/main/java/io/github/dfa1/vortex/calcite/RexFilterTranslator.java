@@ -268,25 +268,25 @@ final class RexFilterTranslator {
         }
         SqlKind kind = call.getKind();
         RexInputRef ref;
-        RexLiteral lit;
-        if (columnRef(ops.get(0)) instanceof RexInputRef r && ops.get(1) instanceof RexLiteral l) {
+        RexNode constant;
+        if (columnRef(ops.get(0)) instanceof RexInputRef r && isConstant(ops.get(1))) {
             ref = r;
-            lit = l;
-        } else if (ops.get(0) instanceof RexLiteral l && columnRef(ops.get(1)) instanceof RexInputRef r) {
+            constant = ops.get(1);
+        } else if (isConstant(ops.get(0)) && columnRef(ops.get(1)) instanceof RexInputRef r) {
             // `5 < x` is `x > 5`
             ref = r;
-            lit = l;
+            constant = ops.get(0);
             kind = kind.reverse();
         } else {
             return Optional.empty();
         }
-        Object val = literalValue(lit, types.get(ref.getIndex()));
+        Object val = constantValue(constant, types.get(ref.getIndex()));
         if (val == null) {
             return Optional.empty();
         }
         ColumnName col = names.get(ref.getIndex());
         if (isFloatZero(val)) {
-            return Optional.of(zeroComparison(kind, col, val));
+            return Optional.of(zeroComparison(kind, col));
         }
         Comparable<?> cmp = (Comparable<?>) val;
         return Optional.of(switch (kind) {
@@ -301,23 +301,16 @@ final class RexFilterTranslator {
     }
 
     private static boolean isFloatZero(Object val) {
-        return val instanceof Double d && d == 0.0 || val instanceof Float f && f == 0.0f;
+        return val instanceof Double d && d == 0.0; // literalValue gives every float column a Double
     }
 
     /// A comparison with a float zero. SQL holds `-0.0 = 0.0`, but a pushed filter compares floats in
     /// total order, as Rust's do, where `-0.0 < 0.0`: `x = 0.0` would drop a `-0.0` row (Rust's
     /// `10_floats.slt`). The bounds are widened to take in both zeros: equality covers `[-0.0, 0.0]`,
     /// a strict bound excludes both, an inclusive one includes both.
-    private static ScanFilter zeroComparison(SqlKind kind, ColumnName col, Object zero) {
-        Comparable<?> neg;
-        Comparable<?> pos;
-        if (zero instanceof Float) {
-            neg = -0.0f;
-            pos = 0.0f;
-        } else {
-            neg = -0.0;
-            pos = 0.0;
-        }
+    private static ScanFilter zeroComparison(SqlKind kind, ColumnName col) {
+        Double neg = -0.0;
+        Double pos = 0.0;
         return switch (kind) {
             // gte/lte, not Between: the zone classifier prunes these, and treats Between as unknown
             case EQUALS -> ScanFilter.and(ScanFilter.gte(col, neg), ScanFilter.lte(col, pos));
@@ -364,6 +357,42 @@ final class RexFilterTranslator {
             case BIGINT -> 4;
             default -> 0;
         };
+    }
+
+    private static boolean isConstant(RexNode node) {
+        return node instanceof RexLiteral || floatCast(node) != null;
+    }
+
+    /// The text of `CAST('NaN' AS DOUBLE)` and the like: a float that no [RexLiteral] holds (`NaN`,
+    /// an infinity) reaches the plan as a cast of a text literal. `null` for anything else.
+    private static String floatCast(RexNode node) {
+        if (node instanceof RexCall cast && cast.getKind() == SqlKind.CAST
+                && SqlTypeName.APPROX_TYPES.contains(cast.getType().getSqlTypeName())
+                && cast.getOperands().getFirst() instanceof RexLiteral text
+                && SqlTypeName.CHAR_TYPES.contains(text.getType().getSqlTypeName())) {
+            return text.getValueAs(String.class);
+        }
+        return null;
+    }
+
+    /// The value of a constant operand as the column compares it, or `null` when it does not push.
+    private static Object constantValue(RexNode node, DType type) {
+        if (node instanceof RexLiteral lit) {
+            return literalValue(lit, type);
+        }
+        if (!(type instanceof DType.Primitive p && p.ptype().isFloating())) {
+            return null;
+        }
+        String text = floatCast(node).strip();
+        try {
+            // a REAL cast rounds to float precision, as Calcite's own evaluation would
+            if (node.getType().getSqlTypeName() == SqlTypeName.REAL) {
+                return (double) Float.parseFloat(text);
+            }
+            return Double.parseDouble(text);
+        } catch (NumberFormatException e) {
+            return null; // left to Calcite, which raises its own cast error
+        }
     }
 
     /// Coerces a SQL literal to the Java type the column's zone-map statistics are stored as, so

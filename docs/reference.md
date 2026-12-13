@@ -874,6 +874,12 @@ many, skipping the rows already returned. Every pass reads the whole table (the 
 not I/O), so a grid that shows one page costs one pass and holds one page, while a client that reads
 a 100M-row table to the end pays seven passes and holds what Calcite's own sort would (which buffers
 every row before it returns the first). Ties come out in scan order, as in Calcite's stable sort.
+Floats compare as DuckDB compares them, not by IEEE 754: `NaN` equals itself and sorts above every
+value, so `MAX` is `NaN` when any value is and `MIN` when all are, and `-0.0 = 0.0`. Comparisons
+against a constant (`x > 1.0`, `x = CAST('NaN' AS DOUBLE)`, `IN`) pushed into the scan and
+`MIN`/`MAX` follow it. What Calcite evaluates itself is still IEEE 754 (#896): a comparison between
+two expressions, one under an `OR` across columns, `CASE`, `HAVING`, a join, a select-list
+comparison and a window `MIN`/`MAX`. Calcite's sort cannot order a `NaN` and fails the query (#895). Rust's `vortex-sqllogictest` corpus checks these answers (#893).
 `connect` is the
 supported entry point; `VortexSchema`/`VortexTable` (`io.github.dfa1.vortex.calcite`) are the
 underlying schema/table plumbing it assembles, exposed for callers building a Calcite schema tree
