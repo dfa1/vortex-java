@@ -38,7 +38,8 @@ import java.util.Properties;
 public final class VortexCalcite {
 
     // One instance: building a driver loads a resource and sets up Avatica's factory by reflection.
-    private static final Driver CALCITE_DRIVER = new Driver();
+    // Its statements compare floats as DuckDB does (VortexPrepare).
+    private static final Driver CALCITE_DRIVER = new Driver().withPrepareFactory(VortexPrepare::new);
 
     private VortexCalcite() {
     }

@@ -267,20 +267,29 @@ final class RexFilterTranslator {
             return Optional.empty();
         }
         SqlKind kind = call.getKind();
+        // a float comparison compares DuckDB keys (FloatOrder): read the floats back from them
+        boolean keyed = FloatOrder.keyed(ops.get(0)) != null || FloatOrder.keyed(ops.get(1)) != null;
+        RexNode left = unkeyed(ops.get(0));
+        RexNode right = unkeyed(ops.get(1));
         RexInputRef ref;
         RexNode constant;
-        if (columnRef(ops.get(0)) instanceof RexInputRef r && isConstant(ops.get(1))) {
+        if (columnRef(left) instanceof RexInputRef r && isConstant(right)) {
             ref = r;
-            constant = ops.get(1);
-        } else if (isConstant(ops.get(0)) && columnRef(ops.get(1)) instanceof RexInputRef r) {
+            constant = right;
+        } else if (isConstant(left) && columnRef(right) instanceof RexInputRef r) {
             // `5 < x` is `x > 5`
             ref = r;
-            constant = ops.get(0);
+            constant = left;
             kind = kind.reverse();
         } else {
             return Optional.empty();
         }
-        Object val = constantValue(constant, types.get(ref.getIndex()));
+        Object val;
+        if (keyed && constant instanceof RexLiteral key && key.getType().getSqlTypeName() == SqlTypeName.BIGINT) {
+            val = FloatOrder.fromKey(key.getValueAs(Long.class)); // a key Calcite folded from a float
+        } else {
+            val = constantValue(constant, types.get(ref.getIndex()));
+        }
         if (val == null) {
             return Optional.empty();
         }
@@ -298,6 +307,11 @@ final class RexFilterTranslator {
             case GREATER_THAN_OR_EQUAL -> ScanFilter.gte(col, cmp);
             default -> throw new IllegalStateException("unreachable kind: " + kind);
         });
+    }
+
+    private static RexNode unkeyed(RexNode node) {
+        RexNode keyed = FloatOrder.keyed(node);
+        return keyed == null ? node : keyed;
     }
 
     /// A comparison with a float constant `c` in DuckDB's order, which SQL here follows: `-0.0 = 0.0`,

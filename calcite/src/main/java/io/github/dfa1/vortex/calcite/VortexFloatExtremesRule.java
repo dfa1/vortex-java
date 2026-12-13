@@ -93,7 +93,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
         for (AggregateCall agg : aggregate.getAggCallList()) {
             SqlKind kind = agg.getAggregation().getKind();
             if ((kind == SqlKind.MIN || kind == SqlKind.MAX) && agg.getArgList().size() == 1
-                    && VortexFloatSortRule.isFloat(input.getRowType().getFieldList().get(agg.getArgList().getFirst()).getType())) {
+                    && FloatOrder.isFloat(input.getRowType().getFieldList().get(agg.getArgList().getFirst()).getType())) {
                 calls.add(AggregateCall.create(kind == SqlKind.MIN ? TOTAL_MIN : TOTAL_MAX, agg.isDistinct(),
                         agg.getArgList(), agg.filterArg, input, nullableDouble, agg.getName()));
             } else {
@@ -121,7 +121,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
     }
 
     /// `value` when it orders on the `sign` side of `acc` or ties with it, else `acc`; `null` ignored.
-    /// Orders by DuckDB's sort key ([VortexFloatSortRule.SortKey]), so a tie (`-0.0` with `0.0`, a `NaN`
+    /// Orders by DuckDB's sort key ([FloatOrder.Key]), so a tie (`-0.0` with `0.0`, a `NaN`
     /// with any other) keeps the later value, as DuckDB does.
     private static Double pick(Double acc, Number value, int sign) {
         if (value == null) {
@@ -131,7 +131,7 @@ final class VortexFloatExtremesRule extends RelOptRule {
         if (acc == null) {
             return v;
         }
-        int order = Long.compare(VortexFloatSortRule.SortKey.key(v), VortexFloatSortRule.SortKey.key(acc));
+        int order = Long.compare(FloatOrder.Key.key(v), FloatOrder.Key.key(acc));
         return order == 0 || Integer.signum(order) == sign ? v : acc;
     }
 
