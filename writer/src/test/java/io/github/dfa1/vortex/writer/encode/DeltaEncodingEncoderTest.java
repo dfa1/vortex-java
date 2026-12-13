@@ -288,6 +288,29 @@ class DeltaEncodingEncoderTest {
             }
         }
 
+        /// Rust 0.97's direct-parent pull rule: delta bars itself directly on a dictionary's codes
+        /// (child 0), yet stays open below them, here on a run-end's ends (child 1) over the codes.
+        @ParameterizedTest(name = "dict codes directly: {0}")
+        @ValueSource(booleans = {true, false})
+        void encodeCascade_directlyOnDictCodes_notApplicable(boolean directly) {
+            // Given
+            long[] data = new long[2_048];
+            for (int i = 0; i < data.length; i++) {
+                data[i] = 10L + 3L * i;
+            }
+            EncodeTrace trace = EncodeTrace.NONE.child(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_DICT, 0);
+            if (!directly) {
+                trace = trace.child(io.github.dfa1.vortex.core.model.EncodingId.VORTEX_RUNEND, 1);
+            }
+            EncodeContext ctx = EncodeTestHelper.testCtx().withTrace(trace);
+
+            // When
+            CascadeStep result = new DeltaEncodingEncoder().encodeCascade(DTypes.I64, data, ctx);
+
+            // Then
+            assertThat(result.applicable()).isEqualTo(!directly);
+        }
+
         @Test
         void encodeCascade_belowOneChunk_notApplicable() {
             // Given — Rust's MIN_DELTA_LEN: under 1024 rows the transpose has nothing to work with

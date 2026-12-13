@@ -36,11 +36,11 @@ public final class DictEncodingEncoder implements EncodingEncoder {
     /// Barred anywhere below a dict's codes, as Rust's pull rules (`ancestor_exclusions` in
     /// `vortex-btrblocks/src/schemes/integer/`) bar them under every dictionary scheme's codes:
     /// `vortex.dict` because a dictionary of codes is just another indirection, `vortex.sequence`
-    /// and `fastlanes.delta` because codes have no monotone structure (issue #410), `fastlanes.for`
-    /// because codes start at 0, and `vortex.zigzag` because codes are never negative (#809).
+    /// because codes have no monotone structure (issue #410), `fastlanes.for` because codes start
+    /// at 0, and `vortex.zigzag` because codes are never negative (#809). `fastlanes.delta` bars
+    /// itself only directly on the codes (`DeltaEncodingEncoder`), as Rust 0.97 does.
     private static final Set<EncodingId> CODES_EXCLUDED = Set.of(EncodingId.VORTEX_DICT,
-            EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG,
-            EncodingId.FASTLANES_DELTA);
+            EncodingId.VORTEX_SEQUENCE, EncodingId.FASTLANES_FOR, EncodingId.VORTEX_ZIGZAG);
 
     /// Rust's dictionary schemes, one per kind of values, all writing `vortex.dict`. A dictionary's
     /// values bar only their own scheme below them, as Rust bars a scheme anywhere in its own chain
@@ -317,7 +317,7 @@ public final class DictEncodingEncoder implements EncodingEncoder {
         EncodeContext childCtx = ctx.withDecrementedDepth();
         EncodeResult codes = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
                 .encode(new DType.Primitive(codePType, false), buildCodesArray(keys, valueMap, codePType),
-                        childCtx.withExcluded(CODES_EXCLUDED));
+                        childCtx.withExcluded(CODES_EXCLUDED).withTrace(ctx.trace().child(EncodingId.VORTEX_DICT, 0)));
         EncodeResult values = new CascadingCompressor(List.copyOf(ctx.registry().encoderMap().values()))
                 .encode(dtype, poolData(pool, poolValidity), childCtx.withExcluded(valuesExcluded(dtype)));
 

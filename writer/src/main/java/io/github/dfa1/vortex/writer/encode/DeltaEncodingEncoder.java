@@ -59,6 +59,9 @@ public final class DeltaEncodingEncoder implements EncodingEncoder {
     /// delta alone keeps the byte width. Same layout and metadata as [#encode].
     @Override
     public CascadeStep encodeCascade(DType dtype, Object data, EncodeContext ctx) {
+        if (directlyOnDictCodes(ctx.trace())) {
+            return CascadeStep.notApplicable();
+        }
         PType ptype = ((DType.Primitive) dtype).ptype();
         long[] longs = PrimitiveArrays.toLongs(data, ptype, EncodingId.FASTLANES_DELTA);
         if (longs.length < MIN_DELTA_LEN) {
@@ -74,6 +77,14 @@ public final class DeltaEncodingEncoder implements EncodingEncoder {
                 new ChildSlot(childDtype, PrimitiveArrays.fromLongsArray(d.deltas(), ptype, EncodingId.FASTLANES_DELTA),
                         1, CHILDREN_EXCLUDED));
         return new CascadeStep(partialRoot, List.of(), slots, d.statsMin(), d.statsMax(), true);
+    }
+
+    /// Rust 0.97's `DeltaScheme` pull rule (`AncestorExclusion::direct_parent` on every dictionary
+    /// scheme's codes): delta directly on codes only adds indirection, as codes have no monotone
+    /// structure, but a monotone child further down, such as run-end's ends over codes, may take it.
+    private static boolean directlyOnDictCodes(EncodeTrace trace) {
+        EncodeTrace.Step parent = trace.path();
+        return parent != null && parent.encoding().equals(EncodingId.VORTEX_DICT) && parent.child() == 0;
     }
 
     /// A column delta encoded in transposed FastLanes chunks.
