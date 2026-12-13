@@ -145,7 +145,7 @@ final class BitmapCompressor {
         EncodeResult indexResult = fullCompressor(ctx).encode(
                 new DType.Primitive(indexPType, false),
                 PrimitiveArrays.fromIntsArray(indices, indexPType, EncodingId.VORTEX_SPARSE),
-                ctx.withExcluded(POSITIONS_EXCLUDED));
+                ctx.withExcluded(POSITIONS_EXCLUDED).withTrace(ctx.trace().child(EncodingId.VORTEX_SPARSE, 0)));
         boolean[] patchValues = new boolean[indices.length];
         Arrays.fill(patchValues, !fill);
         EncodeResult valueResult = new ConstantEncodingEncoder().encode(DTypes.BOOL, patchValues, ctx);
@@ -181,7 +181,7 @@ final class BitmapCompressor {
         EncodeResult endsResult = fullCompressor(ctx).encode(
                 new DType.Primitive(endsPType, false),
                 PrimitiveArrays.fromIntsArray(ends, endsPType, EncodingId.VORTEX_RUNEND),
-                ctx.withExcluded(POSITIONS_EXCLUDED));
+                ctx.withExcluded(POSITIONS_EXCLUDED).withTrace(ctx.trace().child(EncodingId.VORTEX_RUNEND, 0)));
         EncodeResult valuesResult = new BoolEncodingEncoder().encode(DTypes.BOOL, values, ctx);
 
         List<EncodedBuffer> buffers = new ArrayList<>(endsResult.encodedBuffers());
