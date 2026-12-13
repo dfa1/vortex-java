@@ -259,8 +259,13 @@ public final class VortexSortPushDownRule extends RelOptRule {
                     rexBuilder.makeExactLiteral(BigDecimal.valueOf(((Number) value).longValue()), type);
             case DECIMAL -> rexBuilder.makeExactLiteral((BigDecimal) value, type);
             case REAL, FLOAT, DOUBLE -> {
+                // a literal holds a decimal, which has no NaN, infinity or -0.0 (it would read back as 0.0)
                 double d = ((Number) value).doubleValue();
-                yield Double.isFinite(d) ? rexBuilder.makeApproxLiteral(new BigDecimal(value.toString()), type) : null;
+                RexLiteral literal = null;
+                if (Double.isFinite(d) && Double.doubleToRawLongBits(d) != Double.doubleToRawLongBits(-0.0)) {
+                    literal = rexBuilder.makeApproxLiteral(new BigDecimal(value.toString()), type);
+                }
+                yield literal;
             }
             case BOOLEAN -> rexBuilder.makeLiteral((Boolean) value, type);
             case CHAR, VARCHAR -> {
