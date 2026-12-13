@@ -7,7 +7,7 @@ Guidance for AI coding agents (Claude Code, Codex, Cursor, …) working in this 
 Java 25 native implementation of the [Vortex](https://github.com/vortex-data/vortex) columnar
 file format. Uses FFM (`MemorySegment`/`Arena`) — never JNI or `sun.misc.Unsafe`.
 
-**Prime directive: behavioral parity with the Rust reference.** What we write, what we accept on
+The project's goal is behavioral parity with the Rust reference: what we write, what we accept on
 read, how the compressor picks and cascades encodings (schemes, children, exclusions), defaults and
 error cases all mirror Rust (look it up per [Reference implementation](#reference-implementation)).
 A size or speed win is never a reason to diverge; report it as information. A deliberate divergence
@@ -96,16 +96,13 @@ built on an unmerged branch: finish the ticket, get CI green, merge, then start 
 updated `main`. If the next piece depends on an open PR, wait for it to merge instead of stacking.
 Split work into PRs that each stand alone on `main`.
 
-**Always keep history linear:**
-- Before merging, run `git pull --rebase origin main` to ensure your branch is rebased on latest main
-- Use `git merge --ff-only` for fast-forward merges, or `git rebase` followed by `git merge --ff-only`
-- Never create merge commits; if a merge commit is created accidentally, reset and redo with rebase
-- When squashing commits locally, use `git reset --soft` to keep changes staged, then commit with one message
-- Verify linear history with `git log --oneline --graph` before pushing
+History stays linear: rebase on the latest `origin/main` before merging, and never create a merge
+commit (redo it with a rebase if one slips in).
 
 ## Commands
 
-**Never `mvn install` / `./mvnw install`.** Normal builds need no external tools; generated
+Don't `mvn install` / `./mvnw install`: an installed snapshot in `~/.m2` can stand in for a sibling
+module's current sources, so builds use `-am` instead. Normal builds need no external tools; generated
 `fbs`/`proto` sources are committed under `core/src/main/java`.
 
 ```bash
@@ -336,8 +333,9 @@ When stuck on encode/decode behavior, consult **in this order**:
    `encodings/fastlanes/src/{bitpacking,for}/`, `encodings/sparse/src/`, `encodings/alp/src/alp/`, and
    `https://github.com/spiraldb/fastlanes-rs` (`src/bitpacking.rs`, `src/macros.rs`).
 
-**Never reverse-engineer wire formats by probing bytes.** Read the spec first, then the Rust
-`serialize`/`deserialize` vtable if the spec is ambiguous.
+Don't reverse-engineer wire formats by probing bytes: a file shows what one writer emitted, not
+what the format allows. Read the spec first, then the Rust `serialize`/`deserialize` vtable if the
+spec is ambiguous.
 
 ## Design decisions
 
