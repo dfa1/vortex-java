@@ -46,7 +46,9 @@ class NaNSemanticsTest {
                 "allnan", write("allnan", new double[]{Double.NaN, Double.NaN}),
                 "zoned", write("zoned", new double[]{1.0, 2.0}, new double[]{Double.NaN, 3.0}),
                 "real", writeReal(),
-                "negnan", write("negnan", new double[]{NEG_NAN, 1.0, 2.0}));
+                "negnan", write("negnan", new double[]{NEG_NAN, 1.0, 2.0}),
+                "zeros", write("zeros", new double[]{Double.NaN, 0.0, -0.0}),
+                "orezs", write("orezs", new double[]{Double.NaN, -0.0, 0.0}));
     }
 
     private static Path write(String name, double[]... chunks) throws Exception {
@@ -98,7 +100,10 @@ class NaNSemanticsTest {
             "SELECT COUNT(*) FROM vtx.negnan WHERE x <= CAST('NaN' AS DOUBLE) | 3",
             "SELECT COUNT(*) FROM vtx.negnan WHERE x > CAST('NaN' AS DOUBLE)  | 0",
             "SELECT COUNT(*) FROM vtx.negnan WHERE x <> CAST('NaN' AS DOUBLE) | 2",
-            "SELECT MAX(x) FROM vtx.negnan                                | NaN"})
+            "SELECT MAX(x) FROM vtx.negnan                                | NaN",
+            // the zeros tie, and DuckDB keeps the later one (the NaN keeps the statistics out of it)
+            "SELECT MIN(x) FROM vtx.zeros                                 | -0.0",
+            "SELECT MIN(x) FROM vtx.orezs                                 | 0.0"})
     void floatsCompareAsDuckDbDoes(String sql, String expected) throws Exception {
         // Given — the files written in write()
 

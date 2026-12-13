@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Float filters order a `NaN` by its sign and bits, as Rust's `total_cmp` does: `x < 0.5` keeps a `-NaN` row and `x = NaN` matches only the same bits, and a zone that may hold a `NaN` is no longer pruned on its minimum. ([#902](https://github.com/dfa1/vortex-java/pull/902))
+- SQL `MIN`/`MAX` of a float that ties `-0.0` with `0.0` returns the later of the two, as DuckDB does, not always `-0.0`/`0.0`. ([#902](https://github.com/dfa1/vortex-java/pull/902))
 - SQL through the Calcite adapter and `jdbc:vortex:` driver orders floats as DuckDB does: `NaN` equals itself and sorts above every value, in comparisons with a constant and in `MIN`/`MAX`. ([#894](https://github.com/dfa1/vortex-java/pull/894))
 - The Calcite adapter and `jdbc:vortex:` driver no longer drop `-0.0` rows from `x = 0.0`, `IN` and range filters on float columns. ([#894](https://github.com/dfa1/vortex-java/pull/894))
 

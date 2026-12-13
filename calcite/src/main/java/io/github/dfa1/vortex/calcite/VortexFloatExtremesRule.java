@@ -121,13 +121,19 @@ final class VortexFloatExtremesRule extends RelOptRule {
         return EnumerableProject.create(converted, projects, aggregate.getRowType());
     }
 
-    /// `value` when it orders on the `sign` side of `acc` in total order, else `acc`; `null` ignored.
+    /// `value` when it orders on the `sign` side of `acc` or ties with it, else `acc`; `null` ignored.
+    /// A tie keeps the later value, as DuckDB does: `-0.0` ties with `0.0`, and every `NaN` with every
+    /// other, which [Double#compare(double, double)] already folds into one.
     private static Double pick(Double acc, Number value, int sign) {
         if (value == null) {
             return acc;
         }
         double v = value.doubleValue();
-        return acc == null || Integer.signum(Double.compare(v, acc)) == sign ? v : acc;
+        if (acc == null) {
+            return v;
+        }
+        int order = v == acc ? 0 : Double.compare(v, acc);
+        return order == 0 || Integer.signum(order) == sign ? v : acc;
     }
 
     /// `MIN` in total order: `NaN` only when every value is.
