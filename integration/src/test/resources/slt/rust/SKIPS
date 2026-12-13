@@ -1,0 +1,37 @@
+# Records of Rust's corpus RustSqlLogicTestIntegrationTest cannot run, one per line: `file.slt:line reason`.
+# Only a gap in the SQL layer (Calcite, the JDBC import) belongs here; a wrong answer from vortex-java is
+# a bug to fix, with its record as the regression test. Re-triage on every pinned-tag bump.
+
+# Calcite compares floats by IEEE 754: NaN is unordered and equal to nothing (its MIN of only NaN keeps
+# its Double.MAX_VALUE seed). DuckDB and DataFusion order NaN above every value and equal to itself.
+1_aggregates_edge_cases_floats.slt:28 Calcite NaN semantics: MAX ignores NaN
+1_aggregates_edge_cases_floats.slt:33 Calcite NaN semantics: MAX ignores NaN
+1_aggregates_edge_cases_floats.slt:38 Calcite NaN semantics: NaN = NaN is false
+1_aggregates_edge_cases_floats.slt:47 Calcite NaN semantics: -NaN is not below 0.5
+1_aggregates_edge_cases_floats.slt:53 Calcite NaN semantics: MIN/MAX of only NaN
+
+# Calcite's standard library has no repeat or lpad (only its BigQuery/Oracle libraries do)
+3_aggregates_edge_cases_strings.slt:28 Calcite: no repeat/lpad
+3_aggregates_edge_cases_strings.slt:32 reads the file the record above writes
+
+# JdbcImporter imports no ARRAY column, so a list column cannot be written through it yet
+11_int_lists.slt:4 JdbcImporter: no ARRAY import
+11_int_lists.slt:15 reads the file the record above writes
+22_string_lists.slt:4 JdbcImporter: no ARRAY import
+22_string_lists.slt:14 reads the file the record above writes
+
+# DuckDB struct literals ({'name': 'alice', ...}) have no Calcite equivalent with field names
+24_structs.slt:4 Calcite: no named struct literal
+24_structs.slt:15 reads the file the record above writes
+24_structs.slt:20 reads the file the record above writes
+24_structs.slt:27 reads the file the record above writes
+24_structs.slt:34 reads the file the record above writes
+24_structs.slt:42 reads the file the record above writes
+24_structs.slt:48 reads the file the record above writes
+24_structs.slt:53 Calcite: no named struct literal
+24_structs.slt:63 reads the file the record above writes
+24_structs.slt:70 reads the file the record above writes
+
+# Calcite's TIMESTAMP WITH TIME ZONE literal takes 'yyyy-MM-dd HH:mm:ss zone', not an ISO offset
+25_timestamps.slt:5 Calcite: TIMESTAMP WITH TIME ZONE literal format
+25_timestamps.slt:15 reads the file the record above writes

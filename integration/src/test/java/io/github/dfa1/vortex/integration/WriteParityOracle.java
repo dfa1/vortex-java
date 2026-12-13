@@ -4,6 +4,7 @@ import dev.vortex.api.Session;
 import dev.vortex.api.VortexWriter;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
+import io.github.dfa1.vortex.arrow.ArrowExport;
 import io.github.dfa1.vortex.arrow.ArrowImport;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -13,6 +14,7 @@ import org.apache.arrow.c.ArrowSchema;
 import org.apache.arrow.c.Data;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Schema;
 
 import java.io.IOException;
@@ -147,12 +149,33 @@ final class WriteParityOracle {
         try (VortexWriter writer = VortexWriter.builder(session, path.toAbsolutePath().toUri().toString(),
                 schema, ALLOCATOR).build()) {
             for (VectorSchemaRoot batch : batches) {
-                try (ArrowArray array = ArrowArray.allocateNew(ALLOCATOR);
-                     ArrowSchema arrowSchema = ArrowSchema.allocateNew(ALLOCATOR)) {
-                    Data.exportVectorSchemaRoot(ALLOCATOR, batch, null, array, arrowSchema);
-                    writer.writeBatch(array.memoryAddress(), arrowSchema.memoryAddress());
-                }
+                writeBatch(writer, batch);
             }
+        }
+    }
+
+    /// Writes with vortex-jni the rows of `javaFile`, as vortex-java reads them through the Arrow
+    /// export, to `jniFile`: the same data from the other writer, for a test whose input is a file.
+    ///
+    /// @param javaFile the file to read
+    /// @param jniFile  the file vortex-jni writes
+    /// @throws IOException if the read or the write fails
+    static void rewriteWithJni(Path javaFile, Path jniFile) throws IOException {
+        try (VortexReader reader = VortexReader.open(javaFile);
+             ArrowReader batches = ArrowExport.reader(reader, ScanOptions.all(), ALLOCATOR);
+             VortexWriter writer = VortexWriter.builder(SESSIONS.get(), jniFile.toAbsolutePath().toUri().toString(),
+                     batches.getVectorSchemaRoot().getSchema(), ALLOCATOR).build()) {
+            while (batches.loadNextBatch()) {
+                writeBatch(writer, batches.getVectorSchemaRoot());
+            }
+        }
+    }
+
+    private static void writeBatch(VortexWriter writer, VectorSchemaRoot batch) throws IOException {
+        try (ArrowArray array = ArrowArray.allocateNew(ALLOCATOR);
+             ArrowSchema arrowSchema = ArrowSchema.allocateNew(ALLOCATOR)) {
+            Data.exportVectorSchemaRoot(ALLOCATOR, batch, null, array, arrowSchema);
+            writer.writeBatch(array.memoryAddress(), arrowSchema.memoryAddress());
         }
     }
 
