@@ -13,16 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.23.0] — 2026-12-13
 
 ### Added
+- vortex 0.97 parity: reads its `vortex.patched.*` encodings, and writes them with the unstable edition. ([#891](https://github.com/dfa1/vortex-java/pull/891))
 - `JdbcImporter` imports `ARRAY` columns as lists. ([#898](https://github.com/dfa1/vortex-java/issues/898))
-- Reads vortex 0.97's `vortex.patched.*` encodings, and writes them with the unstable edition. ([#891](https://github.com/dfa1/vortex-java/pull/891))
 
 ### Changed
-- The compressor picks sparse, run-end, OnPair, delta and ALP as vortex 0.97 does, and compact writes cut wide text into ~1 MiB Zstd frames. ([#889](https://github.com/dfa1/vortex-java/pull/889), [#890](https://github.com/dfa1/vortex-java/pull/890))
-- Scans of sparse and ALP-RD float columns are up to 1.8× faster. ([#905](https://github.com/dfa1/vortex-java/issues/905))
+- vortex 0.97 parity: the compressor picks sparse, run-end, OnPair, delta and ALP as vortex 0.97 does, and compact writes cut wide text into ~1 MiB Zstd frames. ([#889](https://github.com/dfa1/vortex-java/pull/889), [#890](https://github.com/dfa1/vortex-java/pull/890))
 - SQL matches names in any case and has PostgreSQL's functions (`repeat`, `lpad`, …), as DuckDB does. ([#897](https://github.com/dfa1/vortex-java/issues/897))
+- Scans of sparse and ALP-RD float columns are up to 1.8× faster. ([#905](https://github.com/dfa1/vortex-java/issues/905))
 
 ### Fixed
-- SQL orders floats as DuckDB does in filters, `MIN`/`MAX`, `ORDER BY`, windows, joins and `CASE`, where `NaN`, infinities and `-0.0` gave wrong answers or failed. ([#894](https://github.com/dfa1/vortex-java/pull/894), [#895](https://github.com/dfa1/vortex-java/issues/895), [#896](https://github.com/dfa1/vortex-java/issues/896), [#902](https://github.com/dfa1/vortex-java/pull/902), [#908](https://github.com/dfa1/vortex-java/issues/908), [#909](https://github.com/dfa1/vortex-java/issues/909))
+- SQL is now checked against Rust's `vortex-sqllogictest` suite on every build ([#893](https://github.com/dfa1/vortex-java/issues/893)), and orders floats as DuckDB does in filters, `MIN`/`MAX`, `ORDER BY`, windows, joins and `CASE`, where `NaN`, infinities and `-0.0` gave wrong answers or failed. ([#894](https://github.com/dfa1/vortex-java/pull/894), [#895](https://github.com/dfa1/vortex-java/issues/895), [#896](https://github.com/dfa1/vortex-java/issues/896), [#902](https://github.com/dfa1/vortex-java/pull/902), [#908](https://github.com/dfa1/vortex-java/issues/908), [#909](https://github.com/dfa1/vortex-java/issues/909))
 - Float filters order `NaN` by its sign and bits, as Rust's `total_cmp` does. ([#902](https://github.com/dfa1/vortex-java/pull/902))
 
 ## [0.22.1] — 2026-12-12
