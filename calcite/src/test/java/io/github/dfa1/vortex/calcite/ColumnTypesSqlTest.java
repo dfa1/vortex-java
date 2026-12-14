@@ -22,7 +22,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -35,7 +34,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Column types beyond numbers, strings and booleans. Before, `getRowType` threw on the first
 /// decimal, binary, temporal, uuid or nested column, so a file with a single timestamp could not be
@@ -126,14 +124,19 @@ class ColumnTypesSqlTest {
     }
 
     @Test
-    void nestedColumn_failsLoudWhenSelected() throws Exception {
-        // Given
+    void listColumn_readsAsSqlArray() throws Exception {
+        // Given — a list column, which mapped to ANY and failed when selected (#899)
         try (Connection conn = VortexCalcite.connect("vtx", Map.of("t", file));
-             Statement st = conn.createStatement()) {
+             Statement st = conn.createStatement();
+             ResultSet result = st.executeQuery("select tags from vtx.t")) {
 
-            // When / Then — Calcite fetches the first row while executing, so the query itself fails
-            assertThatThrownBy(() -> st.executeQuery("select tags from vtx.t"))
-                    .isInstanceOf(SQLException.class).hasStackTraceContaining("cannot read a List");
+            // When
+            assertThat(result.next()).isTrue();
+            // a BIGINT ARRAY: Avatica hands its elements back as a long[]
+            long[] tags = (long[]) result.getArray("tags").getArray();
+
+            // Then
+            assertThat(tags).containsExactly(7L, 8L);
         }
     }
 }
