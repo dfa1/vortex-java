@@ -116,6 +116,7 @@ module's current sources, so builds use `-am` instead. Normal builds need no ext
 ./mvnw verify -pl integration -am -Dit.test="RustWritesJavaReadsIntegrationTest#method"
 ./bench JavaVsJniReadBenchmark.javaReadVolume   # benchmark — always ClassName.methodName filter
 scripts/simd-benchmark.sh                  # auto-vectorized vs Vector API kernels, table of speedups (also a CI job)
+INSTRUCTIVE_HOME=... scripts/instructive.sh <file.vortex>   # instruction-level profile of a full scan: hot loops, what the JIT left in them (docs/testing.md)
 scripts/hydrate-raincloud-corpus.sh --max-mb 200   # hydrate real-world conformance corpus (#205), then:
 ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudConformanceIntegrationTest"   # every value against the dataset's parquet sibling
 ./mvnw verify -pl integration -am -Dvortex.it.excludedGroups= -Dit.test="RaincloudArrowOracleIntegrationTest"   # every read against vortex-jni through Arrow (#824)
