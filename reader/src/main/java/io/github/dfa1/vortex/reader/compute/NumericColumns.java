@@ -10,6 +10,7 @@ import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.NullArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
+import io.github.dfa1.vortex.reader.array.StructArray;
 
 /// Value-access helpers for numeric primitive columns, shared by the compute kernels
 /// ([FusedFilterAggregate], [DictFilter], [GroupedAggregate]).
@@ -40,6 +41,8 @@ final class NumericColumns {
     static BoolArray validityOf(Array array) {
         return switch (array) {
             case MaskedArray masked -> masked.validity();
+            // a nullable struct keeps its validity itself, not under a MaskedArray
+            case StructArray struct -> struct.validity();
             case NullArray nulls -> new LazyConstantBoolArray(DTypes.BOOL, nulls.length(), false);
             default -> null;
         };
