@@ -7,10 +7,12 @@ import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteSummary;
 import io.github.dfa1.vortex.writer.encode.ListData;
 import io.github.dfa1.vortex.writer.encode.NullableData;
+import io.github.dfa1.vortex.writer.encode.StructData;
 
 import io.github.dfa1.vortex.core.model.ExtensionId;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -22,6 +24,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Time;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -80,7 +83,7 @@ public final class JdbcImporter {
             try (ResultSet rs = stmt.executeQuery()) {
                 ResultSetMetaData meta = rs.getMetaData();
                 int colCount = meta.getColumnCount();
-                DType.Struct schema = buildSchema(meta, colCount);
+                DType.Struct schema = buildSchema(meta, colCount, options.columnTypes());
                 try (FileChannel channel = FileChannel.open(vortexPath,
                         StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
                      VortexWriter writer = VortexWriter.create(channel, schema, options.writeOptions())) {
@@ -91,13 +94,24 @@ public final class JdbcImporter {
         }
     }
 
-    private static DType.Struct buildSchema(ResultSetMetaData meta, int colCount) throws SQLException {
+    private static DType.Struct buildSchema(ResultSetMetaData meta, int colCount, Map<String, DType> declared)
+            throws SQLException {
         List<ColumnName> names = new ArrayList<>(colCount);
         List<DType> types = new ArrayList<>(colCount);
         for (int c = 1; c <= colCount; c++) {
             boolean nullable = meta.isNullable(c) != ResultSetMetaData.columnNoNulls;
-            names.add(ColumnName.of(meta.getColumnLabel(c)));
-            types.add(SqlTypeToDType.map(meta.getColumnType(c), meta.getColumnTypeName(c), nullable));
+            String label = meta.getColumnLabel(c);
+            names.add(ColumnName.of(label));
+            DType type = declared.get(label);
+            String typeName = meta.getColumnTypeName(c);
+            boolean struct = meta.getColumnType(c) == Types.STRUCT
+                    || typeName != null && typeName.toUpperCase(java.util.Locale.ROOT).startsWith("ROW(");
+            if (type == null && struct) {
+                // JDBC metadata names neither a struct's fields nor their types (H2 reports a ROW as OTHER)
+                throw new UnsupportedOperationException("STRUCT column '" + label
+                        + "': declare its type with JdbcImportOptions.withColumnType");
+            }
+            types.add(type != null ? type : SqlTypeToDType.map(meta.getColumnType(c), meta.getColumnTypeName(c), nullable));
         }
         return new DType.Struct(names, types, false);
     }
@@ -161,6 +175,7 @@ public final class JdbcImporter {
             case DType.Primitive p -> p.nullable();
             case DType.Utf8(var nullable) -> nullable;
             case DType.List l -> l.nullable();
+            case DType.Struct s -> s.nullable();
             default -> false;
         };
     }
@@ -188,6 +203,8 @@ public final class JdbcImporter {
             case DType.Extension _ -> new ArrayList<>(size);
             // a list column buffers each row's elements, boxed, until the chunk becomes ListData
             case DType.List _ -> new ArrayList<Object[]>(size);
+            // a struct column buffers each row's fields, positionally, as the driver hands them back
+            case DType.Struct _ -> new ArrayList<Object>(size);
             default -> throw new UnsupportedOperationException("unsupported dtype: " + dtype);
         };
     }
@@ -217,6 +234,12 @@ public final class JdbcImporter {
             // NULL → empty string placeholder; validity bit records the actual null
             ((String[]) buffer)[rowIdx] = val != null ? val : "";
             return val == null;
+        } else if (dtype instanceof DType.Struct s) {
+            Object struct = rs.getObject(colIdx);
+            // copied out now: a driver's value may stop being readable once the cursor moves on
+            // (H2's one-row result set does)
+            ((List<Object>) buffer).add(struct == null ? null : materialize(struct, s));
+            return struct == null;
         } else if (dtype instanceof DType.List) {
             java.sql.Array array = rs.getArray(colIdx);
             ((List<Object[]>) buffer).add(array == null ? new Object[0] : elements(array.getArray()));
@@ -261,18 +284,6 @@ public final class JdbcImporter {
         }
     }
 
-    /// An array's elements, boxed: a driver may hand back a primitive array (`int[]`) or an `Object[]`.
-    private static Object[] elements(Object array) {
-        if (array instanceof Object[] objects) {
-            return objects;
-        }
-        Object[] boxed = new Object[java.lang.reflect.Array.getLength(array)];
-        for (int i = 0; i < boxed.length; i++) {
-            boxed[i] = java.lang.reflect.Array.get(array, i);
-        }
-        return boxed;
-    }
-
     /// A chunk of list rows as [ListData]: their elements concatenated, and each row's range of them.
     private static ListData listData(DType.List dtype, List<Object[]> rows) {
         long[] offsets = new long[rows.size() + 1];
@@ -281,19 +292,52 @@ public final class JdbcImporter {
             flat.addAll(Arrays.asList(rows.get(r)));
             offsets[r + 1] = flat.size();
         }
-        return new ListData(elementData(dtype.elementType(), flat), offsets, rows.size());
+        return new ListData(carrier(dtype.elementType(), flat), offsets, rows.size());
     }
 
-    /// Boxed elements as the carrier of their dtype, a `NULL` element a null in its validity.
-    private static Object elementData(DType element, List<Object> values) {
+    /// A chunk of struct rows as [StructData]: each field's values, read positionally; a `null` row
+    /// gives every field a `null`.
+    private static StructData structData(DType.Struct dtype, List<Object> rows) {
+        List<Object> fields = new ArrayList<>(dtype.fieldTypes().size());
+        for (int f = 0; f < dtype.fieldTypes().size(); f++) {
+            List<Object> values = new ArrayList<>(rows.size());
+            for (Object row : rows) {
+                values.add(row == null ? null : fields(row, dtype)[f]);
+            }
+            fields.add(carrier(dtype.fieldTypes().get(f), values));
+        }
+        return new StructData(fields);
+    }
+
+    /// Boxed values as the carrier of their dtype, nested lists and structs included; a `null` value
+    /// is a null in the carrier's validity when the dtype is nullable, else its type's zero.
+    private static Object carrier(DType dtype, List<Object> values) {
         int n = values.size();
         boolean[] validity = new boolean[n];
         boolean anyNull = false;
-        Object data = allocateBuffer(element, n);
+        for (int i = 0; i < n; i++) {
+            validity[i] = values.get(i) != null;
+            anyNull |= values.get(i) == null;
+        }
+        Object data = switch (dtype) {
+            case DType.Struct s -> structData(s, values);
+            case DType.List l -> {
+                List<Object[]> rows = new ArrayList<>(n);
+                for (Object v : values) {
+                    rows.add(v == null ? new Object[0] : elements(v));
+                }
+                yield listData(l, rows);
+            }
+            default -> scalars(dtype, values);
+        };
+        return anyNull && dtype.nullable() ? new NullableData(data, validity) : data;
+    }
+
+    private static Object scalars(DType dtype, List<Object> values) {
+        int n = values.size();
+        Object data = allocateBuffer(dtype, n);
         for (int i = 0; i < n; i++) {
             Object v = values.get(i);
-            validity[i] = v != null;
-            anyNull |= v == null;
             switch (data) {
                 case long[] a -> a[i] = v == null ? 0L : ((Number) v).longValue();
                 case int[] a -> a[i] = v == null ? 0 : ((Number) v).intValue();
@@ -303,10 +347,88 @@ public final class JdbcImporter {
                 case float[] a -> a[i] = v == null ? 0.0f : ((Number) v).floatValue();
                 case boolean[] a -> a[i] = v != null && (Boolean) v;
                 case String[] a -> a[i] = v == null ? "" : v.toString();
-                default -> throw new UnsupportedOperationException("unsupported SQL array element type: " + element);
+                default -> throw new UnsupportedOperationException("unsupported nested type: " + dtype);
             }
         }
-        return anyNull ? new NullableData(data, validity) : data;
+        return data;
+    }
+
+    /// A struct or array value, and any nested in it, as plain `Object[]`s of its fields or elements.
+    private static Object materialize(Object value, DType dtype) {
+        if (value == null) {
+            return null;
+        }
+        return switch (dtype) {
+            case DType.Struct s -> {
+                Object[] fields = fields(value, s);
+                Object[] out = new Object[fields.length];
+                for (int i = 0; i < out.length; i++) {
+                    out[i] = materialize(fields[i], s.fieldTypes().get(i));
+                }
+                yield out;
+            }
+            case DType.List l -> {
+                Object[] elements = elements(value);
+                Object[] out = new Object[elements.length];
+                for (int i = 0; i < out.length; i++) {
+                    out[i] = materialize(elements[i], l.elementType());
+                }
+                yield out;
+            }
+            default -> value;
+        };
+    }
+
+    /// A struct value's fields, positionally: a driver hands back a [java.sql.Struct] (Calcite) or a
+    /// one-row [java.sql.ResultSet] (H2), or an `Object[]` or a `List` for a nested one.
+    private static Object[] fields(Object struct, DType.Struct dtype) {
+        Object[] fields;
+        try {
+            fields = switch (struct) {
+                case java.sql.Struct s -> s.getAttributes();
+                case Object[] a -> a;
+                case List<?> l -> l.toArray();
+                // H2 hands a ROW back as a result set of one row
+                case java.sql.ResultSet row -> {
+                    if (!row.next()) {
+                        throw new IllegalArgumentException("a struct value holds no row");
+                    }
+                    Object[] values = new Object[row.getMetaData().getColumnCount()];
+                    for (int i = 0; i < values.length; i++) {
+                        values[i] = row.getObject(i + 1);
+                    }
+                    yield values;
+                }
+                default -> throw new UnsupportedOperationException("unsupported struct value: " + struct.getClass());
+            };
+        } catch (SQLException e) {
+            throw new UncheckedIOException(new IOException(e));
+        }
+        if (fields.length != dtype.fieldTypes().size()) {
+            throw new IllegalArgumentException("a struct value has " + fields.length + " fields, its declared type "
+                    + dtype.fieldTypes().size());
+        }
+        return fields;
+    }
+
+    /// An array value's elements, boxed: a [java.sql.Array], a primitive or `Object[]` array, or a `List`.
+    private static Object[] elements(Object array) {
+        try {
+            return switch (array) {
+                case java.sql.Array a -> elements(a.getArray());
+                case Object[] objects -> objects;
+                case List<?> l -> l.toArray();
+                default -> {
+                    Object[] boxed = new Object[java.lang.reflect.Array.getLength(array)];
+                    for (int i = 0; i < boxed.length; i++) {
+                        boxed[i] = java.lang.reflect.Array.get(array, i);
+                    }
+                    yield boxed;
+                }
+            };
+        } catch (SQLException e) {
+            throw new UncheckedIOException(new IOException(e));
+        }
     }
 
     private static UUID toUuid(Object raw) {
@@ -344,6 +466,9 @@ public final class JdbcImporter {
             Object trimmed = trimBuffer(buffers[c], rows);
             if (schema.fieldTypes().get(c) instanceof DType.List list) {
                 trimmed = listData(list, (List<Object[]>) trimmed);
+            } else if (schema.fieldTypes().get(c) instanceof DType.Struct struct) {
+                // a null row's fields hold their type's zero; the column's validity marks it null
+                trimmed = structData(struct, (List<Object>) trimmed);
             }
             if (validity[c] != null && anyNull[c]) {
                 boolean[] trimmedValidity = rows == validity[c].length

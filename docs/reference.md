@@ -682,8 +682,10 @@ placeholder plus a validity bit (`0`, `0.0`, `false`, `""`); `vortex.date`/`vort
 (`getDate`/`getTime`/`getTimestamp`/`getObject`, the last handling `java.util.UUID`, `byte[16]`, and
 36-char string driver representations). An `ARRAY` column of a number, boolean or string type becomes a nullable
 list of nullable elements, the element type read off the column's type name (`INTEGER ARRAY` as Calcite writes it,
-`CHARACTER VARYING ARRAY` as H2 does), since result-set metadata names none; a nested array or a `STRUCT` column is
-refused.
+`CHARACTER VARYING ARRAY` as H2 does), since result-set metadata names none; a nested array is refused. A `STRUCT`
+column (H2's `ROW(...)` too) becomes a struct once its type is declared with `withColumnType`: JDBC metadata names
+neither its fields nor their types, and its values (a `java.sql.Struct`, or H2's one-row `ResultSet`) fill the declared
+fields by position. An undeclared one is refused, saying so.
 
 | Method                                                       | Notes                                            |
 |-----------------------------------------------------------------|----------------------------------------------------|
@@ -696,7 +698,7 @@ per-column compressed sizes and statistics.
 
 ### `JdbcImportOptions` (`io.github.dfa1.vortex.jdbc.JdbcImportOptions`)
 
-Record: `(int fetchSize, int chunkSize, WriteOptions writeOptions, ProgressListener progressListener)`.
+Plain final class, read through `fetchSize()`, `chunkSize()`, `writeOptions()`, `progressListener()` and `columnTypes()`.
 
 | Factory / builder                 | Notes                                                                    |
 |-------------------------------------|-----------------------------------------------------------------------------|
@@ -705,6 +707,7 @@ Record: `(int fetchSize, int chunkSize, WriteOptions writeOptions, ProgressListe
 | `.withChunkSize(int)`             | Rows per `writeChunk` batch; chunks on disk follow the writer's repartition |
 | `.withWriteOptions(WriteOptions)` | Override write options                                                  |
 | `.withProgressListener(listener)` | Callback invoked after each full chunk is flushed                       |
+| `.withColumnType(column, DType)`  | Declares a column's type by label, overriding its metadata's; required for a `STRUCT` |
 
 ### `ProgressListener` (`io.github.dfa1.vortex.jdbc.ProgressListener`)
 

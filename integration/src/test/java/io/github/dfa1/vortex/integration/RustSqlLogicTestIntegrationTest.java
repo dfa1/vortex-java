@@ -1,10 +1,13 @@
 package io.github.dfa1.vortex.integration;
 
 import io.github.dfa1.vortex.calcite.VortexCalcite;
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.integration.SqlLogicTest.Query;
 import io.github.dfa1.vortex.integration.SqlLogicTest.Record;
 import io.github.dfa1.vortex.integration.SqlLogicTest.Statement;
+import io.github.dfa1.vortex.jdbc.JdbcImportOptions;
 import io.github.dfa1.vortex.jdbc.JdbcImporter;
+import io.github.dfa1.vortex.reader.VortexReader;
 import org.apache.calcite.jdbc.CalciteConnection;
 import org.apache.calcite.schema.SchemaPlus;
 import org.apache.calcite.schema.impl.ViewTable;
@@ -24,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -227,7 +231,7 @@ class RustSqlLogicTestIntegrationTest {
                 return Result.EMPTY;
             }
             Map<String, Path> tables = new LinkedHashMap<>();
-            String query = tables(withoutSemicolon(sql), tables);
+            String query = qualifyStructs(tables(withoutSemicolon(sql), tables), tables);
             Map<String, String> viewSql = new LinkedHashMap<>();
             views.forEach((name, body) -> viewSql.put(name, tables(body, tables)));
             try (Connection connection = connect(tables, viewSql);
@@ -247,12 +251,14 @@ class RustSqlLogicTestIntegrationTest {
             Map<String, Path> tables = new LinkedHashMap<>();
             // Calcite types a text literal CHAR(n) and pads the shorter ones in a VALUES list, which
             // the import would store padded; DuckDB and DataFusion write them as they are
-            String select = tables(varcharLiterals(query), tables);
+            StructLiterals structs = StructLiterals.rewrite(query);
+            String select = tables(varcharLiterals(structs.sql()), tables);
             Path written = engine == Engine.JAVA ? target : target.resolveSibling(target.getFileName() + ".java");
             Files.deleteIfExists(written);
             long rows;
             try (Connection connection = connect(tables, Map.of())) {
-                rows = JdbcImporter.importQuery(connection, select, written).rowCount();
+                rows = JdbcImporter.importQuery(connection, select, written, structTypes(connection, select, structs))
+                        .rowCount();
             }
             if (engine == Engine.JNI) {
                 Files.deleteIfExists(target);
@@ -260,6 +266,45 @@ class RustSqlLogicTestIntegrationTest {
                 Files.delete(written);
             }
             return new Result("I", List.of(List.of(Long.toString(rows))));
+        }
+
+        /// The import options declaring each STRUCT column's type, which JDBC cannot give: the
+        /// literals' types, matched to the STRUCT columns in order (each row repeats the same shape).
+        private static JdbcImportOptions structTypes(Connection connection, String select, StructLiterals structs)
+                throws SQLException {
+            JdbcImportOptions options = JdbcImportOptions.defaults();
+            try (PreparedStatement statement = connection.prepareStatement(select)) {
+                ResultSetMetaData meta = statement.getMetaData();
+                int literal = 0;
+                for (int c = 1; c <= meta.getColumnCount(); c++) {
+                    if (meta.getColumnType(c) == Types.STRUCT) {
+                        options = options.withColumnType(meta.getColumnLabel(c), structs.types().get(literal++));
+                    }
+                }
+            }
+            return options;
+        }
+
+        /// Qualifies each struct column of `tables` with its table's name: Calcite reads `person.name`
+        /// as column `name` of table `person`, where DuckDB reads field `name` of column `person`.
+        private static String qualifyStructs(String sql, Map<String, Path> tables) throws IOException {
+            String qualified = sql;
+            for (Map.Entry<String, Path> table : tables.entrySet()) {
+                if (!Files.exists(table.getValue())) {
+                    continue;
+                }
+                try (VortexReader reader = VortexReader.open(table.getValue())) {
+                    DType.Struct schema = (DType.Struct) reader.dtype();
+                    for (int f = 0; f < schema.fieldNames().size(); f++) {
+                        if (schema.fieldTypes().get(f) instanceof DType.Struct) {
+                            String column = Pattern.quote(schema.fieldNames().get(f).value());
+                            qualified = qualified.replaceAll("(?<![\\w.\"])\\b(" + column + ")\\.",
+                                    Matcher.quoteReplacement("\"" + table.getKey() + "\".") + "$1.");
+                        }
+                    }
+                }
+            }
+            return qualified;
         }
 
         private static Connection connect(Map<String, Path> tables, Map<String, String> views) throws SQLException {
