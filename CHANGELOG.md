@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Scans of sparse integer and boolean columns, and of dictionaries holding nulls, are up to 1.7× faster. ([#901](https://github.com/dfa1/vortex-java/issues/901))
 
+### Fixed
+- A scan filter `isNull`/`isNotNull` on a nullable struct column sees the struct's null rows. ([#919](https://github.com/dfa1/vortex-java/pull/919))
+
 ## [0.23.0] — 2026-12-13
 
 ### Added
