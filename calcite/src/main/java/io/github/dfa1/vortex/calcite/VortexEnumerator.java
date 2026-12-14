@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.ExtensionId;
+import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.reader.Chunk;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanIterator;
@@ -15,11 +16,15 @@ import io.github.dfa1.vortex.reader.array.ByteArray;
 import io.github.dfa1.vortex.reader.array.DecimalArray;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
 import io.github.dfa1.vortex.reader.array.Float16Array;
+import io.github.dfa1.vortex.reader.array.FixedSizeListArray;
 import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
+import io.github.dfa1.vortex.reader.array.ListArray;
+import io.github.dfa1.vortex.reader.array.ListViewArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
+import io.github.dfa1.vortex.reader.array.StructArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.compute.Compute;
 import io.github.dfa1.vortex.reader.compute.RowSelection;
@@ -34,6 +39,8 @@ import java.math.BigDecimal;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -269,8 +276,69 @@ final class VortexEnumerator implements Enumerator<Object[]> {
                 case ExtensionId.WellKnown.VORTEX_UUID -> UuidExtensionDecoder.INSTANCE.decode((Array) array, r);
                 default -> value(array, ext.storageDType(), r);
             };
-            case DType.List _, DType.FixedSizeList _, DType.Struct _, DType.Map _, DType.Union _,
-                 DType.Variant _ -> throw new VortexException("SQL cannot read a " + type + " column yet");
+            // Calcite's internal forms: an ARRAY is a List of its elements' internal forms, a ROW an
+            // Object[] of its fields'
+            case DType.List l -> list(array, l.elementType(), r);
+            case DType.FixedSizeList l -> {
+                FixedSizeListArray fixed = (FixedSizeListArray) array;
+                yield elements(fixed.elements(), l.elementType(), r * l.fixedSize(), l.fixedSize());
+            }
+            case DType.Struct s -> {
+                StructArray struct = (StructArray) array;
+                // a nullable struct keeps its validity itself, not under a MaskedArray
+                if (!struct.isValid(r)) {
+                    yield null;
+                }
+                Object[] fields = new Object[s.fieldTypes().size()];
+                for (int i = 0; i < fields.length; i++) {
+                    fields[i] = value(struct.field(i), s.fieldTypes().get(i), r);
+                }
+                // Calcite's field access casts a ROW to Object[]; an array compares by identity, so
+                // DISTINCT, GROUP BY and INTERSECT on a whole struct column do not match equal structs
+                yield fields;
+            }
+            case DType.Map _, DType.Union _, DType.Variant _ ->
+                    throw new VortexException("SQL cannot read a " + type + " column yet");
+        };
+    }
+
+    /// Row `r` of a list column, decoded as offsets or as offsets and sizes (a list view).
+    private static List<Object> list(Object array, DType element, long r) {
+        return switch (array) {
+            case ListArray list -> {
+                long start = index(list.offsets(), r);
+                yield elements(list.elements(), element, start, index(list.offsets(), r + 1) - start);
+            }
+            case ListViewArray view -> elements(view.elements(), element, index(view.offsets(), r),
+                    index(view.sizes(), r));
+            default -> throw new VortexException("SQL cannot read a list decoded as " + array.getClass().getSimpleName());
+        };
+    }
+
+    private static List<Object> elements(Array elements, DType element, long start, long count) {
+        // offsets and sizes come from the file: a malformed list is a VortexException, as any bad input
+        if (start < 0 || count < 0 || count > elements.length() - start || count > Integer.MAX_VALUE) {
+            throw new VortexException("list row [" + start + ", +" + count + ") is outside its "
+                    + elements.length() + " elements");
+        }
+        List<Object> values = new ArrayList<>(Math.toIntExact(count));
+        for (long i = start; i < start + count; i++) {
+            values.add(value(elements, element, i));
+        }
+        return values;
+    }
+
+    /// An offset or a size, of whatever integer width the list stores it in, unsigned ones
+    /// zero-extended (a U32 offset past 2^31 is not negative).
+    private static long index(Array array, long i) {
+        return switch (array) {
+            case LongArray a -> a.getLong(i);
+            case IntArray a when array.dtype() instanceof DType.Primitive p && p.ptype() == PType.U32 ->
+                    Integer.toUnsignedLong(a.getInt(i));
+            case IntArray a -> a.getInt(i);
+            case ShortArray a -> a.getInt(i);
+            case ByteArray a -> a.getInt(i);
+            default -> throw new VortexException("list offsets decoded as " + array.getClass().getSimpleName());
         };
     }
 

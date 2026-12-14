@@ -24,6 +24,7 @@ import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.DateString;
 import org.apache.calcite.util.NlsString;
 import org.apache.calcite.util.TimeString;
@@ -156,6 +157,12 @@ public final class VortexSortPushDownRule extends RelOptRule {
                 return; // a row Calcite would drop must not reach the top N
             }
             rowFilter = translated.get();
+        }
+        // an ARRAY, ROW or ANY column has no order the scan compares by (a distinct top-N sorts on every
+        // column) and no literal the answer could be written as: Calcite sorts it, before any scan
+        if (sort.getRowType().getFieldList().stream().map(RelDataTypeField::getType).anyMatch(
+                t -> t.isStruct() || t.getComponentType() != null || t.getSqlTypeName() == SqlTypeName.ANY)) {
+            return;
         }
         int[] cols = columns(scan, project);
         if (cols != null && distinct != null) {

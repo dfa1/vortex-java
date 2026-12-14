@@ -1538,8 +1538,9 @@ public final class VortexTable extends AbstractTable implements ProjectableFilte
     /// `vortex.timestamp` is a `TIMESTAMP` holding the stored value as a UTC wall clock, zone or
     /// not: Avatica shifts `TIMESTAMP WITH LOCAL TIME ZONE` by the JVM's zone in its JDBC getters,
     /// so a zoned instant would read back wrong. An extension with no SQL counterpart reads as its storage
-    /// type. Nested types (list, struct, map, union, variant) map to `ANY` so the rest of the table
-    /// stays queryable; selecting one fails in [VortexEnumerator].
+    /// type. A list is an `ARRAY` and a struct a `ROW` with its field names, nested as they are; a map,
+    /// union or variant maps to `ANY` so the rest of the table stays queryable, and selecting one fails
+    /// in [VortexEnumerator].
     ///
     /// @param factory the Calcite type factory
     /// @param type    the Vortex column dtype
@@ -1571,9 +1572,29 @@ public final class VortexTable extends AbstractTable implements ProjectableFilte
                 case ExtensionId.WellKnown.VORTEX_UUID -> factory.createSqlType(SqlTypeName.UUID);
                 default -> toSqlType(factory, ext.storageDType());
             };
-            case DType.List _, DType.FixedSizeList _, DType.Struct _, DType.Map _, DType.Union _,
-                 DType.Variant _ -> factory.createSqlType(SqlTypeName.ANY);
+            // a list or struct holding a map, union or variant could not be read whole: it stays ANY
+            case DType.List l when !readable(l) -> factory.createSqlType(SqlTypeName.ANY);
+            case DType.FixedSizeList l when !readable(l) -> factory.createSqlType(SqlTypeName.ANY);
+            case DType.Struct s when !readable(s) -> factory.createSqlType(SqlTypeName.ANY);
+            case DType.List l -> factory.createArrayType(toSqlType(factory, l.elementType()), -1);
+            case DType.FixedSizeList l -> factory.createArrayType(toSqlType(factory, l.elementType()), -1);
+            case DType.Struct s -> factory.createStructType(
+                    s.fieldTypes().stream().map(t -> toSqlType(factory, t)).toList(),
+                    s.fieldNames().stream().map(ColumnName::value).toList());
+            case DType.Map _, DType.Union _, DType.Variant _ -> factory.createSqlType(SqlTypeName.ANY);
         };
         return factory.createTypeWithNullability(sql, type.nullable());
+    }
+
+    /// Whether SQL can read a column of `type` whole: anything but a map, union or variant, at any depth.
+    private static boolean readable(DType type) {
+        return switch (type) {
+            case DType.List l -> readable(l.elementType());
+            case DType.FixedSizeList l -> readable(l.elementType());
+            case DType.Struct s -> s.fieldTypes().stream().allMatch(VortexTable::readable);
+            case DType.Map _, DType.Union _, DType.Variant _ -> false;
+            case DType.Extension e -> readable(e.storageDType());
+            default -> true;
+        };
     }
 }
