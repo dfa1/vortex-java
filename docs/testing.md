@@ -144,6 +144,78 @@ JMH benchmarks under `performance/` measure throughput against the Rust referenc
 They are **performance signal, not correctness** — never gated in CI, always run with an
 explicit `ClassName.methodName` filter.
 
+### Instruction-level profiling (`scripts/instructive.sh`)
+
+A JMH score says a read got slower; JFR line profiling says which method. When the question is
+*why* a hot loop is slow (a `%` the JIT left in, a loop C2 did not unroll or vectorize, a range
+check it kept, a megamorphic call), use [instructive](https://github.com/richardstartin/instructive)
+(#901): a sampling agent that records only the interrupted program counter, so it shows which
+machine instructions inside a C2-compiled method take the time, and whose rules flag those JIT
+pitfalls straight from the machine code. It found the two hotspots #918 fixed (sparse arrays
+calling a lambda per row, dictionary validity built bit by bit). It is a contributor tool only:
+not a dependency of any module, and not run by the build.
+
+**Get it.** Each instructive release on GitHub carries the command-line tool as
+`instructive-<version>.tar.gz` (`bin/instructive` and its jars); its agent jar embeds the Linux
+libraries only, so on macOS build it from source (a JDK and a C++ compiler):
+
+```bash
+git clone https://github.com/richardstartin/instructive.git && cd instructive
+./gradlew :cli:dist                       # the tool, in cli/build/instructive
+export INSTRUCTIVE_HOME=$PWD/cli/build/instructive
+```
+
+**Profile a scan.** `scripts/instructive.sh` scans one file in a loop
+(`scripts/InstructiveScan.java`: every column of every chunk materialized, as
+`RealFileScanBenchmark.scanAll` does), attaches the agent once the JIT has warmed up, records and
+prints the hottest methods with what the rules found in each:
+
+```bash
+./mvnw package -DskipTests -DskipShade=false -pl performance -am     # the benchmarks jar, once
+scripts/instructive.sh ~/.cache/raincloud/outputs/v2/imdb-job-title/vortex/imdb-job-title.vortex
+WARMUP=20 DURATION=30 TOP=10 scripts/instructive.sh data.vortex out.rec   # knobs; see the script header
+```
+
+```
+#2 io.github.dfa1.vortex.reader.decode.BitpackedEncodingDecoder.unpackLoop32(...)
+   tier 4 (C2), compile id 3286: 104 samples, 13.2% of all, 13.7% of compiled
+   inferred IPC 4.88: 39 instructions in 8 cycles per iteration of loop +0x7e4, iterations overlapped
+   MissedVectorisation: loop +0x7e4 (30 samples): 3 scalar copies of [and, lsr, and, lsl, orr] on 4-byte elements per iteration, not vectorised
+```
+
+The recording stays (by default under `performance/target/instructive/`) for a closer look:
+`instructive profile <rec> <rank>` lists a method's sampled instructions (`--range FROM-TO` a
+loop, `--all` everything), `instructive gantt <rec> <rank> -o loop.html` draws one iteration of
+its hottest loop cycle by cycle, and `instructive hotspots <rec> --all-findings` keeps the
+findings under 1% of a method's samples. The offsets (`+0x7e4`) are from the method's first
+instruction.
+
+**Profile anything else.** Start the JVM with `-XX:+EnableDynamicAgentLoading` and, while it runs
+the code of interest, `$INSTRUCTIVE_HOME/bin/instructive record <pid> --duration 20s --output x.rec
+--detach`; a JMH fork takes it through `-jvmArgsAppend -XX:+EnableDynamicAgentLoading`, its pid
+from `jps`. Loading the agent with `-javaagent` alone records nothing.
+
+**Read it with care:**
+
+- **On macOS, page faults soak up samples.** The agent's timer is process-wide there, and a
+  sample lands on the load that faulted. A workload that opens a new `VortexReader` per operation,
+  as every read benchmark does, maps the file afresh each time: the first read of a segment then
+  shows as one load holding a third to two thirds of the samples (`SerializedArrayDecoder.decode`,
+  `Chunk.column`), while the faults cost about 3% of the scan. That is why the script reuses one
+  reader. Linux samples per thread and does not skew this way.
+- **Don't compare scores with the agent attached.** Its overhead is not benchmarked yet; use it
+  for the profile, and measure a fix with plain JMH runs.
+- **Not every finding costs anything.** A rule names a pattern, and the sample counts on it say
+  whether it matters: an `AllocationInLoop` with 0% of the samples on the allocation is the
+  per-call setup of an outer loop, not a cost.
+- **One CPU at a time.** Vectorization and costs differ between AArch64 and x86-64; a finding on
+  one may not hold on the other.
+
+**From finding to fix.** File each finding as its own `perf` ticket with the instruction profile
+pasted in. Measure the fix with `RealFileScanBenchmark` on the real files, the two jars
+interleaved fork by fork, with no build or other benchmark running at the same time, and check
+the files the change does not target stayed flat.
+
 ## Coverage and quality gate
 
 Coverage (JaCoCo, aggregated across surefire + failsafe) is ~81% and is reported to
