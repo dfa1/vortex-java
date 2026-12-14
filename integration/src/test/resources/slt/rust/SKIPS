@@ -5,18 +5,6 @@
 # The adapter orders floats as DuckDB does, every NaN above every value; DataFusion orders -NaN below.
 1_aggregates_edge_cases_floats.slt:47 DuckDB semantics: -NaN is NaN, not below 0.5 (DataFusion-only record)
 
-# DuckDB struct literals ({'name': 'alice', ...}) have no Calcite equivalent with field names
-24_structs.slt:4 Calcite: no named struct literal
-24_structs.slt:15 reads the file the record above writes
-24_structs.slt:20 reads the file the record above writes
-24_structs.slt:27 reads the file the record above writes
-24_structs.slt:34 reads the file the record above writes
-24_structs.slt:42 reads the file the record above writes
-24_structs.slt:48 reads the file the record above writes
-24_structs.slt:53 Calcite: no named struct literal
-24_structs.slt:63 reads the file the record above writes
-24_structs.slt:70 reads the file the record above writes
-
 # Calcite carries a TIMESTAMP as epoch milliseconds, at any declared precision (CALCITE-2656, CALCITE-5308, #900):
 # .338895 reads back .338. Its TIMESTAMP WITH TIME ZONE literal also takes 'yyyy-MM-dd HH:mm:ss zone', not an ISO offset.
 25_timestamps.slt:5 Calcite: millisecond TIMESTAMP, and the TIMESTAMP WITH TIME ZONE literal format

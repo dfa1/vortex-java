@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - SQL reads list columns as `ARRAY` and struct columns as `ROW`, with field access such as `person.info.age`. ([#899](https://github.com/dfa1/vortex-java/issues/899))
+- `JdbcImporter` imports `STRUCT` columns, their type declared with `JdbcImportOptions.withColumnType`. ([#898](https://github.com/dfa1/vortex-java/issues/898))
 
 ### Changed
 - Scans of sparse integer and boolean columns, and of dictionaries holding nulls, are up to 1.7× faster. ([#901](https://github.com/dfa1/vortex-java/issues/901))
