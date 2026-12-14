@@ -531,11 +531,9 @@ class DictEncodingDecoderTest {
         }
 
         @Test
-        void codesBroadcast_slowPathSetsValidityBits() {
+        void codesBroadcast_toAValidSlot_everyRowIsValid() {
             // Given — a single-element codes buffer (codesCap == 1 < rowCount == 4, the
-            // ConstantEncoding fan-out shape) forces rowValidity's broadcast slow path
-            // (the `i % codesCap` loop and the setBit S3034 fix site). The lone code points at
-            // valid pool slot 0, so every row is valid and setBit runs on each iteration.
+            // ConstantEncoding fan-out shape): every row selects the code's one pool slot, valid 0
             ArrayNode codesNode = primitiveNode(0);
             ArrayNode valuesNode = maskedPrimitiveNode(1, 2);
             MemorySegment[] segs = {
@@ -547,17 +545,37 @@ class DictEncodingDecoderTest {
             // When
             Array result = decodeDict(DTypes.I32, PType.U8, 2, 4, segs, codesNode, valuesNode);
 
-            // Then — the broadcast code resolves to valid slot 0 for every row
+            // Then — no row is null, so no mask is needed
+            assertThat(result).isNotInstanceOf(MaskedArray.class);
+            for (int i = 0; i < 4; i++) {
+                assertThat(((IntArray) result).getInt(i)).as("row %d", i).isEqualTo(10);
+            }
+        }
+
+        @Test
+        void codesBroadcast_toANullSlot_everyRowIsNull() {
+            // Given — the broadcast code selects pool slot 1, which is null
+            ArrayNode codesNode = primitiveNode(0);
+            ArrayNode valuesNode = maskedPrimitiveNode(1, 2);
+            MemorySegment[] segs = {
+                    u8Codes(1),                             // 1 code, broadcast across 4 rows
+                    TestSegments.leInts(10, 20),
+                    boolBitmap(true, false)                 // pool slot 0 valid, slot 1 invalid
+            };
+
+            // When
+            Array result = decodeDict(DTypes.I32, PType.U8, 2, 4, segs, codesNode, valuesNode);
+
+            // Then
             MaskedArray masked = assertMasked(result);
-            assertValidity(masked, true, true, true, true);
-            assertIntValues(masked, 10, 10, 10, 10);
+            assertValidity(masked, false, false, false, false);
         }
 
         @ParameterizedTest(name = "codes={0}")
         @EnumSource(value = PType.class, names = {"U16", "U32"})
         void poolNull_readsWiderCodeWidths(PType codePType) {
             // Given — codes at the wider widths (U16/U32) with a pool-null slot. rowValidity must
-            // read each code at the correct stride via readCode's U16/U32 arms (only exercised when
+            // read each code at the correct stride via DictValidity's U16/U32 loops (only exercised when
             // pool validity is present), then mask rows whose code points at the dead slot. Here
             // codesCap == rowCount, so the fast validity loop runs.
             ArrayNode codesNode = primitiveNode(0);

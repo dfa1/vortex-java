@@ -1,10 +1,11 @@
-package io.github.dfa1.vortex.core.compute;
+package io.github.dfa1.vortex.reader.decode;
 
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.EncodingId;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
 
 /// The row validity of a dictionary: row `i` is valid when its code is and when the pool value
@@ -20,9 +21,9 @@ public final class DictValidity {
     private DictValidity() {
     }
 
-    /// Writes the row validity of `n` rows to `out`, an LSB-first bitmap of `(n + 7) / 8` bytes whose
-    /// padding bits are left clear.
+    /// The row validity of `n` rows: an LSB-first bitmap of `(n + 7) / 8` bytes, padding bits clear.
     ///
+    /// @param allocator  allocator for the returned bitmap
     /// @param codes      the codes, `n` unsigned little-endian values of `codeWidth` bytes
     /// @param codeWidth  the byte width of one code: 1, 2, 4 or 8
     /// @param poolBits   the pool's validity, an LSB-first bitmap of at least `poolSize` bits
@@ -30,17 +31,18 @@ public final class DictValidity {
     /// @param codesBits  the codes' own validity, an LSB-first bitmap of at least `n` bits, or `null`
     ///                   when every code is valid
     /// @param n          the number of rows
-    /// @param out        the output bitmap, at least `(n + 7) / 8` bytes
+    /// @return the row validity bitmap
     /// @throws VortexException if a code selects no pool value, or a bitmap is shorter than it must be
-    public static void rowBits(MemorySegment codes, int codeWidth, MemorySegment poolBits, long poolSize,
-            MemorySegment codesBits, long n, MemorySegment out) {
+    public static MemorySegment rowBits(SegmentAllocator allocator, MemorySegment codes, int codeWidth,
+            MemorySegment poolBits, long poolSize, MemorySegment codesBits, long n) {
         if (poolBits.byteSize() < (poolSize + 7) >>> 3) {
             throw new VortexException(EncodingId.VORTEX_DICT, "pool validity of "
                     + poolBits.byteSize() + " bytes covers fewer than " + poolSize + " values");
         }
+        long bytes = (n + 7) >>> 3;
+        MemorySegment out = allocator.allocate(bytes);
         gather(codes, codeWidth, poolBits, poolSize, n, out);
         if (codesBits != null) {
-            long bytes = (n + 7) >>> 3;
             if (codesBits.byteSize() < bytes) {
                 throw new VortexException(EncodingId.VORTEX_DICT, "codes validity of "
                         + codesBits.byteSize() + " bytes covers fewer than " + n + " rows");
@@ -50,6 +52,7 @@ public final class DictValidity {
                         (byte) (out.get(ValueLayout.JAVA_BYTE, b) & codesBits.get(ValueLayout.JAVA_BYTE, b)));
             }
         }
+        return out;
     }
 
     private static void gather(MemorySegment codes, int codeWidth, MemorySegment poolBits, long poolSize, long n,

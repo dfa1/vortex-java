@@ -179,7 +179,13 @@ final class WriteParityOracle {
         }
     }
 
-    private static void writeWithJava(Path path, List<VectorSchemaRoot> batches, WriteOptions options)
+    /// Writes `batches` with vortex-java through [ArrowImport] under `options`.
+    ///
+    /// @param path    the file to write
+    /// @param batches the input, one `write` per batch; the caller owns and closes them
+    /// @param options the write options
+    /// @throws IOException if the write fails
+    static void writeWithJava(Path path, List<VectorSchemaRoot> batches, WriteOptions options)
             throws IOException {
         try (var channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var writer = io.github.dfa1.vortex.writer.VortexWriter.create(channel,

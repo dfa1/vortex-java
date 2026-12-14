@@ -64,8 +64,7 @@ public record LazySparseByteArray(
     public MemorySegment materialize(SegmentAllocator arena) {
         MemorySegment dst = arena.allocate(length);
         dst.fill(fillValue);
-        long numPatches = patchValues == null ? 0 : patchValues.length();
-        SparseArrays.forEachPatchInRange(patchIndices, numPatches, offset, offset + length,
+        SparseArrays.forEachPatchInRange(patchIndices, patchValues, offset, length,
                 (p, row) -> dst.set(ValueLayout.JAVA_BYTE, row, patchValues.getByte(p)));
         return dst;
     }

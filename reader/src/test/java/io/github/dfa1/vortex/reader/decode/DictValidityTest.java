@@ -1,11 +1,14 @@
-package io.github.dfa1.vortex.core.compute;
+package io.github.dfa1.vortex.reader.decode;
 
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.io.VortexFormat;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Random;
@@ -14,6 +17,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DictValidityTest {
+
+    private Arena arena;
+
+    @BeforeEach
+    void openArena() {
+        arena = Arena.ofConfined();
+    }
+
+    @AfterEach
+    void closeArena() {
+        arena.close();
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4, 8})
@@ -29,12 +44,13 @@ class DictValidityTest {
         for (int i = 0; i < n; i++) {
             codes[i] = rnd.nextInt(poolSize);
         }
-        MemorySegment out = MemorySegment.ofArray(new byte[(n + 7) / 8]);
 
         // When
-        DictValidity.rowBits(codes(codes, width), width, bitmap(poolValid), poolSize, bitmap(codeValid), n, out);
+        MemorySegment out = DictValidity.rowBits(arena, codes(codes, width), width, bitmap(poolValid), poolSize,
+                bitmap(codeValid), n);
 
         // Then
+        assertThat(out.byteSize()).isEqualTo((n + 7) / 8);
         for (int i = 0; i < n; i++) {
             assertThat(bit(out, i)).as("row %d", i).isEqualTo(codeValid[i] && poolValid[(int) codes[i]]);
         }
@@ -44,23 +60,19 @@ class DictValidityTest {
     @Test
     void withoutCodesValidityOnlyThePoolDecides() {
         // Given — pool [valid, null], codes 0 1 1 0
-        MemorySegment out = MemorySegment.ofArray(new byte[1]);
-
         // When
-        DictValidity.rowBits(codes(new long[]{0, 1, 1, 0}, 1), 1, bitmap(new boolean[]{true, false}), 2,
-                null, 4, out);
+        MemorySegment out = DictValidity.rowBits(arena, codes(new long[]{0, 1, 1, 0}, 1), 1,
+                bitmap(new boolean[]{true, false}), 2, null, 4);
 
         // Then
         assertThat(out.get(ValueLayout.JAVA_BYTE, 0)).isEqualTo((byte) 0b1001);
     }
 
     @Test
-    void zeroRowsWritesNothing() {
-        // Given
-        MemorySegment out = MemorySegment.ofArray(new byte[0]);
-
-        // When
-        DictValidity.rowBits(MemorySegment.ofArray(new byte[0]), 4, bitmap(new boolean[]{true}), 1, null, 0, out);
+    void zeroRowsIsAnEmptyBitmap() {
+        // Given / When
+        MemorySegment out = DictValidity.rowBits(arena, MemorySegment.ofArray(new byte[0]), 4,
+                bitmap(new boolean[]{true}), 1, null, 0);
 
         // Then
         assertThat(out.byteSize()).isZero();
@@ -69,11 +81,10 @@ class DictValidityTest {
     @Test
     void codeOutsideThePoolThrowsVortexException() {
         // Given — a pool of 2, a code 5
-        MemorySegment out = MemorySegment.ofArray(new byte[1]);
+        MemorySegment codes = codes(new long[]{0, 5}, 2);
 
         // When / Then
-        assertThatThrownBy(() -> DictValidity.rowBits(codes(new long[]{0, 5}, 2), 2,
-                bitmap(new boolean[]{true, true}), 2, null, 2, out))
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 2, bitmap(new boolean[]{true, true}), 2, null, 2))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("code 5 out of range for pool validity of length 2");
     }
@@ -81,11 +92,10 @@ class DictValidityTest {
     @Test
     void negativeLongCodeThrowsVortexException() {
         // Given — a 64-bit code read signed as -5
-        MemorySegment out = MemorySegment.ofArray(new byte[1]);
+        MemorySegment codes = codes(new long[]{-5}, 8);
 
         // When / Then
-        assertThatThrownBy(() -> DictValidity.rowBits(codes(new long[]{-5}, 8), 8,
-                bitmap(new boolean[]{true}), 1, null, 1, out))
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 8, bitmap(new boolean[]{true}), 1, null, 1))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("code -5 out of range");
     }
@@ -93,11 +103,10 @@ class DictValidityTest {
     @Test
     void poolBitmapShorterThanThePoolThrowsVortexException() {
         // Given — 9 pool values but a 1-byte bitmap
-        MemorySegment out = MemorySegment.ofArray(new byte[1]);
+        MemorySegment codes = codes(new long[]{0}, 1);
 
         // When / Then
-        assertThatThrownBy(() -> DictValidity.rowBits(codes(new long[]{0}, 1), 1,
-                MemorySegment.ofArray(new byte[1]), 9, null, 1, out))
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 1, MemorySegment.ofArray(new byte[1]), 9, null, 1))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("covers fewer than 9 values");
     }
@@ -105,11 +114,11 @@ class DictValidityTest {
     @Test
     void codesBitmapShorterThanTheRowsThrowsVortexException() {
         // Given — 9 rows but a 1-byte codes validity
-        MemorySegment out = MemorySegment.ofArray(new byte[2]);
+        MemorySegment codes = codes(new long[9], 1);
 
         // When / Then
-        assertThatThrownBy(() -> DictValidity.rowBits(codes(new long[9], 1), 1, bitmap(new boolean[]{true}), 1,
-                MemorySegment.ofArray(new byte[1]), 9, out))
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 1, bitmap(new boolean[]{true}), 1,
+                MemorySegment.ofArray(new byte[1]), 9))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("covers fewer than 9 rows");
     }
@@ -117,11 +126,10 @@ class DictValidityTest {
     @Test
     void unsupportedWidthThrowsVortexException() {
         // Given
-        MemorySegment out = MemorySegment.ofArray(new byte[1]);
+        MemorySegment codes = MemorySegment.ofArray(new byte[3]);
 
         // When / Then
-        assertThatThrownBy(() -> DictValidity.rowBits(MemorySegment.ofArray(new byte[3]), 3,
-                bitmap(new boolean[]{true}), 1, null, 1, out))
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 3, bitmap(new boolean[]{true}), 1, null, 1))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("unsupported code width: 3");
     }

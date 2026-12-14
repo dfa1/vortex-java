@@ -66,8 +66,7 @@ public record LazySparseShortArray(
         for (long i = 0; i < length; i++) {
             dst.setAtIndex(VortexFormat.LE_SHORT, i, fillValue);
         }
-        long numPatches = patchValues == null ? 0 : patchValues.length();
-        SparseArrays.forEachPatchInRange(patchIndices, numPatches, offset, offset + length,
+        SparseArrays.forEachPatchInRange(patchIndices, patchValues, offset, length,
                 (p, row) -> dst.setAtIndex(VortexFormat.LE_SHORT, row, patchValues.getShort(p)));
         return dst;
     }

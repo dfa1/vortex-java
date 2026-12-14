@@ -49,7 +49,7 @@ public record LazySparseBoolArray(
                 dst.set(ValueLayout.JAVA_BYTE, bytes - 1, (byte) ((1 << tail) - 1));
             }
         }
-        SparseArrays.forEachPatchInRange(patchIndices, patchValues.length(), offset, offset + length,
+        SparseArrays.forEachPatchInRange(patchIndices, patchValues, offset, length,
                 (p, row) -> {
                     long at = row >>> 3;
                     int bit = 1 << (row & 7);

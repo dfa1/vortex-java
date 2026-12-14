@@ -2,7 +2,6 @@ package io.github.dfa1.vortex.integration;
 
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
-import io.github.dfa1.vortex.arrow.ArrowImport;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.inspect.InspectorTree;
@@ -11,7 +10,6 @@ import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.ScanRowRange;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.ColumnEncoding;
-import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.BigIntVector;
@@ -35,9 +33,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -110,9 +106,14 @@ class SparseIntegerColumnsInteropIntegrationTest {
         }
     }
 
+    /// The two files, each named after the fill it tests and the writer that wrote it.
+    enum Fill {
+        NULL_FILL_BY_VORTEX_JNI, VALUE_FILL_BY_VORTEX_JAVA
+    }
+
     static Stream<Arguments> scans() {
         List<Arguments> cases = new ArrayList<>();
-        for (String file : List.of("null fill, written by vortex-jni", "value fill, written by vortex-java")) {
+        for (Fill file : Fill.values()) {
             cases.add(Arguments.of(file, "full", ScanOptions.all(), ROWS));
             cases.add(Arguments.of(file, "row range inside one chunk",
                     ScanOptions.all().withRowRange(ScanRowRange.of(1_234, 5_678)), 4_444L));
@@ -125,9 +126,9 @@ class SparseIntegerColumnsInteropIntegrationTest {
 
     @ParameterizedTest(name = "{0}: {1}")
     @MethodSource("scans")
-    void bothReadersAgree(String file, String scan, ScanOptions options, long expectedRows) throws IOException {
+    void bothReadersAgree(Fill file, String scan, ScanOptions options, long expectedRows) throws IOException {
         // Given: the files written in @BeforeAll
-        Path path = file.startsWith("null") ? jniFile : javaFile;
+        Path path = file == Fill.NULL_FILL_BY_VORTEX_JNI ? jniFile : javaFile;
 
         // When
         long rows = ArrowOracle.assertSameRead(path, options);
@@ -178,12 +179,7 @@ class SparseIntegerColumnsInteropIntegrationTest {
             options = options.withColumnEncoding(ColumnName.of(field.getName()),
                     ColumnEncoding.candidates(EncodingId.VORTEX_SPARSE));
         }
-        try (var channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var writer = VortexWriter.create(channel, ArrowImport.dtype(VALUE_FILL), options)) {
-            for (VectorSchemaRoot batch : batches) {
-                ArrowImport.write(writer, batch);
-            }
-        }
+        WriteParityOracle.writeWithJava(path, batches, options);
     }
 
     @FunctionalInterface

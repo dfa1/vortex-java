@@ -40,7 +40,7 @@ core    — everything lives under `io.github.dfa1.vortex.core.*`:
           core.io       IoBounds, PTypeIO, VortexFormat, MemorySize
           core.error    VortexException
           core.jfr      JFR events (FileOpened, HttpRange, SegmentDecoded, SegmentEncoded, ChunkFilter, Compress, Candidate, Winner, …)
-          core.compute  DictValidity, FastLanes, PrimitiveArrays, Utf8Order, Utf8Validation
+          core.compute  FastLanes, PrimitiveArrays, Utf8Order, Utf8Validation
           core.simd     SimdOperations (kernels shared by reader+writer, all eleven ptypes),
                         AutoVectorizedSimdOperations (C2-shaped loops, the Rust-parity default),
                         VectorApiSimdOperations (opt-in via --add-modules jdk.incubator.vector; Rust-parity results,
