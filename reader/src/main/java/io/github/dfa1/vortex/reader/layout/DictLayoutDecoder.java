@@ -3,7 +3,6 @@ package io.github.dfa1.vortex.reader.layout;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_LONG;
 
-import io.github.dfa1.vortex.core.compute.DictValidity;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
@@ -34,6 +33,7 @@ import io.github.dfa1.vortex.reader.array.MaterializedBoolArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import io.github.dfa1.vortex.reader.array.VarBinConstantArray;
 import io.github.dfa1.vortex.reader.array.VarBinOffsetArray;
+import io.github.dfa1.vortex.reader.decode.DictValidity;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 
 import java.lang.foreign.MemorySegment;
@@ -320,9 +320,9 @@ final class DictLayoutDecoder implements LayoutDecoder {
             throw new VortexException(EncodingId.VORTEX_DICT, "layout: codes of " + flat.byteSize()
                     + " bytes cover fewer than " + n + " rows");
         }
-        MemorySegment bits = arena.allocate((n + 7) >>> 3);
         MemorySegment codesBits = codesValidity == null ? null : codesValidity.materialize(arena);
-        DictValidity.rowBits(flat, width, poolValidity.materialize(arena), poolValidity.length(), codesBits, n, bits);
+        MemorySegment bits = DictValidity.rowBits(arena, flat, width, poolValidity.materialize(arena),
+                poolValidity.length(), codesBits, n);
         return new MaterializedBoolArray(DTypes.BOOL, n, bits.asReadOnly());
     }
 }

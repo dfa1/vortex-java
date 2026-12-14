@@ -115,6 +115,20 @@ final class SparseArrays {
         void accept(int p, long row);
     }
 
+    /// [#forEachPatchInRange(Array, long, long, long, PatchSink)] over the `length` rows of a sparse
+    /// array starting at absolute position `offset`, whose patch values may be `null` (no patches).
+    ///
+    /// @param patchIndices sorted absolute patch positions
+    /// @param patchValues  the patch values, or `null` when the array has none
+    /// @param offset       absolute position of the first row
+    /// @param length       number of rows
+    /// @param sink         invoked with each in-range patch and its output row
+    /// @throws VortexException if the patch indices are not strictly ascending
+    static void forEachPatchInRange(Array patchIndices, Array patchValues, long offset, long length, PatchSink sink) {
+        long numPatches = patchValues == null ? 0 : patchValues.length();
+        forEachPatchInRange(patchIndices, numPatches, offset, offset + length, sink);
+    }
+
     /// Visits every patch whose absolute position lies in `[absStart, absEnd)`, once each and in
     /// order, without touching the fill positions: the scatter half of a bulk decode that first
     /// writes the fill value (or the unpatched decode) to every row, as Rust's sparse and ALP-RD

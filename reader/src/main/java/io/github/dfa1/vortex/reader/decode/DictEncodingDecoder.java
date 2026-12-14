@@ -3,10 +3,8 @@ package io.github.dfa1.vortex.reader.decode;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
-import io.github.dfa1.vortex.core.compute.DictValidity;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
-import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoDictMetadata;
 import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 import io.github.dfa1.vortex.reader.array.Array;
@@ -333,9 +331,8 @@ public final class DictEncodingDecoder implements EncodingDecoder {
     /// valid iff its code is valid and the pool slot the code references is valid.
     /// Returns `null` when neither side carries validity (all rows valid), and the
     /// codes-side mask unchanged when the pool is all-valid (it is already per-row).
-    /// Output is bit-packed LSB-first ([MaterializedBoolArray] layout). The broadcast
-    /// branch mirrors the `expandXxx` loops (undersized codes buffer = ConstantEncoding
-    /// fan-out) and is split out of the fast path.
+    /// Output is bit-packed LSB-first ([MaterializedBoolArray] layout), assembled by
+    /// [DictValidity#rowBits]; a constant codes child needs only its one code's pool bit.
     ///
     /// @param ctx           decode context (allocation arena)
     /// @param codesBuf      decoded raw codes buffer
@@ -349,48 +346,23 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         if (poolValidity == null) {
             return codesValidity;
         }
-        MemorySegment bits = ctx.arena().allocate((rowCount + 7) >>> 3);
-        long codesCap = SegmentBroadcast.capacity(codesBuf, codePType.byteSize(), rowCount);
-        if (codesCap >= rowCount) {
-            MemorySegment codesBits = codesValidity == null ? null : codesValidity.materialize(ctx.arena());
-            DictValidity.rowBits(codesBuf, codePType.byteSize(), poolValidity.materialize(ctx.arena()),
-                    poolValidity.length(), codesBits, rowCount, bits);
-        } else {
-            for (long i = 0; i < rowCount; i++) {
-                boolean valid = (codesValidity == null || codesValidity.getBoolean(i))
-                        && poolValid(poolValidity, readCode(codesBuf, i % codesCap, codePType));
-                if (valid) {
-                    setBit(bits, i);
-                }
+        int width = codePType.byteSize();
+        MemorySegment poolBits = poolValidity.materialize(ctx.arena());
+        if (SegmentBroadcast.capacity(codesBuf, width, rowCount) < rowCount) {
+            // a constant codes child (the only shape shorter than the rows): every row selects the
+            // same pool value, so the rows are the codes' own validity if it is valid, else all null
+            MemorySegment first = DictValidity.rowBits(ctx.arena(), codesBuf, width, poolBits,
+                    poolValidity.length(), null, 1);
+            if ((first.get(ValueLayout.JAVA_BYTE, 0) & 1) != 0) {
+                return codesValidity;
             }
+            return new MaterializedBoolArray(DTypes.BOOL, rowCount,
+                    ctx.arena().allocate((rowCount + 7) >>> 3).asReadOnly());
         }
+        MemorySegment codesBits = codesValidity == null ? null : codesValidity.materialize(ctx.arena());
+        MemorySegment bits = DictValidity.rowBits(ctx.arena(), codesBuf, width, poolBits, poolValidity.length(),
+                codesBits, rowCount);
         return new MaterializedBoolArray(DTypes.BOOL, rowCount, bits.asReadOnly());
-    }
-
-    /// Untrusted-input guard: a malformed file may carry codes outside the pool, and the
-    /// validity bitmap lookup must fail as [VortexException], never as a raw JDK
-    /// IndexOutOfBoundsException.
-    private static boolean poolValid(BoolArray poolValidity, long code) {
-        if (code >= poolValidity.length()) {
-            throw new VortexException(EncodingId.VORTEX_DICT,
-                    "code " + code + " out of range for pool validity of length " + poolValidity.length());
-        }
-        return poolValidity.getBoolean(code);
-    }
-
-    private static long readCode(MemorySegment codes, long i, PType codePType) {
-        return switch (codePType) {
-            case U8 -> Byte.toUnsignedLong(codes.get(ValueLayout.JAVA_BYTE, i));
-            case U16 -> Short.toUnsignedLong(codes.getAtIndex(VortexFormat.LE_SHORT, i));
-            case U32 -> Integer.toUnsignedLong(codes.getAtIndex(VortexFormat.LE_INT, i));
-            default -> throw new VortexException(EncodingId.VORTEX_DICT, "unexpected code type: " + codePType);
-        };
-    }
-
-    private static void setBit(MemorySegment bits, long i) {
-        long byteIdx = i >>> 3;
-        byte cur = bits.get(ValueLayout.JAVA_BYTE, byteIdx);
-        bits.set(ValueLayout.JAVA_BYTE, byteIdx, (byte) ((cur & 0xff) | (1 << (i & 7))));
     }
 
     private static Array decodeUtf8DictLegacy(DecodeContext ctx, MemorySegment meta) {

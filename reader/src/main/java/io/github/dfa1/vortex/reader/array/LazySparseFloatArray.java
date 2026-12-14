@@ -50,8 +50,7 @@ public record LazySparseFloatArray(
         for (long i = 0; i < length; i++) {
             dst.setAtIndex(VortexFormat.LE_FLOAT, i, fillValue);
         }
-        long numPatches = patchValues == null ? 0 : patchValues.length();
-        SparseArrays.forEachPatchInRange(patchIndices, numPatches, offset, offset + length,
+        SparseArrays.forEachPatchInRange(patchIndices, patchValues, offset, length,
                 (p, row) -> dst.setAtIndex(VortexFormat.LE_FLOAT, row, patchValues.getFloat(p)));
         return dst;
     }
