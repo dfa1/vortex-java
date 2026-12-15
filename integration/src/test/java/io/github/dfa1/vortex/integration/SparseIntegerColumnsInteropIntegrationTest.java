@@ -4,11 +4,9 @@ import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.EncodingId;
-import io.github.dfa1.vortex.inspect.InspectorTree;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.ScanRowRange;
-import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.ColumnEncoding;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import org.apache.arrow.memory.BufferAllocator;
@@ -35,7 +33,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -153,24 +150,14 @@ class SparseIntegerColumnsInteropIntegrationTest {
     void everyColumnIsSparse() throws IOException {
         // Given: the files written in @BeforeAll
         // When
-        Map<String, Set<String>> nullFill = encodingsByColumn(jniFile);
-        Map<String, Set<String>> valueFill = encodingsByColumn(javaFile);
+        Map<String, Set<String>> nullFill = UsedEncodings.byColumn(jniFile);
+        Map<String, Set<String>> valueFill = UsedEncodings.byColumn(javaFile);
 
         // Then: each column hits the decoder this test is about, else it would pass vacuously
         assertThat(nullFill).hasSize(NULL_FILL.getFields().size())
                 .allSatisfy((column, encodings) -> assertThat(encodings).as(column).contains(SPARSE));
         assertThat(valueFill).hasSize(VALUE_FILL.getFields().size())
                 .allSatisfy((column, encodings) -> assertThat(encodings).as(column).contains(SPARSE));
-    }
-
-    private static Map<String, Set<String>> encodingsByColumn(Path file) throws IOException {
-        Map<String, Set<String>> byColumn = new HashMap<>();
-        try (VortexReader reader = VortexReader.open(file)) {
-            for (InspectorTree.Node column : InspectorTree.build(reader).root().children()) {
-                column.fieldName().ifPresent(name -> byColumn.put(name, column.usedEncodings()));
-            }
-        }
-        return byColumn;
     }
 
     private static void writeForcedSparse(Path path, List<VectorSchemaRoot> batches) throws IOException {

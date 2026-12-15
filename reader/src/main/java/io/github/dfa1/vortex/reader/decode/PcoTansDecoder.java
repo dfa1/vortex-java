@@ -15,18 +15,24 @@ final class PcoTansDecoder {
 
     public static final int BATCH_N = 256;
     public static final int ANS_INTERLEAVING = 4;
-    // All arrays indexed by state index in [0, tableSize).
-    private final int[] nextStateIdxBase; // = (symbolXs[sym] << bitsToRead) - tableSize
-    private final int[] bitsToRead;       // bits consumed from bit stream per ANS step
-    private final int[] nodeOffsetBits;   // offset bits for this bin (stored per-state for cache locality)
-    private final long[] stateLowers;     // bin.lower for each state
+    // One packed int and one long per state s, instead of four arrays: meta[s] holds the next
+    // state's base in its low 16 bits ((symbolXs << bitsToRead) - tableSize, below tableSize <= 2^15),
+    // the bits the ANS step reads in bits 16..23 and the bin's offset bits in bits 24..31;
+    // lowers[s] is the bin's lower bound. Two independent loads per step, as pcodec reads one node.
+    private final int[] meta;
+    private final long[] lowers;
+    // Bits one element reads at most: its ANS step plus its offset. Bounds a batch's reads, so a
+    // batch that fits the stream decodes without checking each read.
+    private final int maxElementBits;
+    // Whether a bin's offset is wider than one 8-byte load reads, as a float's can be: decided per
+    // table, so the offset loop never branches on the width per element.
+    private final boolean wideOffsets;
 
-    private PcoTansDecoder(int[] nextStateIdxBase, int[] bitsToRead,
-            int[] nodeOffsetBits, long[] stateLowers) {
-        this.nextStateIdxBase = nextStateIdxBase;
-        this.bitsToRead = bitsToRead;
-        this.nodeOffsetBits = nodeOffsetBits;
-        this.stateLowers = stateLowers;
+    private PcoTansDecoder(int[] meta, long[] lowers, int maxReadBits, int maxOffsetBits) {
+        this.meta = meta;
+        this.lowers = lowers;
+        this.maxElementBits = maxReadBits + maxOffsetBits;
+        this.wideOffsets = maxOffsetBits > LeBitReader.FAST_MAX_BITS;
     }
 
     /// Build the decode table from chunk latent-var metadata.
@@ -41,7 +47,7 @@ final class PcoTansDecoder {
             // this decoder is consulted — a corrupt file pairing zero bins with a nonzero
             // ansSizeLog previously indexed a real 1-entry table out of bounds, a raw
             // ArrayIndexOutOfBoundsException instead of a VortexException (ADR 0003).
-            return new PcoTansDecoder(new int[tableSize], new int[tableSize], new int[tableSize], new long[tableSize]);
+            return new PcoTansDecoder(new int[tableSize], new long[tableSize], 0, 0);
         }
 
         int[] weights = new int[bins.length];
@@ -52,24 +58,23 @@ final class PcoTansDecoder {
         int[] stateSymbols = spreadStateSymbols(weights, tableSize);
 
         int[] symbolXs = weights.clone();
-        int[] nextStateIdxBase = new int[tableSize];
-        int[] bitsToRead = new int[tableSize];
-        int[] nodeOffsetBits = new int[tableSize];
-        long[] stateLowers = new long[tableSize];
-
+        int[] meta = new int[tableSize];
+        long[] lowers = new long[tableSize];
+        int maxReadBits = 0;
+        int maxOffsetBits = 0;
         for (int s = 0; s < tableSize; s++) {
             int sym = stateSymbols[s];
             int xs = symbolXs[sym];
             int btr = Integer.numberOfLeadingZeros(xs) - Integer.numberOfLeadingZeros(tableSize);
-            int nextBase = xs << btr;
-            nextStateIdxBase[s] = nextBase - tableSize;
-            bitsToRead[s] = btr;
-            nodeOffsetBits[s] = sym < bins.length ? bins[sym].offsetBits() : 0;
-            stateLowers[s] = sym < bins.length ? bins[sym].lower() : 0L;
+            int nextBase = (xs << btr) - tableSize;
+            int offsetBits = sym < bins.length ? bins[sym].offsetBits() : 0;
+            meta[s] = nextBase | btr << 16 | offsetBits << 24;
+            lowers[s] = sym < bins.length ? bins[sym].lower() : 0L;
+            maxReadBits = Math.max(maxReadBits, btr);
+            maxOffsetBits = Math.max(maxOffsetBits, offsetBits);
             symbolXs[sym]++;
         }
-
-        return new PcoTansDecoder(nextStateIdxBase, bitsToRead, nodeOffsetBits, stateLowers);
+        return new PcoTansDecoder(meta, lowers, maxReadBits, maxOffsetBits);
     }
 
     /// Port of `Spec::spread_state_symbols` from pcodec.
@@ -120,18 +125,72 @@ final class PcoTansDecoder {
     public void decodeBatch(LeBitReader reader, int[] ansStateIdxs, int batchN,
             long[] batchLowers, int[] batchOffsetBits,
             MemorySegment out, long outByteOffset) {
-        int tableSize = nextStateIdxBase.length;
+        // Every read of the batch starts before batchN * maxElementBits past the position: when the
+        // reader can serve all of those unchecked, as almost every batch of a page allows, none is checked.
+        if (reader.fitsUnchecked((long) batchN * maxElementBits)) {
+            reader.seek(decodeBatchInBounds(reader.data(), reader.bitPosition(), ansStateIdxs, batchN,
+                    batchLowers, batchOffsetBits, out, outByteOffset));
+        } else {
+            decodeBatchChecked(reader, ansStateIdxs, batchN, batchLowers, batchOffsetBits, out, outByteOffset);
+        }
+    }
+
+    // The bit position stays in a local across the batch, as pcodec's batch decode keeps it: as a
+    // field of the reader, every read stored and reloaded it, a chain through memory per element.
+    private long decodeBatchInBounds(MemorySegment data, long bitPos, int[] ansStateIdxs, int batchN,
+            long[] batchLowers, int[] batchOffsetBits, MemorySegment out, long outByteOffset) {
+        long at = bitPos;
         for (int i = 0; i < batchN; i++) {
-            int si = ansStateIdxs[i % ANS_INTERLEAVING];
-            batchLowers[i] = stateLowers[si];
-            batchOffsetBits[i] = nodeOffsetBits[si];
-            long ansVal = reader.readBits(bitsToRead[si]);
-            int nextSi = nextStateIdxBase[si] + (int) ansVal;
-            if (nextSi < 0 || nextSi >= tableSize) {
-                throw new VortexException(EncodingId.VORTEX_PCO,
-                        "corrupt pco ANS state " + nextSi + " out of range [0, " + tableSize + ")");
+            int lane = i & (ANS_INTERLEAVING - 1);
+            int si = ansStateIdxs[lane];
+            int m = meta[si];
+            int read = (m >>> 16) & 0xFF;
+            batchLowers[i] = lowers[si];
+            batchOffsetBits[i] = m >>> 24;
+            int nextSi = (m & 0xFFFF) + (int) LeBitReader.peek(data, at, read);
+            at += read;
+            if (nextSi < 0 || nextSi >= meta.length) {
+                throw corruptState(nextSi, meta.length);
             }
-            ansStateIdxs[i % ANS_INTERLEAVING] = nextSi;
+            ansStateIdxs[lane] = nextSi;
+        }
+        // Offsets, one loop per kind of table: a width branch per element kept C2 from hoisting the
+        // segments' access checks out of the loop, which cost a float column 40% of its decode
+        long pos = outByteOffset;
+        if (wideOffsets) {
+            for (int i = 0; i < batchN; i++) {
+                int offsetBits = batchOffsetBits[i];
+                out.set(LE_LONG, pos, batchLowers[i] + LeBitReader.peekTwoLoads(data, at, offsetBits));
+                at += offsetBits;
+                pos += Long.BYTES;
+            }
+        } else {
+            for (int i = 0; i < batchN; i++) {
+                int offsetBits = batchOffsetBits[i];
+                out.set(LE_LONG, pos, batchLowers[i] + LeBitReader.peek(data, at, offsetBits));
+                at += offsetBits;
+                pos += Long.BYTES;
+            }
+        }
+        return at;
+    }
+
+    // The batches near the end of the stream: each read checked, so a truncated stream fails as
+    // VortexException.
+    private void decodeBatchChecked(LeBitReader reader, int[] ansStateIdxs, int batchN,
+            long[] batchLowers, int[] batchOffsetBits, MemorySegment out, long outByteOffset) {
+        for (int i = 0; i < batchN; i++) {
+            int lane = i & (ANS_INTERLEAVING - 1);
+            int si = ansStateIdxs[lane];
+            int m = meta[si];
+            batchLowers[i] = lowers[si];
+            batchOffsetBits[i] = m >>> 24;
+            long ansVal = reader.readBits((m >>> 16) & 0xFF);
+            int nextSi = (m & 0xFFFF) + (int) ansVal;
+            if (nextSi < 0 || nextSi >= meta.length) {
+                throw corruptState(nextSi, meta.length);
+            }
+            ansStateIdxs[lane] = nextSi;
         }
         long pos = outByteOffset;
         for (int i = 0; i < batchN; i++) {
@@ -139,5 +198,10 @@ final class PcoTansDecoder {
             out.set(LE_LONG, pos, batchLowers[i] + offset);
             pos += Long.BYTES;
         }
+    }
+
+    private static VortexException corruptState(int nextSi, int tableSize) {
+        return new VortexException(EncodingId.VORTEX_PCO,
+                "corrupt pco ANS state " + nextSi + " out of range [0, " + tableSize + ")");
     }
 }

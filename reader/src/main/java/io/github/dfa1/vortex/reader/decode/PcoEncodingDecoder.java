@@ -5,7 +5,6 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
-import io.github.dfa1.vortex.core.io.PTypeIO;
 import io.github.dfa1.vortex.core.proto.ProtoPcoChunkInfo;
 import io.github.dfa1.vortex.core.proto.ProtoPcoMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPcoPageInfo;
@@ -23,7 +22,9 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 
+import static io.github.dfa1.vortex.core.io.VortexFormat.LE_INT;
 import static io.github.dfa1.vortex.core.io.VortexFormat.LE_LONG;
+import static io.github.dfa1.vortex.core.io.VortexFormat.LE_SHORT;
 
 /// Read-only decoder for `vortex.pco` — port of pcodec.
 public final class PcoEncodingDecoder implements EncodingDecoder {
@@ -219,11 +220,12 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
         }
 
         int elemBytes = ptype.byteSize();
-        MemorySegment compactOut = ctx.arena().allocate(validCount * elemBytes);
-        for (long i = 0; i < validCount; i++) {
-            long latent = rawLatents.get(LE_LONG, i * Long.BYTES);
-            PTypeIO.set(compactOut, i * elemBytes, ptype, fromLatentOrdered(latent, ptype));
+        // A 64-bit value is as wide as its latent, so it is written back over it: no second buffer
+        MemorySegment compactOut = rawLatents;
+        if (elemBytes != Long.BYTES) {
+            compactOut = ctx.arena().allocate(validCount * elemBytes);
         }
+        writeValues(rawLatents, validCount, ptype, compactOut);
 
         if (validity == null) {
             return toArray(dtype, n, compactOut);
@@ -468,20 +470,67 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
         return (s >> quantization) & mask;
     }
 
+    /// Writes `count` latents back as `ptype` values: the inverse of pcodec's order-preserving map,
+    /// one loop per width with the ptype dispatched once. Per row, a switch on the ptype and a write
+    /// through a ptype-selected `MethodHandle` (`PTypeIO.set`) cost more than the decode itself.
+    private static void writeValues(MemorySegment latents, long count, PType ptype, MemorySegment out) {
+        switch (ptype) {
+            case I16, U16 -> {
+                long flip = ptype == PType.I16 ? 0x8000L : 0L;
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_SHORT, i, (short) (latents.getAtIndex(LE_LONG, i) ^ flip));
+                }
+            }
+            case I32, U32 -> {
+                long flip = ptype == PType.I32 ? 0x80000000L : 0L;
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_INT, i, (int) (latents.getAtIndex(LE_LONG, i) ^ flip));
+                }
+            }
+            case I64 -> {
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_LONG, i, latents.getAtIndex(LE_LONG, i) ^ Long.MIN_VALUE);
+                }
+            }
+            case U64 -> {
+                // a U64 latent is its value: copy only when writing to another buffer
+                if (out != latents) {
+                    MemorySegment.copy(latents, 0, out, 0, count * Long.BYTES);
+                }
+            }
+            case F16 -> {
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_SHORT, i, (short) fromLatentOrdered(latents.getAtIndex(LE_LONG, i), PType.F16));
+                }
+            }
+            case F32 -> {
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_INT, i, (int) fromLatentOrdered(latents.getAtIndex(LE_LONG, i), PType.F32));
+                }
+            }
+            case F64 -> {
+                for (long i = 0; i < count; i++) {
+                    out.setAtIndex(LE_LONG, i, fromLatentOrdered(latents.getAtIndex(LE_LONG, i), PType.F64));
+                }
+            }
+            default -> throw new VortexException(EncodingId.VORTEX_PCO, "pco: unsupported ptype " + ptype);
+        }
+    }
+
     private static long fromLatentOrdered(long latent, PType ptype) {
         return switch (ptype) {
-            case I16 -> latent ^ 0x8000L;
+            // Floats: a latent with its top bit set clears it, any other flips every bit. Branch-free
+            // (the mask is the sign-bit flip or all ones), as the sign of real data is a coin toss
+            // the branch kept mispredicting.
             case F16 -> {
                 long l16 = latent & 0xFFFFL;
-                yield (l16 & 0x8000L) != 0 ? l16 ^ 0x8000L : l16 ^ 0xFFFFL;
+                yield l16 ^ (((l16 >> 15) & 1L) - 1L | 0x8000L) & 0xFFFFL;
             }
-            case I32 -> latent ^ 0x80000000L;
-            case I64 -> latent ^ Long.MIN_VALUE;
             case F32 -> {
                 long l32 = latent & 0xFFFFFFFFL;
-                yield (l32 & 0x80000000L) != 0 ? l32 ^ 0x80000000L : l32 ^ 0xFFFFFFFFL;
+                yield l32 ^ (((l32 >> 31) & 1L) - 1L | 0x80000000L) & 0xFFFFFFFFL;
             }
-            case F64 -> (latent & Long.MIN_VALUE) != 0 ? latent ^ Long.MIN_VALUE : ~latent;
+            case F64 -> latent ^ (~(latent >> 63) | Long.MIN_VALUE);
             default -> latent;
         };
     }
@@ -490,13 +539,25 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
             int pageN, long[] moments, int dtypeSize) {
         long mid = typeMid(dtypeSize);
         long mask = typeMask(dtypeSize);
-
+        int last = moments.length - 1;
+        if (last < 0) {
+            for (int i = 0; i < pageN; i++) {
+                long byteOff = offset + (long) i * Long.BYTES;
+                rawLatents.set(LE_LONG, byteOff, (rawLatents.get(LE_LONG, byteOff) ^ mid) & mask);
+            }
+            return;
+        }
+        // the innermost order's running sum re-centres each delta as it reads it: one pass over the
+        // page instead of a re-centring pass and then the sum
+        long first = moments[last] & mask;
         for (int i = 0; i < pageN; i++) {
             long byteOff = offset + (long) i * Long.BYTES;
-            rawLatents.set(LE_LONG, byteOff, (rawLatents.get(LE_LONG, byteOff) ^ mid) & mask);
+            long delta = (rawLatents.get(LE_LONG, byteOff) ^ mid) & mask;
+            rawLatents.set(LE_LONG, byteOff, first);
+            first = (first + delta) & mask;
         }
 
-        for (int m = moments.length - 1; m >= 0; m--) {
+        for (int m = last - 1; m >= 0; m--) {
             long moment = moments[m] & mask;
             for (int i = 0; i < pageN; i++) {
                 long byteOff = offset + (long) i * Long.BYTES;
@@ -595,27 +656,21 @@ public final class PcoEncodingDecoder implements EncodingDecoder {
 
     /// A half-precision product, rounded to nearest-even like `half::f16`'s `Mul`: two 11-bit
     /// significands multiply exactly in `float`, so rounding once to half is the correct result.
+    // The order-preserving map, branch-free as its inverse in fromLatentOrdered: a negative value
+    // flips every bit, any other only its sign bit.
     private static long toLatentOrderedF16(float f) {
         int bits = Short.toUnsignedInt(Float.floatToFloat16(f));
-        return (bits & 0x8000) != 0 ? (~bits) & 0xFFFFL : (bits ^ 0x8000) & 0xFFFFL;
+        return (bits ^ (-((bits >>> 15) & 1) | 0x8000)) & 0xFFFFL;
     }
 
     private static long toLatentOrderedF32(float f) {
         int bits = Float.floatToRawIntBits(f);
-        if ((bits & 0x80000000) != 0) {
-            return (~bits) & 0xFFFFFFFFL;
-        } else {
-            return (bits ^ 0x80000000) & 0xFFFFFFFFL;
-        }
+        return (bits ^ ((bits >> 31) | 0x80000000)) & 0xFFFFFFFFL;
     }
 
     private static long toLatentOrderedF64(double d) {
         long bits = Double.doubleToRawLongBits(d);
-        if ((bits & Long.MIN_VALUE) != 0) {
-            return ~bits;
-        } else {
-            return bits ^ Long.MIN_VALUE;
-        }
+        return bits ^ ((bits >> 63) | Long.MIN_VALUE);
     }
 
     /// Pco's FloatMult `join_latents`: `to_latent_ordered(mult * base) + adj`, then `toggle_center`.
