@@ -47,7 +47,11 @@ record StructLiterals(String sql, List<DType.Struct> types) {
     }
 
     /// The index just past the quoted string starting at `start`, `''` an escaped quote.
-    private static int stringEnd(String sql, int start) {
+    ///
+    /// @param sql   the SQL
+    /// @param start the index of the opening quote
+    /// @return the index just past the closing quote
+    static int stringEnd(String sql, int start) {
         int i = start + 1;
         while (i < sql.length()) {
             if (sql.charAt(i) == '\'') {
