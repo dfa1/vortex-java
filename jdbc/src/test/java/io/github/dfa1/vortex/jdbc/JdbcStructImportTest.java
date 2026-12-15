@@ -8,6 +8,7 @@ import io.github.dfa1.vortex.reader.ScanIterator;
 import io.github.dfa1.vortex.reader.ScanOptions;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.reader.array.IntArray;
+import io.github.dfa1.vortex.reader.array.ListArray;
 import io.github.dfa1.vortex.reader.array.StructArray;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import org.junit.jupiter.api.Test;
@@ -68,6 +69,101 @@ class JdbcStructImportTest {
             // When / Then
             assertThatThrownBy(() -> JdbcImporter.importQuery(conn, "SELECT * FROM t", tmp.resolve("t.vortex")))
                     .isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("withColumnType");
+        }
+    }
+
+    @Test
+    void importsAListOfStructs(@TempDir Path tmp) throws Exception {
+        // Given a list of H2 ROWs, each a one-row result set only readable while its row is current
+        Path file = tmp.resolve("t.vortex");
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:structs3;DB_CLOSE_DELAY=-1");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE t (id INT NOT NULL, ps ROW(name VARCHAR, age INT) ARRAY NOT NULL)");
+            st.execute("INSERT INTO t VALUES (1, ARRAY[ROW('alice', 30), ROW('bob', 25)]), (2, ARRAY[ROW('eve', 40)])");
+
+            // When
+            JdbcImporter.importQuery(conn, "SELECT * FROM t ORDER BY id", file,
+                    JdbcImportOptions.defaults().withColumnType("PS", new DType.List(PERSON, false)));
+        }
+
+        // Then
+        try (VortexReader reader = VortexReader.open(file);
+             ScanIterator it = reader.scan(ScanOptions.all());
+             Chunk chunk = it.next()) {
+            StructArray people = (StructArray) ((ListArray) chunk.column(ColumnName.of("PS")))
+                    .elements();
+            assertThat(people.length()).isEqualTo(3);
+            assertThat(((VarBinArray) people.field(0)).getString(2)).isEqualTo("eve");
+            assertThat(((IntArray) people.field(1)).getInt(1)).isEqualTo(25);
+        }
+    }
+
+    @Test
+    void aNullStructRowImportsWithItsFieldsNonNullable(@TempDir Path tmp) throws Exception {
+        // Given a nullable struct whose fields are not: a NULL row is the struct's, not its fields'
+        Path file = tmp.resolve("t.vortex");
+        DType.Struct nullablePerson = new DType.Struct(PERSON.fieldNames(), PERSON.fieldTypes(), true);
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:structs4;DB_CLOSE_DELAY=-1");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE t (id INT NOT NULL, p ROW(name VARCHAR, age INT))");
+            st.execute("INSERT INTO t VALUES (1, ROW('alice', 30)), (2, NULL)");
+
+            // When
+            JdbcImporter.importQuery(conn, "SELECT * FROM t ORDER BY id", file,
+                    JdbcImportOptions.defaults().withColumnType("P", nullablePerson));
+        }
+
+        // Then
+        try (VortexReader reader = VortexReader.open(file);
+             ScanIterator it = reader.scan(ScanOptions.all());
+             Chunk chunk = it.next()) {
+            StructArray p = chunk.column(ColumnName.of("P"));
+            assertThat(p.isValid(0)).isTrue();
+            assertThat(p.isValid(1)).isFalse();
+        }
+    }
+
+    @Test
+    void aNullForANonNullableDeclaredFieldIsRefused(@TempDir Path tmp) throws Exception {
+        // Given a NULL age, where the declared type says age is never null: it was stored as 0
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:structs5;DB_CLOSE_DELAY=-1");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE t (p ROW(name VARCHAR, age INT) NOT NULL)");
+            st.execute("INSERT INTO t VALUES (ROW('alice', NULL))");
+
+            // When / Then
+            assertThatThrownBy(() -> JdbcImporter.importQuery(conn, "SELECT * FROM t", tmp.resolve("t.vortex"),
+                    JdbcImportOptions.defaults().withColumnType("P", PERSON)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-nullable");
+        }
+    }
+
+    @Test
+    void aValuePastTheDeclaredWidthIsRefused(@TempDir Path tmp) throws Exception {
+        // Given 3e9 in a field declared i32: it wrapped to -1294967296
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:structs6;DB_CLOSE_DELAY=-1");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE t (p ROW(name VARCHAR, age BIGINT) NOT NULL)");
+            st.execute("INSERT INTO t VALUES (ROW('alice', 3000000000))");
+
+            // When / Then
+            assertThatThrownBy(() -> JdbcImporter.importQuery(conn, "SELECT * FROM t", tmp.resolve("t.vortex"),
+                    JdbcImportOptions.defaults().withColumnType("P", PERSON)))
+                    .isInstanceOf(ArithmeticException.class);
+        }
+    }
+
+    @Test
+    void aTypeDeclaredForNoColumnIsRefused(@TempDir Path tmp) throws Exception {
+        // Given a lower-case label, where H2 upper-cases the unquoted column name
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:structs7;DB_CLOSE_DELAY=-1");
+             Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE t (p ROW(name VARCHAR, age INT))");
+
+            // When / Then
+            assertThatThrownBy(() -> JdbcImporter.importQuery(conn, "SELECT * FROM t", tmp.resolve("t.vortex"),
+                    JdbcImportOptions.defaults().withColumnType("p", PERSON)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("[P]");
         }
     }
 }
