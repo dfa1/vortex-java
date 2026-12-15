@@ -285,26 +285,25 @@ class RustSqlLogicTestIntegrationTest {
             return options;
         }
 
-        /// Qualifies each struct column of `tables` with its table's name: Calcite reads `person.name`
-        /// as column `name` of table `person`, where DuckDB reads field `name` of column `person`.
+        /// Each existing table's struct columns, for [StructQualifier] to qualify.
         private static String qualifyStructs(String sql, Map<String, Path> tables) throws IOException {
-            String qualified = sql;
+            Map<String, List<String>> structColumns = new LinkedHashMap<>();
             for (Map.Entry<String, Path> table : tables.entrySet()) {
                 if (!Files.exists(table.getValue())) {
                     continue;
                 }
                 try (VortexReader reader = VortexReader.open(table.getValue())) {
                     DType.Struct schema = (DType.Struct) reader.dtype();
+                    List<String> columns = new ArrayList<>();
                     for (int f = 0; f < schema.fieldNames().size(); f++) {
                         if (schema.fieldTypes().get(f) instanceof DType.Struct) {
-                            String column = Pattern.quote(schema.fieldNames().get(f).value());
-                            qualified = qualified.replaceAll("(?<![\\w.\"])\\b(" + column + ")\\.",
-                                    Matcher.quoteReplacement("\"" + table.getKey() + "\".") + "$1.");
+                            columns.add(schema.fieldNames().get(f).value());
                         }
                     }
+                    structColumns.put(table.getKey(), columns);
                 }
             }
-            return qualified;
+            return StructQualifier.qualify(sql, structColumns);
         }
 
         private static Connection connect(Map<String, Path> tables, Map<String, String> views) throws SQLException {
