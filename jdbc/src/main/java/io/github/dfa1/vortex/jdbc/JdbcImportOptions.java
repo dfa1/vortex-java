@@ -99,7 +99,7 @@ public final class JdbcImportOptions {
         return new JdbcImportOptions(fetchSize, chunkSize, writeOptions, listener, columnTypes);
     }
 
-    /// Returns a copy declaring the type of the column labelled `column`. A `STRUCT` column must be
+    /// Returns a copy declaring the type of the column labeled `column`. A `STRUCT` column must be
     /// declared: JDBC metadata names neither its fields nor their types. Any other column may be,
     /// to override the type its metadata maps to.
     ///
