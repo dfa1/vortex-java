@@ -11,9 +11,13 @@ import dev.vortex.jni.NativeLoader;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
+import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.inspect.InspectorTree;
 import io.github.dfa1.vortex.reader.ReadRegistry;
+import io.github.dfa1.vortex.reader.ScanFilter;
+import io.github.dfa1.vortex.reader.ScanRowRange;
 import io.github.dfa1.vortex.reader.VortexReader;
+import io.github.dfa1.vortex.writer.ColumnEncoding;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
 import io.github.dfa1.vortex.writer.encode.OnPairEncodingEncoder;
@@ -22,6 +26,8 @@ import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -105,6 +111,68 @@ class OnPairInteropIntegrationTest {
 
         // Then
         assertThat(usedEncodings(file)).doesNotContain("vortex.onpair");
+    }
+
+    /// The decode side (#923): vortex-java reads the codes from their segment with one loop per code
+    /// width and copies each token's 16 unpacked bytes, so its read has to match vortex-jni's row for
+    /// row. The writer narrows the codes to the largest one: a tiny vocabulary keeps the dictionary
+    /// under 256 tokens (`u8` codes), URL-like rows and random words train past it (`u16` codes);
+    /// each with and without nulls, on full, row-range, tail and filtered scans.
+    @ParameterizedTest(name = "{0} vocabulary, nullable {1}")
+    @CsvSource({"tiny, false", "tiny, true", "small, false", "small, true", "large, false", "large, true"})
+    void javaAndJniReadTheSameRows(String vocabulary, boolean nullable, @TempDir Path tmp) throws IOException {
+        // Given — 20,011 rows in two chunks, OnPair as the only string encoder
+        Path file = tmp.resolve("onpair_" + vocabulary + "_" + nullable + ".vtx");
+        DType.Struct schema = new DType.Struct(List.of(ColumnName.of("s")), List.of(new DType.Utf8(nullable)), false);
+        Random random = new Random(923L);
+        String[] first = rows(10_000, vocabulary, nullable, random);
+        String[] second = rows(10_011, vocabulary, nullable, random);
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var writer = VortexWriter.create(ch, schema, WriteOptions.defaults()
+                     .withColumnEncoding(ColumnName.of("s"), ColumnEncoding.candidates(
+                             EncodingId.VORTEX_ONPAIR,
+                             EncodingId.FASTLANES_BITPACKED)))) {
+            writer.writeChunk(Map.of(ColumnName.of("s"), first));
+            writer.writeChunk(Map.of(ColumnName.of("s"), second));
+        }
+        assertThat(usedEncodings(file)).contains("vortex.onpair");
+
+        for (io.github.dfa1.vortex.reader.ScanOptions scan : List.of(
+                io.github.dfa1.vortex.reader.ScanOptions.all(),
+                io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(1_234, 5_678)),
+                io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(9_000, 13_000)),
+                io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(20_006, 20_011)),
+                io.github.dfa1.vortex.reader.ScanOptions.all().withFilter(ScanFilter.eq(ColumnName.of("s"), first[17])))) {
+            // When
+            long rows = ArrowOracle.assertSameRead(file, scan);
+
+            // Then — both readers agree (ArrowOracle), and on a non-empty result
+            assertThat(rows).as(scan.toString()).isPositive();
+        }
+    }
+
+    // Tiny: 1 to 4 letters over {a, b}, too few byte pairs for 256 tokens. Small: URL-like rows over
+    // a small vocabulary. Large: random hex words. One row in ten null when nullable.
+    private static String[] rows(int n, String vocabulary, boolean nullable, Random random) {
+        String[] out = new String[n];
+        String[] small = urls(n, random.nextLong());
+        for (int i = 0; i < n; i++) {
+            if (nullable && random.nextInt(10) == 0) {
+                continue;
+            }
+            if (vocabulary.equals("tiny")) {
+                StringBuilder word = new StringBuilder();
+                for (int k = 1 + random.nextInt(4); k > 0; k--) {
+                    word.append(random.nextBoolean() ? 'a' : 'b');
+                }
+                out[i] = word.toString();
+            } else if (vocabulary.equals("small")) {
+                out[i] = small[i];
+            } else {
+                out[i] = Long.toHexString(random.nextLong()) + "-" + Integer.toHexString(random.nextInt(1 << 20));
+            }
+        }
+        return out;
     }
 
     private static void assertJniMatches(Path file, String[] data) throws IOException {

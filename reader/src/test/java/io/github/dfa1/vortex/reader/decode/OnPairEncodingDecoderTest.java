@@ -10,6 +10,8 @@ import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.VarBinArray;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -59,6 +61,41 @@ class OnPairEncodingDecoderTest {
         assertThatThrownBy(() -> decode(DICT_OFFSETS, new short[]{3}, new int[]{0, 1}, new int[]{1}))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("out of range");
+    }
+
+    @Test
+    void decode_signedCodes_decodeAsTheirValues() {
+        // Given — i16 codes, as Rust accepts any integer codes type
+
+        // When
+        Array result = decode(DICT_OFFSETS, TestSegments.leShorts((short) 0, (short) 1, (short) 2, (short) 0),
+                ProtoPType.I16, 4, new int[]{0, 2, 2, 4}, new int[]{3, 0, 4});
+
+        // Then
+        assertThat(strings((VarBinArray) result)).containsExactly("abc", "", "deab");
+    }
+
+    @Test
+    void decode_negativeSignedCode_throwsVortexException() {
+        // Given — an i16 code of -1, which reads as 65535 unsigned
+
+        // When / Then
+        assertThatThrownBy(() -> decode(DICT_OFFSETS, TestSegments.leShorts((short) -1), ProtoPType.I16, 1,
+                new int[]{0, 1}, new int[]{1}))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("out of range");
+    }
+
+    @ParameterizedTest(name = "window of {0} code(s)")
+    @ValueSource(ints = {0, 1})
+    void decode_floatCodes_throwVortexException(int windowCodes) {
+        // Given — f32 codes, which Rust refuses as not an integer type, even over an empty window
+
+        // When / Then
+        assertThatThrownBy(() -> decode(DICT_OFFSETS, TestSegments.leFloats(0f), ProtoPType.F32, 1,
+                new int[]{0, windowCodes}, new int[]{windowCodes == 0 ? 0 : 2}))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("integer");
     }
 
     @Test
@@ -121,12 +158,17 @@ class OnPairEncodingDecoderTest {
     }
 
     private static Array decode(int[] dictOffsets, short[] codes, int[] codesOffsets, int[] lengths) {
-        var meta = new ProtoOnPairMetadata(ProtoPType.U32, dictOffsets.length - 1, codes.length,
-                ProtoPType.U32, ProtoPType.U16, ProtoPType.U32);
+        return decode(dictOffsets, TestSegments.leShorts(codes), ProtoPType.U16, codes.length, codesOffsets, lengths);
+    }
+
+    private static Array decode(int[] dictOffsets, MemorySegment codes, ProtoPType codesPtype, int codesLen,
+            int[] codesOffsets, int[] lengths) {
+        var meta = new ProtoOnPairMetadata(ProtoPType.U32, dictOffsets.length - 1, codesLen,
+                ProtoPType.U32, codesPtype, ProtoPType.U32);
         MemorySegment[] segments = {
             // Read-padded past the last token start, as Rust and our writer lay the dictionary out
             MemorySegment.ofArray(Arrays.copyOf(DICT.getBytes(StandardCharsets.UTF_8), DICT.length() + 16)),
-            TestSegments.leInts(dictOffsets), TestSegments.leShorts(codes),
+            TestSegments.leInts(dictOffsets), codes,
             TestSegments.leInts(codesOffsets), TestSegments.leInts(lengths)};
         ArrayNode[] children = new ArrayNode[4];
         for (int i = 0; i < 4; i++) {
