@@ -7,9 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Scans of OnPair-compressed strings are 1.4× faster. ([#923](https://github.com/dfa1/vortex-java/issues/923))
-
 ## [0.23.1] — 2026-12-18
 
 ### Added
@@ -17,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `JdbcImporter` imports `STRUCT` columns, their type declared with `JdbcImportOptions.withColumnType`. ([#898](https://github.com/dfa1/vortex-java/issues/898))
 
 ### Changed
-- Scans are faster: sparse integer and boolean columns and dictionaries holding nulls up to 1.7×, Pco columns up to 9×, and sequence, constant and run-length encoded columns too. ([#901](https://github.com/dfa1/vortex-java/issues/901), [#920](https://github.com/dfa1/vortex-java/issues/920), [#921](https://github.com/dfa1/vortex-java/issues/921))
+- Scans are faster: sparse integer and boolean columns and dictionaries holding nulls up to 1.7×, Pco columns up to 9×, OnPair strings 1.4×, and sequence, constant and run-length encoded columns too. ([#901](https://github.com/dfa1/vortex-java/issues/901), [#920](https://github.com/dfa1/vortex-java/issues/920), [#921](https://github.com/dfa1/vortex-java/issues/921), [#923](https://github.com/dfa1/vortex-java/issues/923))
 
 ### Fixed
 - A scan filter `isNull`/`isNotNull` on a nullable struct column sees the struct's null rows. ([#919](https://github.com/dfa1/vortex-java/pull/919))
