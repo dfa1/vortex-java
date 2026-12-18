@@ -1,5 +1,11 @@
 package io.github.dfa1.vortex.reader.array;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
+
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 
 import java.util.Objects;
@@ -30,5 +36,16 @@ public record LazyConstantFloatArray(DType dtype, long length, float value) impl
             acc = op.applyAsDouble(acc, v);
         }
         return acc;
+    }
+
+    // a direct loop: the interface default walks forEachFloat with a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        long n = length;
+        MemorySegment dst = arena.allocate(n * 4L, 4);
+        for (long i = 0; i < n; i++) {
+            dst.setAtIndex(VortexFormat.LE_FLOAT, i, getFloat(i));
+        }
+        return dst;
     }
 }

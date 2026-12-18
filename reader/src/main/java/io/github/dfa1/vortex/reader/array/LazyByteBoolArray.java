@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
 import io.github.dfa1.vortex.core.model.DType;
 
 import java.lang.foreign.MemorySegment;
@@ -41,5 +43,25 @@ public record LazyByteBoolArray(DType dtype, long length, MemorySegment bytes) i
         for (long i = 0; i < n; i++) {
             c.accept(bytes.get(ValueLayout.JAVA_BYTE, i) != 0);
         }
+    }
+
+    // packs eight bytes per bitmap byte directly: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        long n = length;
+        long outBytes = (n + 7) / 8;
+        MemorySegment dst = arena.allocate(outBytes);
+        for (long k = 0; k < outBytes; k++) {
+            int packed = 0;
+            long from = k << 3;
+            int bits = (int) Math.min(8, n - from);
+            for (int b = 0; b < bits; b++) {
+                if (bytes.get(ValueLayout.JAVA_BYTE, from + b) != 0) {
+                    packed |= 1 << b;
+                }
+            }
+            dst.set(ValueLayout.JAVA_BYTE, k, (byte) packed);
+        }
+        return dst;
     }
 }

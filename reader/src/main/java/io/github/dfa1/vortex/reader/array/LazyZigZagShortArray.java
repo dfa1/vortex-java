@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.io.VortexFormat;
@@ -38,5 +40,16 @@ public record LazyZigZagShortArray(DType dtype, long length, MemorySegment encod
             result = op.applyAsLong(result, unsigned ? Short.toUnsignedLong(v) : (long) v);
         }
         return result;
+    }
+
+    // a direct loop: the interface default walks forEachShort with a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        long n = length;
+        MemorySegment dst = arena.allocate(n * 2L, 2);
+        for (long i = 0; i < n; i++) {
+            dst.setAtIndex(VortexFormat.LE_SHORT, i, getShort(i));
+        }
+        return dst;
     }
 }

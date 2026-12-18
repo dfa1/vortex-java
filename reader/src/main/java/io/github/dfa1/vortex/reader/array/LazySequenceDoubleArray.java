@@ -1,5 +1,11 @@
 package io.github.dfa1.vortex.reader.array;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
+
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 
 import java.util.Objects;
@@ -57,5 +63,16 @@ public record LazySequenceDoubleArray(DType dtype, long length, double base, dou
     @Override
     public Array limited(long rows) {
         return rows >= length ? this : new LazySequenceDoubleArray(dtype, rows, base, multiplier);
+    }
+
+    // a direct loop: the interface default walks forEachDouble with a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        long n = length;
+        MemorySegment dst = arena.allocate(n * 8L, 8);
+        for (long i = 0; i < n; i++) {
+            dst.setAtIndex(VortexFormat.LE_DOUBLE, i, getDouble(i));
+        }
+        return dst;
     }
 }

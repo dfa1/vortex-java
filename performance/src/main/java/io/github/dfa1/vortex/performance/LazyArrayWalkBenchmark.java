@@ -7,9 +7,11 @@ import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
 import io.github.dfa1.vortex.reader.array.FloatArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
+import io.github.dfa1.vortex.reader.array.LazyConstantLongArray;
 import io.github.dfa1.vortex.reader.array.LazyRleByteArray;
 import io.github.dfa1.vortex.reader.array.LazyRleIntArray;
 import io.github.dfa1.vortex.reader.array.LazyRleLongArray;
+import io.github.dfa1.vortex.reader.array.LazySequenceLongArray;
 import io.github.dfa1.vortex.reader.array.LazySparseDoubleArray;
 import io.github.dfa1.vortex.reader.array.LazySparseFloatArray;
 import io.github.dfa1.vortex.reader.array.LazySparseIntArray;
@@ -21,6 +23,7 @@ import io.github.dfa1.vortex.reader.array.MaterializedIntArray;
 import io.github.dfa1.vortex.reader.array.MaterializedLongArray;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
 import java.util.concurrent.TimeUnit;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -71,6 +74,12 @@ public class LazyArrayWalkBenchmark {
     private LazyRleIntArray rleIntMulti;
     private LazyRleLongArray rleLongMulti;
     private LazyRleByteArray rleByteMulti;
+    private LazySequenceLongArray sequenceLong;
+    private LazyConstantLongArray constantLong;
+    // materialize output, reused so the benchmark measures the writes, not the allocation
+    private MemorySegment scratch;
+    // keeps pollute()'s walks from being optimized away
+    private long polluted;
 
     @Setup
     public void setup() {
@@ -125,6 +134,82 @@ public class LazyArrayWalkBenchmark {
                 multiOffsets, 0L, valuesLen, NUM_CHUNKS, 0);
         rleByteMulti = new LazyRleByteArray(I8, ROWS, multiValuesB, multiIndices, false,
                 multiOffsets, 0L, valuesLen, NUM_CHUNKS, 0, false);
+        sequenceLong = new LazySequenceLongArray(I64, ROWS, 3L, 7L);
+        constantLong = new LazyConstantLongArray(I64, ROWS, 42L);
+        scratch = arena.allocate(ROWS * 8L, 8);
+        pollute();
+    }
+
+    /// Walks the materialized arrays with three consumers first, as a scan's several consumers do, so a
+    /// `materialize` that goes through `forEach` meets a callback site the JIT cannot inline, as it
+    /// does in a real scan (#921). Without this the per-row default looks as fast as a bulk write.
+    private void pollute() {
+        long[] sink = new long[3];
+        java.util.function.LongConsumer[] longs = {v -> sink[0] += v, v -> sink[1] ^= v, v -> sink[2] = Math.max(sink[2], v)};
+        java.util.function.IntConsumer[] ints = {v -> sink[0] += v, v -> sink[1] ^= v, v -> sink[2] = Math.max(sink[2], v)};
+        for (int rep = 0; rep < 20; rep++) {
+            for (int k = 0; k < 3; k++) {
+                sequenceLong.forEachLong(longs[k]);
+                constantLong.forEachLong(longs[k]);
+                rleLongMulti.forEachLong(longs[k]);
+                rleIntConst.forEachInt(ints[k]);
+            }
+        }
+        polluted = sink[0] + sink[1] + sink[2];
+    }
+
+    @Benchmark
+    public MemorySegment materializeSequenceLong() {
+        return sequenceLong.materialize(SegmentAllocator.prefixAllocator(scratch));
+    }
+
+    @Benchmark
+    public MemorySegment materializeConstantLong() {
+        return constantLong.materialize(SegmentAllocator.prefixAllocator(scratch));
+    }
+
+    @Benchmark
+    public MemorySegment materializeRleIntConst() {
+        return rleIntConst.materialize(SegmentAllocator.prefixAllocator(scratch));
+    }
+
+    @Benchmark
+    public MemorySegment materializeRleLongMulti() {
+        return rleLongMulti.materialize(SegmentAllocator.prefixAllocator(scratch));
+    }
+
+    // The per-row default every one of these inherited before #921, kept here as the baseline so one run
+    // compares both, in the same JVM and over the same polluted forEach call sites.
+
+    @Benchmark
+    public MemorySegment legacyMaterializeSequenceLong() {
+        return legacyLong(sequenceLong);
+    }
+
+    @Benchmark
+    public MemorySegment legacyMaterializeConstantLong() {
+        return legacyLong(constantLong);
+    }
+
+    @Benchmark
+    public MemorySegment legacyMaterializeRleIntConst() {
+        MemorySegment dst = SegmentAllocator.prefixAllocator(scratch).allocate(rleIntConst.length() * 4L, 4);
+        long[] at = {0};
+        rleIntConst.forEachInt(v -> dst.setAtIndex(VortexFormat.LE_INT, at[0]++, v));
+        return dst;
+    }
+
+    @Benchmark
+    public MemorySegment legacyMaterializeRleLongMulti() {
+        return legacyLong(rleLongMulti);
+    }
+
+    /// `LongArray`'s default `materialize` as it was before #921: a callback per row.
+    private MemorySegment legacyLong(LongArray array) {
+        MemorySegment dst = SegmentAllocator.prefixAllocator(scratch).allocate(array.length() * 8L, 8);
+        long[] at = {0};
+        array.forEachLong(v -> dst.setAtIndex(VortexFormat.LE_LONG, at[0]++, v));
+        return dst;
     }
 
     @Benchmark

@@ -1,5 +1,9 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 
 /// Lazy RunEnd-encoded [BoolArray]. `getBoolean(i) = values.getBoolean(findRun(i + offset))`.
@@ -30,5 +34,19 @@ public record LazyRunEndBoolArray(DType dtype, long length, BoolArray values, Ar
                 c.accept(v);
             }
         });
+    }
+
+    // a byte fill per run of trues: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate((length + 7) / 8).fill((byte) 0);
+        long[] at = {0};
+        RunEndArrays.walkRuns(runEnds, values.length(), offset, offset + length, (run, count) -> {
+            if (values.getBoolean(run)) {
+                BitRanges.set(dst, at[0], count);
+            }
+            at[0] += count;
+        });
+        return dst;
     }
 }

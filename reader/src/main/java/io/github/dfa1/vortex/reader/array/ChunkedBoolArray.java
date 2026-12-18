@@ -1,5 +1,11 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.Arena;
+
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.error.VortexException;
 
@@ -74,5 +80,19 @@ public record ChunkedBoolArray(DType dtype, long length, BoolArray[] children, l
     @Override
     public Array limited(long rows) {
         return ChunkedBoolArray.of(dtype, rows, ChunkedArrays.limitedChildren(children, offsets, rows));
+    }
+
+    // each chunk's bitmap copied in: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate((length + 7) / 8).fill((byte) 0);
+        // the children's bitmaps are read once: a scratch arena keeps them out of the caller's, which
+        // may hand the same memory out again (a prefix allocator) and so alias dst
+        try (Arena scratch = Arena.ofConfined()) {
+            for (int c = 0; c < children.length; c++) {
+                BitRanges.copy(children[c].materialize(scratch), dst, offsets[c], children[c].length());
+            }
+        }
+        return dst;
     }
 }

@@ -1,5 +1,9 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 
 import java.util.Objects;
@@ -29,5 +33,15 @@ public record LazyConstantBoolArray(DType dtype, long length, boolean value) imp
         for (long i = 0; i < n; i++) {
             c.accept(v);
         }
+    }
+
+    // a byte fill: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate((length + 7) / 8).fill((byte) 0);
+        if (value) {
+            BitRanges.set(dst, 0, length);
+        }
+        return dst;
     }
 }

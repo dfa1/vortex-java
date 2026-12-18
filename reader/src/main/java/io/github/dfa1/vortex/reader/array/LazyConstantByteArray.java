@@ -1,5 +1,11 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.ValueLayout;
+
+import java.lang.foreign.SegmentAllocator;
+
+import java.lang.foreign.MemorySegment;
+
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.PType;
 
@@ -41,5 +47,16 @@ public record LazyConstantByteArray(DType dtype, long length, byte value) implem
             acc = op.applyAsLong(acc, widened);
         }
         return acc;
+    }
+
+    // a direct loop: the interface default walks forEachByte with a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        long n = length;
+        MemorySegment dst = arena.allocate(n);
+        for (long i = 0; i < n; i++) {
+            dst.set(ValueLayout.JAVA_BYTE, i, getByte(i));
+        }
+        return dst;
     }
 }
