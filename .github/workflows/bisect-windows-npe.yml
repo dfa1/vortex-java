@@ -1,7 +1,8 @@
 # Temporary: hunts the Windows-only NPE in BitpackedEncodingDecoder.unpackLoop16 seen once on main
-# (TaxiParquetOracleVsJavaIntegrationTest, run 50379857376 attempt 1). Each job checks out one
-# candidate commit and runs the taxi test ITERATIONS times, counting failures instead of stopping
-# at the first, so the per-commit failure rate tells the bad commit apart from noise.
+# (TaxiParquetOracleVsJavaIntegrationTest, run 50379857376 attempt 1). Rounds one and two ran the
+# taxi test alone, 30x at v0.23.0 and each reader commit since: 0/210 failed. The failure happened
+# with the whole integration suite running concurrently, so this round runs the full suite
+# repeatedly at the newest commit first; a reproduction there earns a bisect under the same load.
 # Delete this file before merging anything.
 name: Bisect Windows NPE
 
@@ -13,23 +14,18 @@ on:
 jobs:
   stress:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     strategy:
       fail-fast: false
       matrix:
+        # full SHAs: actions/checkout cannot fetch a short one
         commit:
-          # full SHAs: actions/checkout cannot fetch a short one. v0.23.0 ran 0/30 failures in round one.
-          - ccfffa3a1c82117d4ad312bd5e149b41936cdb09   # #901 sparse int/bool in one pass
-          - d5193d344e0e427bfea7a5f800af17cac03cf43f   # #901 dict validity a byte at a time (DictLayoutDecoder)
-          - 7835d2ac9955af71e2b13533658b2d3f63a6b17e   # #901 DictValidity refactor (DictLayoutDecoder)
-          - 181eb62b515cbc35ab99d75401dba240494e013f   # #919 IS NULL on nullable struct
-          - 51d492465480c105a6f4aee231b7fc095091759a   # #920 Pco decode
           - d6e6c87cc063eb935fac6584f7aba65c3995e70d   # #921 bulk materialize (failing main has this)
-        shard: [ 1, 2 ]
+        shard: [ 1, 2, 3, 4 ]
 
     env:
-      ITERATIONS: 15
+      ITERATIONS: 5
 
     steps:
       - uses: actions/checkout@v7
@@ -64,25 +60,30 @@ jobs:
         shell: bash
         run: ./mvnw -q verify -DskipTests -Dcheckstyle.skip -Dmaven.javadoc.skip=true -pl integration -am
 
-      - name: Stress the taxi test
+      # The whole integration suite (the ci profile is active, so slow tests run), as on main;
+      # unit tests skipped. An NPE counts as a reproduction; any other failure is reported apart.
+      - name: Stress the integration suite
         shell: bash
         env:
           VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
         run: |
-          fails=0
+          npes=0
+          others=0
           for i in $(seq 1 "$ITERATIONS"); do
             rm -rf integration/target/failsafe-reports
             if ./mvnw -q verify -pl integration -am -Dcheckstyle.skip -Dmaven.javadoc.skip=true \
-                -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false \
-                -Dit.test=TaxiParquetOracleVsJavaIntegrationTest -Dfailsafe.failIfNoSpecifiedTests=false \
-                -Dvortex.it.excludedGroups= > "run-$i.log" 2>&1; then
+                -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false > "run-$i.log" 2>&1; then
               echo "iteration $i: pass"
+            elif grep -q "NullPointerException" "run-$i.log"; then
+              npes=$((npes + 1))
+              echo "iteration $i: NPE"
+              grep -m1 -A30 "NullPointerException" "run-$i.log"
             else
-              fails=$((fails + 1))
-              echo "iteration $i: FAIL"
-              grep -m1 -A12 -E "Exception|Error:" "run-$i.log" || tail -40 "run-$i.log"
+              others=$((others + 1))
+              echo "iteration $i: other failure"
+              grep -E "<<< (ERROR|FAILURE)!|\[ERROR\] .*Test" "run-$i.log" | head -10
             fi
           done
-          echo "RESULT commit=${{ matrix.commit }} shard=${{ matrix.shard }} failures=$fails/$ITERATIONS"
-          echo "### ${{ matrix.commit }} shard ${{ matrix.shard }}: $fails/$ITERATIONS failed" >> "$GITHUB_STEP_SUMMARY"
-          [[ $fails -eq 0 ]]
+          echo "RESULT commit=${{ matrix.commit }} shard=${{ matrix.shard }} npes=$npes others=$others iterations=$ITERATIONS"
+          echo "### ${{ matrix.commit }} shard ${{ matrix.shard }}: $npes NPE, $others other, of $ITERATIONS" >> "$GITHUB_STEP_SUMMARY"
+          [[ $npes -eq 0 ]]
