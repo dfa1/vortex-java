@@ -19,13 +19,13 @@ jobs:
       fail-fast: false
       matrix:
         commit:
-          - v0.23.0     # before this release's reader changes
-          - ccfffa3a1   # #901 sparse int/bool in one pass
-          - d5193d344   # #901 dict validity a byte at a time (DictLayoutDecoder)
-          - 7835d2ac9   # #901 DictValidity refactor (DictLayoutDecoder)
-          - 181eb62b5   # #919 IS NULL on nullable struct
-          - 51d492465   # #920 Pco decode
-          - d6e6c87cc   # #921 bulk materialize (failing main has this)
+          # full SHAs: actions/checkout cannot fetch a short one. v0.23.0 ran 0/30 failures in round one.
+          - ccfffa3a1c82117d4ad312bd5e149b41936cdb09   # #901 sparse int/bool in one pass
+          - d5193d344e0e427bfea7a5f800af17cac03cf43f   # #901 dict validity a byte at a time (DictLayoutDecoder)
+          - 7835d2ac9955af71e2b13533658b2d3f63a6b17e   # #901 DictValidity refactor (DictLayoutDecoder)
+          - 181eb62b515cbc35ab99d75401dba240494e013f   # #919 IS NULL on nullable struct
+          - 51d492465480c105a6f4aee231b7fc095091759a   # #920 Pco decode
+          - d6e6c87cc063eb935fac6584f7aba65c3995e70d   # #921 bulk materialize (failing main has this)
         shard: [ 1, 2 ]
 
     env:
