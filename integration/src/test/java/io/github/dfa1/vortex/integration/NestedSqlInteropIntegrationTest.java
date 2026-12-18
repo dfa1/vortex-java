@@ -52,7 +52,8 @@ class NestedSqlInteropIntegrationTest {
                 .field(ColumnName.of("xs"), new DType.List(DTypes.UTF8.asNullable(), true))
                 .field(ColumnName.of("person"), person).field(ColumnName.of("value"), DTypes.I64)
                 .field(ColumnName.of("maybe"), new DType.Struct(List.of(ColumnName.of("n")), List.of(DTypes.I64), true))
-                .field(ColumnName.of("pair"), new DType.FixedSizeList(DTypes.I64, 2, false)).build();
+                .field(ColumnName.of("pair"), new DType.FixedSizeList(DTypes.I64, 2, false))
+                .field(ColumnName.of("dup"), DType.structBuilder().field(ColumnName.of("n"), DTypes.I64).build()).build();
         try (var ch = FileChannel.open(java, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var w = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
             w.writeChunk(Map.of(
@@ -64,7 +65,8 @@ class NestedSqlInteropIntegrationTest {
                     ColumnName.of("value"), new long[]{100, 200, 300},
                     ColumnName.of("maybe"), new NullableData(new StructData(List.of(new long[]{1, 0, 3})),
                             new boolean[]{true, false, true}),
-                    ColumnName.of("pair"), new FixedSizeListData(new long[]{1, 2, 3, 4, 5, 6}, 3)));
+                    ColumnName.of("pair"), new FixedSizeListData(new long[]{1, 2, 3, 4, 5, 6}, 3),
+                    ColumnName.of("dup"), new StructData(List.of(new long[]{1, 2, 1}))));
         }
         WriteParityOracle.rewriteWithJni(java, jni);
     }
@@ -77,7 +79,13 @@ class NestedSqlInteropIntegrationTest {
             "SELECT \"value\" FROM vtx.t AS t WHERE t.person.info.age > 28 ORDER BY \"value\" | 100;300",
             "SELECT t.maybe.n FROM vtx.t AS t ORDER BY \"value\"                          | 1;null;3",
             "SELECT \"value\" FROM vtx.t AS t WHERE t.maybe IS NULL                       | 200",
-            "SELECT pair FROM vtx.t ORDER BY \"value\"                                     | [1, 2];[3, 4];[5, 6]"})
+            "SELECT pair FROM vtx.t ORDER BY \"value\"                                     | [1, 2];[3, 4];[5, 6]",
+            // dup's two {n: 1} rows are one value: they counted twice, and never matched themselves (#928)
+            "SELECT COUNT(DISTINCT t.dup) FROM vtx.t AS t                                 | 2",
+            "SELECT COUNT(*) FROM (SELECT dup FROM vtx.t GROUP BY dup)                    | 2",
+            "SELECT COUNT(*) FROM (SELECT dup FROM vtx.t INTERSECT SELECT dup FROM vtx.t) | 2",
+            "SELECT COUNT(*) FROM vtx.t AS a JOIN vtx.t AS b ON a.dup = b.dup             | 5",
+            "SELECT COUNT(*) FROM (SELECT DISTINCT maybe FROM vtx.t)                      | 3"})
     void jniWrittenNestedColumnsAnswerAsJavaWritten(String sql, String expected) throws Exception {
         // Given — the same rows written by vortex-java and by vortex-jni
 
