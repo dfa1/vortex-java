@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 
@@ -80,5 +82,41 @@ public record LazyRleIntArray(
         int[] acc = {identity};
         forEachInt(v -> acc[0] = op.applyAsInt(acc[0], v));
         return acc[0];
+    }
+
+    // chunk by chunk, straight into the output: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        MemorySegment dst = arena.allocate(length * 4L, 4);
+        long[] at = {0};
+        RleArrays.walkChunks(length, offset, numChunks, (chunkIdx, rowInChunk, end) -> {
+            writeChunk(chunkIdx, rowInChunk, end, dst, at[0] - rowInChunk);
+            at[0] += end - rowInChunk;
+        });
+        return dst;
+    }
+
+    /// Writes rows `[rowInChunk, end)` of chunk `chunkIdx` to `dst`, row `r` at index `base + r`.
+    private void writeChunk(int chunkIdx, int rowInChunk, int end, MemorySegment dst, long base) {
+        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
+        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
+        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+        int maxIdx = numChunkValues - 1;
+        if (numChunkValues <= 1) {
+            int v = numChunkValues == 1 ? values.getAtIndex(VortexFormat.LE_INT, valueIdxOffset) : 0;
+            for (int r = rowInChunk; r < end; r++) {
+                dst.setAtIndex(VortexFormat.LE_INT, base + r, v);
+            }
+        } else if (wideIndices) {
+            for (int r = rowInChunk; r < end; r++) {
+                int localIdx = Short.toUnsignedInt(indices.getAtIndex(VortexFormat.LE_SHORT, chunkBase + r));
+                dst.setAtIndex(VortexFormat.LE_INT, base + r, values.getAtIndex(VortexFormat.LE_INT, valueIdxOffset + Math.min(localIdx, maxIdx)));
+            }
+        } else {
+            for (int r = rowInChunk; r < end; r++) {
+                int localIdx = Byte.toUnsignedInt(indices.get(ValueLayout.JAVA_BYTE, chunkBase + r));
+                dst.setAtIndex(VortexFormat.LE_INT, base + r, values.getAtIndex(VortexFormat.LE_INT, valueIdxOffset + Math.min(localIdx, maxIdx)));
+            }
+        }
     }
 }

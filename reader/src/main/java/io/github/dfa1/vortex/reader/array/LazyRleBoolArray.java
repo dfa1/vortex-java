@@ -1,5 +1,7 @@
 package io.github.dfa1.vortex.reader.array;
 
+import java.lang.foreign.SegmentAllocator;
+
 import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 
@@ -72,6 +74,47 @@ public record LazyRleBoolArray(
             for (int r = rowInChunk; r < end; r++) {
                 int localIdx = Byte.toUnsignedInt(indices.get(ValueLayout.JAVA_BYTE, chunkBase + r));
                 c.accept(values.getBoolean(valueIdxOffset + Math.min(localIdx, maxIdx)));
+            }
+        }
+    }
+
+    // chunk by chunk, straight into the bitmap: the interface default walks a callback per row (#921)
+    @Override
+    public MemorySegment materialize(SegmentAllocator arena) {
+        // an allocator need not zero its memory, and only the set bits are written
+        MemorySegment dst = arena.allocate((length + 7) / 8).fill((byte) 0);
+        long[] at = {0};
+        RleArrays.walkChunks(length, offset, numChunks, (chunkIdx, rowInChunk, end) -> {
+            writeChunk(chunkIdx, rowInChunk, end, dst, at[0] - rowInChunk);
+            at[0] += end - rowInChunk;
+        });
+        return dst;
+    }
+
+    /// Sets the bits of the true rows `[rowInChunk, end)` of chunk `chunkIdx`, row `r` at bit `base + r`.
+    private void writeChunk(int chunkIdx, int rowInChunk, int end, MemorySegment dst, long base) {
+        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
+        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
+        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+        int maxIdx = numChunkValues - 1;
+        // branch-split as processChunk is: a constant chunk is one range, then one loop per index width
+        if (numChunkValues <= 1) {
+            if (numChunkValues == 1 && values.getBoolean(valueIdxOffset)) {
+                BitRanges.set(dst, base + rowInChunk, (long) end - rowInChunk);
+            }
+        } else if (wideIndices) {
+            for (int r = rowInChunk; r < end; r++) {
+                int localIdx = Short.toUnsignedInt(indices.getAtIndex(VortexFormat.LE_SHORT, chunkBase + r));
+                if (values.getBoolean(valueIdxOffset + Math.min(localIdx, maxIdx))) {
+                    BitRanges.setBit(dst, base + r);
+                }
+            }
+        } else {
+            for (int r = rowInChunk; r < end; r++) {
+                int localIdx = Byte.toUnsignedInt(indices.get(ValueLayout.JAVA_BYTE, chunkBase + r));
+                if (values.getBoolean(valueIdxOffset + Math.min(localIdx, maxIdx))) {
+                    BitRanges.setBit(dst, base + r);
+                }
             }
         }
     }
