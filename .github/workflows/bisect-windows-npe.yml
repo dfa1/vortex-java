@@ -1,0 +1,87 @@
+# Temporary: hunts the Windows-only NPE in BitpackedEncodingDecoder.unpackLoop16 seen once on main
+# (TaxiParquetOracleVsJavaIntegrationTest, run 50379857376 attempt 1). Each job checks out one
+# candidate commit and runs the taxi test ITERATIONS times, counting failures instead of stopping
+# at the first, so the per-commit failure rate tells the bad commit apart from noise.
+# Delete this file before merging anything.
+name: Bisect Windows NPE
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths: [ .github/workflows/bisect-windows-npe.yml ]
+
+jobs:
+  stress:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - v0.23.0     # before this release's reader changes
+          - ccfffa3a1   # #901 sparse int/bool in one pass
+          - d5193d344   # #901 dict validity a byte at a time (DictLayoutDecoder)
+          - 7835d2ac9   # #901 DictValidity refactor (DictLayoutDecoder)
+          - 181eb62b5   # #919 IS NULL on nullable struct
+          - 51d492465   # #920 Pco decode
+          - d6e6c87cc   # #921 bulk materialize (failing main has this)
+        shard: [ 1, 2 ]
+
+    env:
+      ITERATIONS: 15
+      VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.commit }}
+
+      - name: Set up Azul Zulu JDK 25
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: zulu
+          java-version: '25'
+
+      - name: Cache Maven repository
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Cache downloaded test fixtures
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vortex-test-cache
+          key: fixtures-${{ runner.os }}-bisect
+          restore-keys: |
+            fixtures-${{ runner.os }}-
+
+      - name: Build
+        shell: bash
+        run: ./mvnw -q verify -DskipTests -Dcheckstyle.skip -Dmaven.javadoc.skip=true -pl integration -am
+
+      - name: Stress the taxi test
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 "$ITERATIONS"); do
+            rm -rf integration/target/failsafe-reports
+            if ./mvnw -q verify -pl integration -am -Dcheckstyle.skip -Dmaven.javadoc.skip=true \
+                -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false \
+                -Dit.test=TaxiParquetOracleVsJavaIntegrationTest -Dfailsafe.failIfNoSpecifiedTests=false \
+                -Dvortex.it.excludedGroups= > "run-$i.log" 2>&1; then
+              echo "iteration $i: pass"
+            else
+              fails=$((fails + 1))
+              echo "iteration $i: FAIL"
+              grep -m1 -A12 -E "Exception|Error:" "run-$i.log" || tail -40 "run-$i.log"
+            fi
+          done
+          echo "RESULT commit=${{ matrix.commit }} shard=${{ matrix.shard }} failures=$fails/$ITERATIONS"
+          echo "### ${{ matrix.commit }} shard ${{ matrix.shard }}: $fails/$ITERATIONS failed" >> "$GITHUB_STEP_SUMMARY"
+          [[ $fails -eq 0 ]]
