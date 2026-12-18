@@ -17,6 +17,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -99,6 +100,82 @@ class OnPairEncodingDecoderTest {
     }
 
     @Test
+    void decode_codePastU16_decodesAsRustDoes() {
+        // Given — 65,537 one-byte tokens, the last a 'q' that code 65,536 names: vortex-jni decodes it
+        // (OnPairInteropIntegrationTest), so a dictionary past 2^16 tokens is read, not refused
+        byte[] dict = new byte[65_537];
+        dict[65_536] = 'q';
+        int[] offsets = IntStream.rangeClosed(0, 65_537).toArray();
+
+        // When
+        Array result = decode(dict, offsets, TestSegments.leInts(65_536), ProtoPType.U32, 1,
+                new int[]{0, 1}, new int[]{1});
+
+        // Then
+        assertThat(strings((VarBinArray) result)).containsExactly("q");
+    }
+
+    @Test
+    void decode_lastU16Code_stillDecodes() {
+        // Given — the same dictionary, its last token a 'z' that code 65,535 names
+        byte[] dict = new byte[65_537];
+        dict[65_535] = 'z';
+        int[] offsets = IntStream.rangeClosed(0, 65_537).toArray();
+
+        // When
+        Array result = decode(dict, offsets, TestSegments.leInts(65_535), ProtoPType.U32, 1,
+                new int[]{0, 1}, new int[]{1});
+
+        // Then
+        assertThat(strings((VarBinArray) result)).containsExactly("z");
+    }
+
+    @ParameterizedTest(name = "{0} tokens")
+    @ValueSource(ints = {65_536, 65_537})
+    void decode_everyCodeOfALargeDictionary_tableOrDirectPathAgree(int tokens) {
+        // Given — one row of the codes 0..tokens-1 over one-byte tokens: 65,536 tokens (the largest
+        // table) take the unpacked table, 65,537 copy straight from the dictionary
+        byte[] dict = new byte[tokens];
+        for (int t = 0; t < dict.length; t++) {
+            dict[t] = (byte) (t * 31 + 7);
+        }
+        int[] offsets = IntStream.rangeClosed(0, tokens).toArray();
+        int[] codes = IntStream.range(0, tokens).toArray();
+
+        // When
+        Array result = decode(dict, offsets, TestSegments.leInts(codes), ProtoPType.U32, codes.length,
+                new int[]{0, codes.length}, new int[]{codes.length});
+
+        // Then
+        assertThat(((VarBinArray) result).getBytes(0)).isEqualTo(dict);
+    }
+
+    @Test
+    void decode_fewerCodesThanTokens_copiesStraightFromTheDictionaryAndAgrees() {
+        // Given — 3 tokens: a 2-code window takes the direct path, the same rows twice over (4 codes)
+        // the unpacked-table path
+        short[] codes = {0, 1, 0, 1};
+
+        // When
+        Array few = decode(DICT_OFFSETS, codes, new int[]{0, 2}, new int[]{3});
+        Array many = decode(DICT_OFFSETS, codes, new int[]{0, 2, 4}, new int[]{3, 3});
+
+        // Then
+        assertThat(strings((VarBinArray) few)).containsExactly("abc");
+        assertThat(strings((VarBinArray) many)).containsExactly("abc", "abc");
+    }
+
+    @Test
+    void decode_fewerCodesThanTokens_tokenPastTheLengths_throws() {
+        // Given — one code of a 2-byte token where the row claims 1 byte, on the direct path
+
+        // When / Then
+        assertThatThrownBy(() -> decode(DICT_OFFSETS, new short[]{0}, new int[]{0, 1}, new int[]{1}))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("uncompressed_lengths");
+    }
+
+    @Test
     void decode_lengthsDisagreeWithCodes_throws() {
         // Given — codes decode to 2 bytes but the row claims 5
 
@@ -163,11 +240,17 @@ class OnPairEncodingDecoderTest {
 
     private static Array decode(int[] dictOffsets, MemorySegment codes, ProtoPType codesPtype, int codesLen,
             int[] codesOffsets, int[] lengths) {
+        return decode(DICT.getBytes(StandardCharsets.UTF_8), dictOffsets, codes, codesPtype, codesLen, codesOffsets,
+                lengths);
+    }
+
+    private static Array decode(byte[] dictBytes, int[] dictOffsets, MemorySegment codes, ProtoPType codesPtype,
+            int codesLen, int[] codesOffsets, int[] lengths) {
         var meta = new ProtoOnPairMetadata(ProtoPType.U32, dictOffsets.length - 1, codesLen,
                 ProtoPType.U32, codesPtype, ProtoPType.U32);
         MemorySegment[] segments = {
             // Read-padded past the last token start, as Rust and our writer lay the dictionary out
-            MemorySegment.ofArray(Arrays.copyOf(DICT.getBytes(StandardCharsets.UTF_8), DICT.length() + 16)),
+            MemorySegment.ofArray(Arrays.copyOf(dictBytes, dictBytes.length + 16)),
             TestSegments.leInts(dictOffsets), codes,
             TestSegments.leInts(codesOffsets), TestSegments.leInts(lengths)};
         ArrayNode[] children = new ArrayNode[4];

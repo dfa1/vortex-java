@@ -8,18 +8,31 @@ import dev.vortex.api.ScanOptions;
 import dev.vortex.api.Session;
 import dev.vortex.arrow.ArrowAllocation;
 import dev.vortex.jni.NativeLoader;
+import io.github.dfa1.vortex.core.fbs.FbsArray;
+import io.github.dfa1.vortex.core.fbs.FbsArrayNode;
+import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.ColumnName;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.model.PType;
+import io.github.dfa1.vortex.core.proto.ProtoOnPairMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoPType;
+import io.github.dfa1.vortex.core.testing.TestSegments;
 import io.github.dfa1.vortex.inspect.InspectorTree;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.ScanFilter;
 import io.github.dfa1.vortex.reader.ScanRowRange;
+import io.github.dfa1.vortex.reader.SegmentSpec;
 import io.github.dfa1.vortex.reader.VortexReader;
 import io.github.dfa1.vortex.writer.ColumnEncoding;
 import io.github.dfa1.vortex.writer.VortexWriter;
 import io.github.dfa1.vortex.writer.WriteOptions;
+import io.github.dfa1.vortex.writer.encode.EncodeContext;
+import io.github.dfa1.vortex.writer.encode.EncodeNode;
+import io.github.dfa1.vortex.writer.encode.EncodeResult;
+import io.github.dfa1.vortex.writer.encode.EncodedBuffer;
+import io.github.dfa1.vortex.writer.encode.EncodingEncoder;
 import io.github.dfa1.vortex.writer.encode.OnPairEncodingEncoder;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
@@ -28,16 +41,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -136,19 +154,117 @@ class OnPairInteropIntegrationTest {
             writer.writeChunk(Map.of(ColumnName.of("s"), second));
         }
         assertThat(usedEncodings(file)).contains("vortex.onpair");
+        // the writer narrows codes to the largest: pin the width each vocabulary is meant to cover
+        assertThat(onPairCodesPtypes(file)).as("codes ptypes").containsOnly(vocabulary.equals("tiny") ? PType.U8 : PType.U16);
 
         for (io.github.dfa1.vortex.reader.ScanOptions scan : List.of(
                 io.github.dfa1.vortex.reader.ScanOptions.all(),
                 io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(1_234, 5_678)),
                 io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(9_000, 13_000)),
                 io.github.dfa1.vortex.reader.ScanOptions.all().withRowRange(ScanRowRange.of(20_006, 20_011)),
-                io.github.dfa1.vortex.reader.ScanOptions.all().withFilter(ScanFilter.eq(ColumnName.of("s"), first[17])))) {
+                io.github.dfa1.vortex.reader.ScanOptions.all().withFilter(ScanFilter.eq(ColumnName.of("s"), firstNonNull(first))))) {
             // When
             long rows = ArrowOracle.assertSameRead(file, scan);
 
             // Then — both readers agree (ArrowOracle), and on a non-empty result
             assertThat(rows).as(scan.toString()).isPositive();
         }
+    }
+
+    /// A dictionary past 2^16 tokens, which no writer trains (ours and Rust's stop at 4,096): vortex-java
+    /// copies its tokens straight from it rather than unpack a 17-bytes-per-token table (#923), and
+    /// must still read every code vortex-jni reads, the last `u16` one and the first past it alike. A
+    /// test encoder writes 65,537 one-byte tokens and a single code.
+    @ParameterizedTest(name = "code {0}")
+    @ValueSource(ints = {65_535, 65_536})
+    void dictionaryPastU16Tokens_bothReadersDecodeEveryCode(int code, @TempDir Path tmp) throws IOException {
+        // Given
+        Path file = tmp.resolve("onpair_code_" + code + ".vtx");
+        String expected = String.valueOf(HugeDictionaryOnPair.token(code));
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var writer = VortexWriter.create(ch, SCHEMA, WriteOptions.defaults(), List.of(new HugeDictionaryOnPair(code)))) {
+            writer.writeChunk(Map.of(ColumnName.of("s"), new String[]{expected}));
+        }
+
+        // When
+        long rows = ArrowOracle.assertSameRead(file, io.github.dfa1.vortex.reader.ScanOptions.all());
+
+        // Then — both readers agree (ArrowOracle), on the token the code names
+        assertThat(rows).isEqualTo(1L);
+        assertThat(read(file, ScanOptions.of())).containsExactly(expected);
+    }
+
+    /// Writes a `vortex.onpair` node of 65,537 one-byte tokens (plus the read padding) whose one row is
+    /// the single code `code`, every child a `u32` primitive.
+    private record HugeDictionaryOnPair(int code) implements EncodingEncoder {
+
+        static final int TOKENS = 65_537;
+
+        static char token(int t) {
+            return (char) ('a' + t % 26);
+        }
+
+        @Override
+        public EncodingId encodingId() {
+            return EncodingId.VORTEX_ONPAIR;
+        }
+
+        @Override
+        public boolean accepts(DType dtype) {
+            return dtype instanceof DType.Utf8;
+        }
+
+        @Override
+        public EncodeResult encode(DType dtype, Object data, EncodeContext ctx) {
+            byte[] dict = new byte[TOKENS + 16];
+            for (int t = 0; t < TOKENS; t++) {
+                dict[t] = (byte) token(t);
+            }
+            List<EncodedBuffer> buffers = List.of(
+                    EncodedBuffer.bytes(MemorySegment.ofArray(dict)),
+                    EncodedBuffer.of(TestSegments.leInts(IntStream.rangeClosed(0, TOKENS).toArray()), PType.U32),
+                    EncodedBuffer.of(TestSegments.leInts(code), PType.U32),
+                    EncodedBuffer.of(TestSegments.leInts(0, 1), PType.U32),
+                    EncodedBuffer.of(TestSegments.leInts(1), PType.U32));
+            EncodeNode[] children = new EncodeNode[4];
+            for (int i = 0; i < 4; i++) {
+                children[i] = EncodeNode.leaf(EncodingId.VORTEX_PRIMITIVE, i + 1);
+            }
+            byte[] meta = new ProtoOnPairMetadata(ProtoPType.U32, TOKENS, 1, ProtoPType.U32, ProtoPType.U32,
+                    ProtoPType.U32).encode();
+            return new EncodeResult(new EncodeNode(EncodingId.VORTEX_ONPAIR, MemorySegment.ofArray(meta), children,
+                    new int[]{0}), buffers, null, null);
+        }
+    }
+
+    // The codes ptype of every vortex.onpair array node in the file, from its metadata.
+    private static Set<PType> onPairCodesPtypes(Path file) throws IOException {
+        Set<PType> ptypes = new HashSet<>();
+        try (VortexReader reader = VortexReader.open(file)) {
+            List<EncodingId> specs = reader.footer().arraySpecs();
+            for (SegmentSpec spec : reader.footer().segmentSpecs()) {
+                MemorySegment seg = reader.rawSegment(spec);
+                int fbLen = seg.get(VortexFormat.LE_INT, seg.byteSize() - 4L);
+                collectCodesPtypes(FbsArray.getRootAsFbsArray(seg.asSlice(seg.byteSize() - 4L - fbLen, fbLen)).root(),
+                        specs, ptypes);
+            }
+        }
+        return ptypes;
+    }
+
+    private static void collectCodesPtypes(FbsArrayNode node, List<EncodingId> specs, Set<PType> ptypes)
+            throws IOException {
+        if (specs.get(node.encoding()) == EncodingId.VORTEX_ONPAIR) {
+            MemorySegment meta = node.metadataAsSegment();
+            ptypes.add(PType.fromOrdinal(ProtoOnPairMetadata.decode(meta, 0, meta.byteSize()).codes_ptype().value()));
+        }
+        for (int i = 0; i < node.childrenLength(); i++) {
+            collectCodesPtypes(node.children(i), specs, ptypes);
+        }
+    }
+
+    private static String firstNonNull(String[] rows) {
+        return Arrays.stream(rows).filter(Objects::nonNull).findFirst().orElseThrow();
     }
 
     // Tiny: 1 to 4 letters over {a, b}, too few byte pairs for 256 tokens. Small: URL-like rows over
