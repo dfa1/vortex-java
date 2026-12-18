@@ -10,6 +10,7 @@ import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.proto.ProtoOnPairMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPType;
+import io.github.dfa1.vortex.core.simd.SimdOperationsSupport;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.VarBinOffsetArray;
@@ -17,9 +18,6 @@ import io.github.dfa1.vortex.reader.array.VarBinOffsetArray;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
-import java.nio.ByteOrder;
 
 /// Read-only decoder for `vortex.onpair` (edition `core2026.08.1`).
 ///
@@ -36,7 +34,6 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
     private static final EncodingId ID = EncodingId.VORTEX_ONPAIR;
     /// Longest dictionary token, Rust's `onpair::MAX_TOKEN_SIZE`; also the dictionary's read padding.
     private static final int MAX_TOKEN_SIZE = 16;
-    private static final VarHandle LE_LONG = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
 
     /// Creates the decoder.
     public OnPairEncodingDecoder() {
@@ -74,14 +71,19 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
             long[] dictOffsets = childLongs(ctx, 0, meta.dict_offsets_ptype(), Integer.toUnsignedLong(meta.dict_size()) + 1);
             validateDictionary(dictOffsets, dictBytes.byteSize());
 
-            long[] codeBounds = childLongs(ctx, 2, meta.codes_offsets_ptype(), n + 1);
-            long codeStart = codeBounds[0];
-            long codeEnd = codeBounds[(int) n];
+            // only the window's two ends are read: widening every row's code offset was a pass over n
+            PType boundsPtype = PType.fromOrdinal(meta.codes_offsets_ptype().value());
+            MemorySegment codeBounds = childSegment(ctx, 2, boundsPtype, n + 1);
+            long codeStart = PrimitiveArrays.toLongs(codeBounds, 0, 1, boundsPtype, ID)[0];
+            long codeEnd = PrimitiveArrays.toLongs(codeBounds, n, 1, boundsPtype, ID)[0];
             if (codeStart < 0 || codeStart > codeEnd || codeEnd > meta.codes_len()) {
                 throw new VortexException(ID, "codes window [" + codeStart + ", " + codeEnd
                         + ") out of bounds for codes len " + meta.codes_len());
             }
-            long[] codes = childLongs(ctx, 1, meta.codes_ptype(), meta.codes_len());
+            PType codesPtype = PType.fromOrdinal(meta.codes_ptype().value());
+            MemorySegment codes = childSegment(ctx, 1, codesPtype, meta.codes_len());
+            int numTokens = dictOffsets.length - 1;
+            requireCodesInRange(codes, codeStart, codeEnd, codesPtype, numTokens);
 
             long[] lengths = childLongs(ctx, 3, meta.uncompressed_lengths_ptype(), n);
             MemorySegment offsets = ctx.arena().allocate((n + 1) * Long.BYTES, Long.BYTES);
@@ -94,46 +96,21 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
                 offsets.setAtIndex(VortexFormat.LE_LONG, (long) i + 1, total);
             }
 
-            byte[] dict = dictBytes.toArray(ValueLayout.JAVA_BYTE);
-            byte[] out = new byte[IoBounds.toIntSize(total)];
-            int numTokens = dictOffsets.length - 1;
-            int pos = 0;
-            int c = (int) codeStart;
-            // Rust's `try_decode_into`: batches of fixed 16-byte over-copies. `batch` is the most
-            // tokens provably within `out` from the cursor (each advances it by at most
-            // MAX_TOKEN_SIZE), so the inner loop needs no per-token output check; the validated
-            // read padding makes the 16-byte source read in bounds for every token.
-            while (c < codeEnd) {
-                int batch = (out.length - pos) / MAX_TOKEN_SIZE;
-                if (batch == 0) {
-                    break;
-                }
-                int end = (int) Math.min(codeEnd, (long) c + batch);
-                for (; c < end; c++) {
-                    int token = token(codes[c], numTokens);
-                    int start = (int) dictOffsets[token];
-                    LE_LONG.set(out, pos, (long) LE_LONG.get(dict, start));
-                    LE_LONG.set(out, pos + 8, (long) LE_LONG.get(dict, start + 8));
-                    pos += (int) dictOffsets[token + 1] - start;
-                }
-            }
-            // Tail: under MAX_TOKEN_SIZE bytes left, exact copies that fail once a token won't fit.
-            for (; c < codeEnd; c++) {
-                int token = token(codes[c], numTokens);
-                int start = (int) dictOffsets[token];
-                int len = (int) dictOffsets[token + 1] - start;
-                if (len > out.length - pos) {
-                    throw new VortexException(ID, "codes decode to more bytes than uncompressed_lengths records");
-                }
-                System.arraycopy(dict, start, out, pos, len);
-                pos += len;
-            }
-            if (pos != out.length) {
+            // token t as two little-endian words (its bytes and the read padding after them) and its
+            // length: the copy loop reads one array per token instead of the dictionary segment and
+            // its offsets, so it keeps the output cursor in a register
+            Tokens tokens = Tokens.of(dictBytes, dictOffsets);
+            MemorySegment bytes = ctx.arena().allocate(Math.max(1, IoBounds.toIntSize(total)));
+            long pos = switch (codesPtype.byteSize()) {
+                case 1 -> decode8(codes, codeStart, codeEnd, tokens, bytes, total);
+                case 2 -> decode16(codes, codeStart, codeEnd, tokens, bytes, total);
+                case 4 -> decode32(codes, codeStart, codeEnd, tokens, bytes, total);
+                default -> decode64(codes, codeStart, codeEnd, tokens, bytes, total);
+            };
+            if (pos != total) {
                 throw new VortexException(ID, "codes decoded to " + pos
-                        + " bytes but uncompressed_lengths records " + out.length);
+                        + " bytes but uncompressed_lengths records " + total);
             }
-            MemorySegment bytes = ctx.arena().allocate(Math.max(1, out.length));
-            MemorySegment.copy(out, 0, bytes, ValueLayout.JAVA_BYTE, 0, out.length);
 
             Array values = new VarBinOffsetArray(ctx.dtype(), n, bytes, offsets, PType.I64);
             if (numChildren == 5) {
@@ -178,18 +155,16 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
             }
         }
 
-        private static int token(long code, int numTokens) {
-            if (code < 0 || code >= numTokens) {
-                throw new VortexException(ID, "code " + code + " out of range for " + numTokens + " tokens");
-            }
-            return (int) code;
+        /// Decodes integer child `i` (of `count` elements) and widens it to `long[]`.
+        private static long[] childLongs(DecodeContext ctx, int i, ProtoPType wirePtype, long count) {
+            PType ptype = PType.fromOrdinal(wirePtype.value());
+            return PrimitiveArrays.toLongs(childSegment(ctx, i, ptype, count), 0, IoBounds.checkCount(count), ptype, ID);
         }
 
-        /// Decodes integer child `i` (of `count` elements) and widens it to `long[]`, expanding a
+        /// Decodes integer child `i` (of `count` elements) to its segment, expanding a
         /// constant-encoded child that physically holds a single element.
-        private static long[] childLongs(DecodeContext ctx, int i, ProtoPType wirePtype, long count) {
+        private static MemorySegment childSegment(DecodeContext ctx, int i, PType ptype, long count) {
             int n = IoBounds.checkCount(count);
-            PType ptype = PType.fromOrdinal(wirePtype.value());
             MemorySegment seg = ctx.decodeChildSegment(i, new DType.Primitive(ptype, false), count);
             int width = ptype.byteSize();
             if (SegmentBroadcast.capacity(seg, width, n) < n) {
@@ -197,7 +172,161 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
                 SegmentBroadcast.broadcastCopy(seg, expanded, n, width);
                 seg = expanded;
             }
-            return PrimitiveArrays.toLongs(seg, 0, n, ptype, ID);
+            return seg;
+        }
+
+        /// Every code of the window selects a token: checked once over the window, the vectorized
+        /// maximum the dictionary decoder takes, so the copy loops index the token table unchecked.
+        /// As Rust, the codes may be any integer type (`codes must be non-nullable integer`) whose
+        /// values fit a token index (`does not fit`): a signed type is read as its unsigned width, so a
+        /// negative code reads at least half that width's range and fails the half-range bound.
+        private static void requireCodesInRange(MemorySegment codes, long from, long to, PType ptype, int numTokens) {
+            if (!ptype.isInteger()) {
+                throw new VortexException(ID, "codes must be an integer ptype, got " + ptype);
+            }
+            if (from == to) {
+                return;
+            }
+            int width = ptype.byteSize();
+            PType unsigned = switch (ptype) {
+                case I8 -> PType.U8;
+                case I16 -> PType.U16;
+                case I32 -> PType.U32;
+                case I64 -> PType.U64;
+                default -> ptype;
+            };
+            long limit = numTokens;
+            if (ptype.isSigned()) {
+                limit = Math.min(limit, 1L << (8 * width - 1));
+            }
+            MemorySegment window = codes.asSlice(from * width, (to - from) * width);
+            long max = SimdOperationsSupport.preferred().maxUnsigned(window, to - from, unsigned);
+            if (Long.compareUnsigned(max, limit) >= 0) {
+                throw new VortexException(ID, "code " + Long.toUnsignedString(max) + " out of range for "
+                        + numTokens + " " + ptype + " tokens");
+            }
+        }
+
+        // Rust's `try_decode_into`, one loop per code width: batches of fixed 16-byte over-copies.
+        // `batch` is the most tokens provably within `out` from the cursor (each advances it by at
+        // most MAX_TOKEN_SIZE), so the inner loop needs no per-token output check; the validated read
+        // padding makes the 16-byte source read in bounds for every token. Returns the bytes written.
+        private static long decode8(MemorySegment codes, long c, long end, Tokens tokens, MemorySegment out,
+                long total) {
+            long pos = 0;
+            while (c < end) {
+                long stop = Math.min(end, c + (total - pos) / MAX_TOKEN_SIZE);
+                if (stop == c) {
+                    break;
+                }
+                for (; c < stop; c++) {
+                    pos = overCopy(Byte.toUnsignedInt(codes.get(ValueLayout.JAVA_BYTE, c)), tokens, out, pos);
+                }
+            }
+            for (; c < end; c++) {
+                pos = exactCopy(Byte.toUnsignedInt(codes.get(ValueLayout.JAVA_BYTE, c)), tokens, out, pos, total);
+            }
+            return pos;
+        }
+
+        private static long decode16(MemorySegment codes, long c, long end, Tokens tokens, MemorySegment out,
+                long total) {
+            long pos = 0;
+            while (c < end) {
+                long stop = Math.min(end, c + (total - pos) / MAX_TOKEN_SIZE);
+                if (stop == c) {
+                    break;
+                }
+                for (; c < stop; c++) {
+                    pos = overCopy(Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, c)), tokens, out, pos);
+                }
+            }
+            for (; c < end; c++) {
+                pos = exactCopy(Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, c)), tokens, out, pos,
+                        total);
+            }
+            return pos;
+        }
+
+        private static long decode32(MemorySegment codes, long c, long end, Tokens tokens, MemorySegment out,
+                long total) {
+            long pos = 0;
+            while (c < end) {
+                long stop = Math.min(end, c + (total - pos) / MAX_TOKEN_SIZE);
+                if (stop == c) {
+                    break;
+                }
+                for (; c < stop; c++) {
+                    pos = overCopy(codes.getAtIndex(VortexFormat.LE_INT, c), tokens, out, pos);
+                }
+            }
+            for (; c < end; c++) {
+                pos = exactCopy(codes.getAtIndex(VortexFormat.LE_INT, c), tokens, out, pos, total);
+            }
+            return pos;
+        }
+
+        // 64-bit codes are in range (requireCodesInRange), so they narrow to int exactly
+        private static long decode64(MemorySegment codes, long c, long end, Tokens tokens, MemorySegment out,
+                long total) {
+            long pos = 0;
+            while (c < end) {
+                long stop = Math.min(end, c + (total - pos) / MAX_TOKEN_SIZE);
+                if (stop == c) {
+                    break;
+                }
+                for (; c < stop; c++) {
+                    pos = overCopy((int) codes.getAtIndex(VortexFormat.LE_LONG, c), tokens, out, pos);
+                }
+            }
+            for (; c < end; c++) {
+                pos = exactCopy((int) codes.getAtIndex(VortexFormat.LE_LONG, c), tokens, out, pos, total);
+            }
+            return pos;
+        }
+
+        // Token `token`'s bytes at `pos`, over-copied as two 8-byte words; returns the new cursor.
+        private static long overCopy(int token, Tokens tokens, MemorySegment out, long pos) {
+            long[] words = tokens.words();
+            out.set(VortexFormat.LE_LONG, pos, words[2 * token]);
+            out.set(VortexFormat.LE_LONG, pos + 8, words[2 * token + 1]);
+            return pos + tokens.lengths()[token];
+        }
+
+        // The tail, under MAX_TOKEN_SIZE bytes left: exact copies that fail once a token won't fit.
+        private static long exactCopy(int token, Tokens tokens, MemorySegment out, long pos, long total) {
+            int len = tokens.lengths()[token];
+            if (len > total - pos) {
+                throw new VortexException(ID, "codes decode to more bytes than uncompressed_lengths records");
+            }
+            long[] words = tokens.words();
+            for (int k = 0; k < len; k++) {
+                long word = words[2 * token + (k >>> 3)];
+                out.set(ValueLayout.JAVA_BYTE, pos + k, (byte) (word >>> ((k & 7) * 8)));
+            }
+            return pos + len;
+        }
+
+        /// The dictionary unpacked for the copy loop: token `t`'s 16 bytes from its start (its bytes,
+        /// then the read padding) as `words[2t]` and `words[2t + 1]`, its length as `lengths[t]`.
+        ///
+        /// @param words   two little-endian words per token
+        /// @param lengths each token's length, 1 to MAX_TOKEN_SIZE
+        private record Tokens(long[] words, byte[] lengths) {
+
+            // the validated read padding makes both words of every token in bounds
+            static Tokens of(MemorySegment dict, long[] offsets) {
+                int numTokens = offsets.length - 1;
+                long[] words = new long[IoBounds.toIntSize(2L * numTokens)];
+                byte[] lengths = new byte[numTokens];
+                for (int t = 0; t < numTokens; t++) {
+                    long start = offsets[t];
+                    words[2 * t] = dict.get(VortexFormat.LE_LONG, start);
+                    words[2 * t + 1] = dict.get(VortexFormat.LE_LONG, start + 8);
+                    lengths[t] = (byte) (offsets[t + 1] - start);
+                }
+                return new Tokens(words, lengths);
+            }
         }
     }
 }

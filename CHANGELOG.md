@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Scans of OnPair-compressed strings are 1.4× faster. ([#923](https://github.com/dfa1/vortex-java/issues/923))
+
 ## [0.23.1] — 2026-12-18
 
 ### Added
