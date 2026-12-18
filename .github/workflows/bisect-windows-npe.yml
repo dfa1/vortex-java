@@ -30,7 +30,6 @@ jobs:
 
     env:
       ITERATIONS: 15
-      VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
 
     steps:
       - uses: actions/checkout@v7
@@ -67,6 +66,8 @@ jobs:
 
       - name: Stress the taxi test
         shell: bash
+        env:
+          VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
         run: |
           fails=0
           for i in $(seq 1 "$ITERATIONS"); do
