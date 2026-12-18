@@ -293,8 +293,8 @@ final class VortexEnumerator implements Enumerator<Object[]> {
                 for (int i = 0; i < fields.length; i++) {
                     fields[i] = value(struct.field(i), s.fieldTypes().get(i), r);
                 }
-                // Calcite's field access casts a ROW to Object[]; an array compares by identity, so
-                // DISTINCT, GROUP BY and INTERSECT on a whole struct column do not match equal structs
+                // Calcite's field access casts a ROW to Object[]; an array compares by identity, so the
+                // operators comparing whole structs compare a StructKey instead
                 yield fields;
             }
             case DType.Map _, DType.Union _, DType.Variant _ ->

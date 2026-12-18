@@ -848,7 +848,7 @@ Column types map as follows. Unsigned integers widen to the next signed type (`U
 | `vortex.timestamp`, with or without a zone  | `TIMESTAMP`, the stored instant as a UTC wall clock |
 | other extensions                            | their storage type                                |
 | list, fixed-size list                       | `ARRAY` of the element's type, nested as needed   |
-| struct                                      | `ROW` with its field names; `t.person.info.age` reads a field, in a select or a filter. `DISTINCT`, `GROUP BY` and `INTERSECT` on a whole struct column do not match equal structs: a `ROW` reaches Calcite as an `Object[]`, which its field access requires and its hashing compares by identity (#928) |
+| struct                                      | `ROW` with its field names; `t.person.info.age` reads a field, in a select or a filter. `DISTINCT`, `GROUP BY`, `COUNT(DISTINCT …)`, set operations and joins compare whole structs by value (#928); a window's `PARTITION BY` a struct does not yet, and `IN (SELECT …)` on a struct is rejected by Calcite's validator |
 | map, union, variant, or a list or struct holding one | `ANY`; selecting the column fails        |
 
 `DATE`, `TIME` and `TIMESTAMP` values carry millisecond precision, so a microsecond or nanosecond timestamp reads

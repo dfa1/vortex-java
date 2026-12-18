@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- SQL reads list columns as `ARRAY` and struct columns as `ROW`, with field access such as `person.info.age`. ([#899](https://github.com/dfa1/vortex-java/issues/899))
+- SQL reads list columns as `ARRAY` and struct columns as `ROW`, with field access such as `person.info.age`, and compares whole structs by value in `DISTINCT`, `GROUP BY`, set operations and joins. ([#899](https://github.com/dfa1/vortex-java/issues/899), [#928](https://github.com/dfa1/vortex-java/issues/928))
 - `JdbcImporter` imports `STRUCT` columns, their type declared with `JdbcImportOptions.withColumnType`. ([#898](https://github.com/dfa1/vortex-java/issues/898))
 
 ### Changed

@@ -39,6 +39,7 @@ class NestedColumnTest {
     private static final ColumnName VALUE = ColumnName.of("value");
     private static final ColumnName MAYBE = ColumnName.of("maybe");
     private static final ColumnName PAIR = ColumnName.of("pair");
+    private static final ColumnName DUP = ColumnName.of("dup");
 
     @TempDir
     static Path tmp;
@@ -55,7 +56,8 @@ class NestedColumnTest {
         DType.Struct maybe = new DType.Struct(List.of(ColumnName.of("n")), List.of(DTypes.I64), true);
         DType.Struct schema = DType.structBuilder().field(XS, new DType.List(DTypes.I64, false))
                 .field(PERSON, person).field(VALUE, DTypes.I64).field(MAYBE, maybe)
-                .field(PAIR, new DType.FixedSizeList(DTypes.I64, 2, false)).build();
+                .field(PAIR, new DType.FixedSizeList(DTypes.I64, 2, false))
+                .field(DUP, DType.structBuilder().field(ColumnName.of("n"), DTypes.I64).build()).build();
         try (var ch = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var w = VortexWriter.create(ch, schema, WriteOptions.defaults())) {
             w.writeChunk(Map.of(
@@ -64,7 +66,8 @@ class NestedColumnTest {
                             new StructData(List.of(new long[]{30, 25, 35}, new String[]{"NYC", "LA", "NYC"})))),
                     VALUE, new long[]{100, 200, 300},
                     MAYBE, new NullableData(new StructData(List.of(new long[]{1, 0, 3})), new boolean[]{true, false, true}),
-                    PAIR, new FixedSizeListData(new long[]{1, 2, 3, 4, 5, 6}, 3)));
+                    PAIR, new FixedSizeListData(new long[]{1, 2, 3, 4, 5, 6}, 3),
+                    DUP, new StructData(List.of(new long[]{1, 2, 1}))));
         }
     }
 
@@ -86,7 +89,27 @@ class NestedColumnTest {
             "SELECT \"value\" FROM vtx.t ORDER BY xs DESC LIMIT 1           | 300",
             // a distinct top-N sorts on every column, a list or struct one too: Calcite does it
             "SELECT DISTINCT \"value\", xs FROM vtx.t ORDER BY \"value\" LIMIT 2     | 100;200",
-            "SELECT DISTINCT \"value\", person FROM vtx.t ORDER BY \"value\" LIMIT 2 | 100;200"})
+            "SELECT DISTINCT \"value\", person FROM vtx.t ORDER BY \"value\" LIMIT 2 | 100;200",
+            // equal structs are one value: a ROW held as an Object[] compared by identity, so dup's
+            // {n: 1} rows counted twice in DISTINCT and GROUP BY and never matched in INTERSECT (#928)
+            "SELECT COUNT(DISTINCT t.dup) FROM vtx.t AS t                         | 2",
+            "SELECT COUNT(*) FROM (SELECT DISTINCT dup FROM vtx.t)                | 2",
+            "SELECT COUNT(*) FROM (SELECT dup FROM vtx.t GROUP BY dup)            | 2",
+            "SELECT COUNT(*) FROM (SELECT dup FROM vtx.t INTERSECT SELECT dup FROM vtx.t) | 2",
+            "SELECT COUNT(*) FROM (SELECT dup FROM vtx.t EXCEPT SELECT dup FROM vtx.t)    | 0",
+            "SELECT COUNT(*) FROM vtx.t AS a JOIN vtx.t AS b ON a.dup = b.dup     | 5",
+            "SELECT \"value\" FROM vtx.t AS t WHERE t.dup = ROW(2)              | 200",
+            // an implicit join's condition is a filter until the planner pushes it into the join
+            "SELECT COUNT(*) FROM vtx.t AS a, vtx.t AS b WHERE a.dup = b.dup      | 5",
+            // decorrelated into a join and an aggregate on the struct
+            "SELECT COUNT(*) FROM vtx.t AS a WHERE EXISTS (SELECT 1 FROM vtx.t AS b WHERE b.dup = a.dup AND b.\"value\" <> a.\"value\") | 2",
+            // grouping sets must stay sorted after a struct column moves to its key's position; the cube
+            // is 3 + 2 + 3 + 1 groups, 10 if dup's equal rows were two
+            "SELECT COUNT(*) FROM vtx.t GROUP BY GROUPING SETS ((person), (\"value\")) | 1;1;1;1;1;1",
+            "SELECT COUNT(*) FROM (SELECT COUNT(*) FROM vtx.t GROUP BY CUBE(dup, \"value\")) | 9",
+            // a DISTINCT aggregate carrying the struct into its result keeps the struct
+            "SELECT CARDINALITY(ARRAY_AGG(DISTINCT t.person)) FROM vtx.t AS t     | 3",
+            "SELECT ARRAY_AGG(DISTINCT t.person)[1].name IS NOT NULL FROM vtx.t AS t | true"})
     void readsListsAndStructs(String sql, String expected) throws Exception {
         // Given — the file written in write()
 
