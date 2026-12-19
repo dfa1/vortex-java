@@ -85,6 +85,15 @@ JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw verify -pl integration -am -Dvortex.
 ./mvnw test -pl fuzz -am -Dtest=SeedCorpusGenerator -Dsurefire.failIfNoSpecifiedTests=false -Dvortex.fuzz.regenerateSeeds=true  # rewrite per-encoding seeds
 ```
 
+### What CI runs
+
+Pull requests and pushes to `main` (`.github/workflows/ci.yml`) run the whole build on Linux
+(Java 25 and 27), integration and slow tests included, and the build with unit tests only on
+Windows and macOS (`-DskipITs`). The same workflow runs daily and on demand
+(`gh workflow run ci.yml`) with the integration tests on every OS, since vortex-jni loads a native
+library per platform; the README's Daily badge shows those runs. A red daily run on Windows or
+macOS is a platform-only break the pull request could not see.
+
 ### Tagged tests
 
 Tag-excluded from a routine local build, even when named with `-Dit.test`/`-Dtest`; clear the

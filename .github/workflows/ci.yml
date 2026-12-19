@@ -5,6 +5,11 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # The full suite on every OS (see "Build and test"), daily and on demand; README's "Daily" badge
+  # shows the scheduled runs.
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 jobs:
   build:
@@ -59,15 +64,24 @@ jobs:
           restore-keys: |
             fixtures-${{ runner.os }}-
 
-      # Every OS runs the full reactor, the vortex-jni cross-checks included: vortex-jni ships
-      # native libs for darwin-aarch64, linux-aarch64, linux-amd64 and win-amd64. bash, so
-      # ./mvnw is the same script everywhere. Checkstyle and javadoc give the same answer on every
-      # OS and JDK, so they run once, in the checks job below.
+      # Pull requests and pushes run the integration tests (the vortex-jni cross-checks, slow ones
+      # included) on Linux only, where both JDKs run them; Windows and macOS build and run the unit
+      # tests. Windows was the critical path of every run, its integration tests 2.5 min of ~6. The
+      # daily and manual runs take the full suite on every OS: vortex-jni ships a native lib per
+      # platform (darwin-aarch64, linux-aarch64, linux-amd64, win-amd64), so an OS-only break shows
+      # within a day. bash, so ./mvnw is the same script everywhere. Checkstyle and javadoc give the
+      # same answer on every OS and JDK, so they run once, in the checks job below.
       - name: Build and test
         shell: bash
         env:
           VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
-        run: ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true
+          SKIP_ITS: ${{ matrix.os != 'ubuntu-latest' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        run: |
+          if [ "$SKIP_ITS" = "true" ]; then
+            ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true -DskipITs
+          else
+            ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true
+          fi
 
       # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
       # This leg runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
