@@ -105,5 +105,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-maven-
 
+      # -DskipITs too: failsafe does not honor -DskipTests here, so without it this job reran the
+      # whole integration suite (~2 min) that the build jobs already run.
       - name: Checkstyle and javadoc
-        run: ./mvnw verify -DskipTests
+        run: ./mvnw verify -DskipTests -DskipITs
