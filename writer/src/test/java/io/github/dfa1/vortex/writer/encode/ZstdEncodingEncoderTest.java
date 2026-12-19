@@ -576,7 +576,7 @@ class ZstdEncodingEncoderTest {
         @Test
         void decode_varBinOversizedLengthPrefix_throwsVortexException() {
             // Given — a non-nullable VarBin payload whose single 4-byte length prefix claims
-            // 1 000 000 bytes that the 4-byte decompressed buffer cannot hold. readVarBinLen must
+            // 1 000 000 bytes that the 4-byte decompressed buffer cannot hold. The decoder must
             // reject the overrun as a VortexException instead of leaking an IndexOutOfBoundsException
             // when the cursor advances past the segment.
             byte[] raw = toLeBytes(new int[]{1_000_000});
@@ -590,13 +590,13 @@ class ZstdEncodingEncoderTest {
             // When / Then
             assertThatThrownBy(() -> DECODER.decode(ctx))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("out of bounds");
+                    .hasMessageContaining("overruns");
         }
 
         @Test
         void decode_scatteredVarBinOversizedLengthPrefix_throwsVortexException() {
             // Given — the nullable (scattered) VarBin path: one valid element whose length prefix
-            // claims 1 000 000 bytes the buffer cannot hold. The same readVarBinLen guard must fire
+            // claims 1 000 000 bytes the buffer cannot hold. The same record check must fire
             // on the scatter scan, not only the contiguous path.
             boolean[] validityBits = {true};
             byte[] raw = toLeBytes(new int[]{1_000_000});
@@ -607,7 +607,7 @@ class ZstdEncodingEncoderTest {
             // When / Then
             assertThatThrownBy(() -> DECODER.decode(ctx))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("out of bounds");
+                    .hasMessageContaining("overruns");
         }
     }
 

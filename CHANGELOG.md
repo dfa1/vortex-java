@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Bit-packed integer columns scan up to 2× faster, and real files 7–24%. ([#922](https://github.com/dfa1/vortex-java/issues/922))
+- Scans are faster: bit-packed integer columns up to 2× and real files 7–24%, Zstd-compressed strings 1.75×. ([#922](https://github.com/dfa1/vortex-java/issues/922), [#924](https://github.com/dfa1/vortex-java/issues/924))
 - The CLI and JDBC driver `-all` jars are attached to the GitHub release instead of published to Maven Central. ([#946](https://github.com/dfa1/vortex-java/issues/946))
 
 ### Fixed

@@ -1,10 +1,12 @@
 package io.github.dfa1.vortex.reader.array;
 
 import io.github.dfa1.vortex.core.model.DType;
+import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.io.VortexFormat;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.function.IntConsumer;
@@ -60,19 +62,8 @@ public record VarBinViewArray(DType dtype, long length, MemorySegment views, Mem
             // Inlined data always fits the remaining 12 bytes of the view itself.
             MemorySegment.copy(views, viewOff + 4, MemorySegment.ofArray(out), 0, size);
         } else {
-            int bufferIndex = views.get(VortexFormat.LE_INT, viewOff + 8);
             long srcOffset = Integer.toUnsignedLong(views.get(VortexFormat.LE_INT, viewOff + 12));
-            if (bufferIndex < 0 || bufferIndex >= dataBufs.length) {
-                throw new VortexException("varbin view at row " + i + " references data buffer "
-                        + bufferIndex + " of " + dataBufs.length);
-            }
-            MemorySegment buf = dataBufs[bufferIndex];
-            if (srcOffset + size > buf.byteSize()) {
-                throw new VortexException("varbin view bytes [" + srcOffset + ", "
-                        + (srcOffset + size) + ") out of range for data buffer " + bufferIndex
-                        + " of " + buf.byteSize() + " bytes");
-            }
-            MemorySegment.copy(buf, srcOffset, MemorySegment.ofArray(out), 0, size);
+            MemorySegment.copy(dataBuffer(i, viewOff, size), srcOffset, MemorySegment.ofArray(out), 0, size);
         }
         return out;
     }
@@ -101,6 +92,56 @@ public record VarBinViewArray(DType dtype, long length, MemorySegment views, Mem
         }
         checkViewsExtent(rows);
         return new VarBinViewArray(dtype, rows, views.asSlice(0, rows * VIEW_SIZE), dataBufs);
+    }
+
+    /// Copies the rows into one contiguous bytes segment with `I64` offsets, straight from the
+    /// views and data buffers: no `byte[]` per row, as [VarBinArray#toOffsetMode] would otherwise
+    /// take. A view that is malformed (negative size, missing buffer, bytes past its buffer) throws
+    /// [VortexException], as [#getBytes(long)] does.
+    ///
+    /// @param arena allocator for the bytes and offsets
+    /// @return the same rows as a [VarBinOffsetArray]
+    VarBinOffsetArray toOffsetModeBulk(SegmentAllocator arena) {
+        long n = length;
+        checkViewsExtent(n);
+        long total = 0;
+        for (long i = 0; i < n; i++) {
+            total += checkedSize(views.get(VortexFormat.LE_INT, i * VIEW_SIZE));
+        }
+        MemorySegment bytes = arena.allocate(Math.max(total, 1));
+        MemorySegment offsets = arena.allocate((n + 1) * Long.BYTES, Long.BYTES);
+        offsets.setAtIndex(VortexFormat.LE_LONG, 0, 0L);
+        long at = 0;
+        for (long i = 0; i < n; i++) {
+            long view = i * VIEW_SIZE;
+            int size = views.get(VortexFormat.LE_INT, view);
+            if (size <= MAX_INLINED_SIZE) {
+                MemorySegment.copy(views, view + 4, bytes, at, size);
+            } else {
+                long srcOffset = Integer.toUnsignedLong(views.get(VortexFormat.LE_INT, view + 12));
+                MemorySegment.copy(dataBuffer(i, view, size), srcOffset, bytes, at, size);
+            }
+            at += size;
+            offsets.setAtIndex(VortexFormat.LE_LONG, i + 1, at);
+        }
+        return new VarBinOffsetArray(dtype, n, bytes.asReadOnly(), offsets, PType.I64);
+    }
+
+    // The data buffer a long view references, checked to hold its `size` bytes at its offset.
+    private MemorySegment dataBuffer(long row, long view, int size) {
+        int bufferIndex = views.get(VortexFormat.LE_INT, view + 8);
+        long srcOffset = Integer.toUnsignedLong(views.get(VortexFormat.LE_INT, view + 12));
+        if (bufferIndex < 0 || bufferIndex >= dataBufs.length) {
+            throw new VortexException("varbin view at row " + row + " references data buffer "
+                    + bufferIndex + " of " + dataBufs.length);
+        }
+        MemorySegment buf = dataBufs[bufferIndex];
+        if (srcOffset + size > buf.byteSize()) {
+            throw new VortexException("varbin view bytes [" + srcOffset + ", "
+                    + (srcOffset + size) + ") out of range for data buffer " + bufferIndex
+                    + " of " + buf.byteSize() + " bytes");
+        }
+        return buf;
     }
 
     /// Byte offset of view `i`, rejecting a row the views segment does not cover.

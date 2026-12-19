@@ -3,6 +3,7 @@ package io.github.dfa1.vortex.reader.array;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.io.VortexFormat;
+import io.github.dfa1.vortex.core.error.VortexException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// Unit tests for [VarBinViewArray]. Covers inline (≤ 12 byte) views,
 /// referenced views into shared data buffers, length-only reads, and truncate.
@@ -128,6 +130,53 @@ class VarBinViewArrayTest {
                 var sut = new VarBinViewArray(UTF8, 1, views, new MemorySegment[0]);
 
                 assertThat(sut.limited(10)).isSameAs(sut);
+            }
+        }
+    }
+
+    @Nested
+    class ToOffsetMode {
+
+        @Test
+        void copiesInlineAndReferencedRowsInOrder() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given: inline, referenced from the second of two buffers, then empty
+                String longStr = "this is more than twelve bytes";
+                MemorySegment other = arena.allocate(1);
+                MemorySegment dataBuf = arena.allocate(longStr.length() + 3L);
+                MemorySegment.copy(MemorySegment.ofArray(longStr.getBytes(StandardCharsets.UTF_8)),
+                        0, dataBuf, 3, longStr.length());
+                MemorySegment views = arena.allocate(3L * VIEW_SIZE);
+                writeInlineView(views, 0, "short");
+                views.set(VortexFormat.LE_INT, VIEW_SIZE, longStr.length());
+                views.set(VortexFormat.LE_INT, VIEW_SIZE + 8, 1);
+                views.set(VortexFormat.LE_INT, VIEW_SIZE + 12, 3);
+                writeInlineView(views, 2L * VIEW_SIZE, "");
+                var sut = new VarBinViewArray(UTF8, 3, views, new MemorySegment[]{other, dataBuf});
+
+                // When
+                VarBinOffsetArray result = VarBinArray.toOffsetMode(sut, arena);
+
+                // Then
+                assertThat(result.getString(0)).isEqualTo("short");
+                assertThat(result.getString(1)).isEqualTo(longStr);
+                assertThat(result.getString(2)).isEmpty();
+                assertThat(result.bytesSegment().byteSize()).isEqualTo(5 + longStr.length());
+            }
+        }
+
+        @Test
+        void viewPastItsBuffer_throws() {
+            try (Arena arena = Arena.ofConfined()) {
+                // Given: a 20-byte view into a 4-byte buffer
+                MemorySegment views = arena.allocate(VIEW_SIZE);
+                views.set(VortexFormat.LE_INT, 0, 20);
+                var sut = new VarBinViewArray(UTF8, 1, views, new MemorySegment[]{arena.allocate(4)});
+
+                // When / Then
+                assertThatThrownBy(() -> VarBinArray.toOffsetMode(sut, arena))
+                        .isInstanceOf(VortexException.class)
+                        .hasMessageContaining("out of range for data buffer 0");
             }
         }
     }

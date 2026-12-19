@@ -2,7 +2,6 @@ package io.github.dfa1.vortex.reader.decode;
 
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
-import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.io.VortexFormat;
@@ -11,8 +10,7 @@ import io.github.dfa1.vortex.core.proto.ProtoZstdMetadata;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
-import io.github.dfa1.vortex.reader.array.VarBinArray;
-import io.github.dfa1.vortex.reader.array.VarBinOffsetArray;
+import io.github.dfa1.vortex.reader.array.VarBinViewArray;
 
 import io.github.dfa1.zstd.Zstd;
 import io.github.dfa1.zstd.ZstdDecompressContext;
@@ -22,9 +20,18 @@ import io.github.dfa1.zstd.ZstdException;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.util.ArrayList;
+import java.util.List;
 
 /// Read-only decoder for `vortex.zstd`.
 public final class ZstdEncodingDecoder implements EncodingDecoder {
+
+    private static final int VIEW_SIZE = 16;
+    private static final int MAX_INLINED_SIZE = 12;
+    /// A data buffer's largest size: a view's offset is a `u32`, and Rust keeps its buffers under
+    /// 2 GiB (`MAX_BUFFER_LEN`).
+    private static final long MAX_BUFFER_SIZE = Integer.MAX_VALUE;
 
     // The io.github.dfa1.zstd binding is an OPTIONAL dependency: probe once so a reader
     // touching vortex.zstd without it gets an actionable message instead of a raw
@@ -120,7 +127,7 @@ public final class ZstdEncodingDecoder implements EncodingDecoder {
         if (dtype instanceof DType.Primitive dt) {
             child = buildScatteredPrimitive(dt, rowCount, validValues, validity, ctx);
         } else if (dtype instanceof DType.Utf8 || dtype instanceof DType.Binary) {
-            child = buildScatteredVarBin(dtype, rowCount, validValues, validity, ctx);
+            child = buildVarBinViews(dtype.withNullable(false), rowCount, validValues, validity, ctx.arena(), MAX_BUFFER_SIZE);
         } else {
             throw new VortexException(EncodingId.VORTEX_ZSTD, "unsupported nullable dtype: " + dtype);
         }
@@ -147,41 +154,6 @@ public final class ZstdEncodingDecoder implements EncodingDecoder {
         }
         DType.Primitive nonNull = new DType.Primitive(dt.ptype(), false);
         return MaterializedArrays.of(nonNull, nonNull.ptype(), rowCount, out);
-    }
-
-    private static VarBinArray buildScatteredVarBin(
-            DType dtype, long rowCount, MemorySegment validValues, BoolArray validity, DecodeContext ctx) {
-        long totalDataBytes = 0;
-        long scanPos = 0;
-        for (long i = 0; i < rowCount; i++) {
-            if (validity.getBoolean(i)) {
-                int len = readVarBinLen(validValues, scanPos);
-                scanPos += 4L + len;
-                totalDataBytes += len;
-            }
-        }
-
-        MemorySegment values = ctx.arena().allocate(totalDataBytes > 0 ? totalDataBytes : 1);
-        PType offsetsPtype = offsetsPtype(totalDataBytes);
-        MemorySegment offsets = ctx.arena().allocate((rowCount + 1) * offsetsPtype.byteSize(), offsetsPtype.byteSize());
-
-        // Second pass reads the same positions the first pass already bounds-checked via
-        // readVarBinLen, so a raw get/copy here cannot overrun; values is sized to the validated
-        // total. Keep both passes in lockstep — any edit to the cursor advance must stay identical.
-        long readPos = 0;
-        long dataPos = 0;
-        for (long i = 0; i < rowCount; i++) {
-            if (validity.getBoolean(i)) {
-                int len = validValues.get(VortexFormat.LE_INT, readPos);
-                readPos += 4;
-                MemorySegment.copy(validValues, readPos, values, dataPos, len);
-                readPos += len;
-                dataPos += len;
-            }
-            setOffset(offsets, offsetsPtype, i + 1, dataPos);
-        }
-
-        return new VarBinOffsetArray(dtype.withNullable(false), rowCount, values, offsets, offsetsPtype);
     }
 
     private static MemorySegment decompressFrames(
@@ -276,68 +248,157 @@ public final class ZstdEncodingDecoder implements EncodingDecoder {
             return MaterializedArrays.of(dt, dt.ptype(), n, decompressed);
         }
         if (dtype instanceof DType.Utf8 || dtype instanceof DType.Binary) {
-            return buildVarBin(dtype, n, decompressed, ctx);
+            return buildVarBinViews(dtype, n, decompressed, null, ctx.arena(), MAX_BUFFER_SIZE);
         }
         throw new VortexException(EncodingId.VORTEX_ZSTD, "unsupported dtype: " + dtype);
     }
 
-    /// Reads a 4-byte little-endian length prefix at `pos` from a decompressed VarBin payload and
-    /// validates that both the prefix and the `len` bytes that follow lie within `src`. Without this,
-    /// a crafted payload with a negative or oversized length would advance the cursor out of bounds
-    /// and surface as a raw [IndexOutOfBoundsException] instead of a
-    /// [io.github.dfa1.vortex.core.error.VortexException].
+    /// Builds the rows as views over the decompressed `[len: u32][bytes]` records, as Rust does
+    /// (`vortex-zstd`'s `try_reconstruct_views`): the records already hold the values contiguously,
+    /// so a view references them in place instead of copying each one out (#924). One pass reads
+    /// each length, checks its record lies within `data`, and writes the row's 16-byte view: up to
+    /// 12 bytes inline, else the 4-byte prefix, the data buffer and the offset in it. A data buffer
+    /// stays under 2 GiB, so a view's offset fits its `u32`: a record that would end past that
+    /// starts the next buffer, a slice of `data` from the record on.
     ///
-    /// @param src the decompressed VarBin payload segment
-    /// @param pos byte offset of the length prefix within `src`
-    /// @return the validated element length in bytes
-    private static int readVarBinLen(MemorySegment src, long pos) {
-        IoBounds.checkRange(pos, 4, src.byteSize());
-        int len = src.get(VortexFormat.LE_INT, pos);
-        // checkRange rejects len < 0 and a [pos+4, pos+4+len) range that overruns src.
-        IoBounds.checkRange(pos + 4L, len, src.byteSize());
-        return len;
-    }
-
-    private static VarBinArray buildVarBin(DType dtype, long n, MemorySegment decompressed, DecodeContext ctx) {
-        long totalDataBytes = 0;
-        long pos = 0;
-        for (long i = 0; i < n; i++) {
-            int len = readVarBinLen(decompressed, pos);
-            pos += 4 + len;
-            totalDataBytes += len;
+    /// @param dtype         the column's Utf8 or Binary dtype, as the array's
+    /// @param n             rows
+    /// @param data          the decompressed records, one per valid row
+    /// @param validity      row validity, or `null` when every row is valid; an invalid row has
+    ///                      no record and gets an empty view
+    /// @param arena         allocator for the views
+    /// @param maxBufferSize largest data buffer; [#MAX_BUFFER_SIZE] but in tests
+    /// @return the rows
+    static VarBinViewArray buildVarBinViews(
+            DType dtype, long n, MemorySegment data, BoolArray validity, SegmentAllocator arena, long maxBufferSize) {
+        // Every valid row's record needs its 4-byte length, so frames too short for the valid
+        // rows are malformed: rejected here, before the views are sized from the untrusted row
+        // count, which would otherwise allocate first and fail as OutOfMemoryError.
+        long valid = validity == null ? n : countValid(validity, n);
+        if (valid > data.byteSize() / 4) {
+            throw new VortexException(EncodingId.VORTEX_ZSTD, "frames of " + data.byteSize()
+                    + " bytes cannot hold " + valid + " valid rows");
         }
-
-        MemorySegment values = ctx.arena().allocate(totalDataBytes);
-        PType offsetsPtype = offsetsPtype(totalDataBytes);
-        MemorySegment offsets = ctx.arena().allocate((n + 1) * offsetsPtype.byteSize(), offsetsPtype.byteSize());
-
-        // Second pass reads the same positions the first pass already bounds-checked via
-        // readVarBinLen, so a raw get/copy here cannot overrun; values is sized to the validated
-        // total. Keep both passes in lockstep — any edit to the cursor advance must stay identical.
-        pos = 0;
-        long dataPos = 0;
-        for (long i = 0; i < n; i++) {
-            int len = decompressed.get(VortexFormat.LE_INT, pos);
-            pos += 4;
-            MemorySegment.copy(decompressed, pos, values, dataPos, len);
-            pos += len;
-            dataPos += len;
-            setOffset(offsets, offsetsPtype, i + 1, dataPos);
+        long viewBytes;
+        try {
+            viewBytes = Math.multiplyExact(n, VIEW_SIZE);
+        } catch (ArithmeticException e) {
+            throw new VortexException(EncodingId.VORTEX_ZSTD, n + " rows overflow their views", e);
         }
-
-        return new VarBinOffsetArray(dtype, n, values, offsets, offsetsPtype);
-    }
-
-    /// `I32` offsets, as before, unless the rows' bytes pass 2 GiB, which only `I64` reaches (#633).
-    private static PType offsetsPtype(long totalDataBytes) {
-        return totalDataBytes > Integer.MAX_VALUE ? PType.I64 : PType.I32;
-    }
-
-    private static void setOffset(MemorySegment offsets, PType ptype, long index, long value) {
-        if (ptype == PType.I64) {
-            offsets.setAtIndex(VortexFormat.LE_LONG, index, value);
+        MemorySegment views = arena.allocate(viewBytes, VIEW_SIZE);
+        ViewWriter writer = new ViewWriter(data, views, maxBufferSize);
+        if (validity == null) {
+            for (long i = 0; i < n; i++) {
+                writer.next(i);
+            }
         } else {
-            offsets.setAtIndex(VortexFormat.LE_INT, index, (int) value);
+            for (long i = 0; i < n; i++) {
+                if (validity.getBoolean(i)) {
+                    writer.next(i);
+                } else {
+                    writer.empty(i);
+                }
+            }
+        }
+        writer.requireEnd();
+        return new VarBinViewArray(dtype, n, views, writer.buffers());
+    }
+
+    private static long countValid(BoolArray validity, long n) {
+        long valid = 0;
+        for (long i = 0; i < n; i++) {
+            if (validity.getBoolean(i)) {
+                valid++;
+            }
+        }
+        return valid;
+    }
+
+    /// The cursor over the records and the data buffers cut so far, for [#buildVarBinViews].
+    private static final class ViewWriter {
+        private final MemorySegment data;
+        private final MemorySegment views;
+        private final long size;
+        private final long maxBufferSize;
+        private final List<MemorySegment> buffers = new ArrayList<>();
+        private long pos;
+        private long bufferStart;
+
+        ViewWriter(MemorySegment data, MemorySegment views, long maxBufferSize) {
+            this.data = data;
+            this.views = views;
+            this.size = data.byteSize();
+            this.maxBufferSize = maxBufferSize;
+        }
+
+        /// Reads the next record and writes it as row `row`'s view.
+        void next(long row) {
+            if (size - pos < 4) {
+                throw new VortexException(EncodingId.VORTEX_ZSTD, "frames end inside the length of row " + row
+                        + ": " + size + " bytes");
+            }
+            int len = data.get(VortexFormat.LE_INT, pos);
+            long start = pos + 4;
+            if (len < 0 || len > size - start) {
+                throw new VortexException(EncodingId.VORTEX_ZSTD, "row " + row + " of " + len
+                        + " bytes at " + start + " overruns the frames' " + size + " bytes");
+            }
+            long view = row * VIEW_SIZE;
+            views.set(VortexFormat.LE_INT, view, len);
+            if (len <= MAX_INLINED_SIZE) {
+                inline(view, start, len);
+            } else {
+                if (start + len - bufferStart > maxBufferSize) {
+                    buffers.add(data.asSlice(bufferStart, start - bufferStart));
+                    bufferStart = start;
+                }
+                views.set(VortexFormat.LE_INT, view + 4, data.get(VortexFormat.LE_INT, start));
+                views.set(VortexFormat.LE_INT, view + 8, buffers.size());
+                views.set(VortexFormat.LE_INT, view + 12, (int) (start - bufferStart));
+            }
+            pos = start + len;
+        }
+
+        /// Rejects frames holding more than one record per valid row, as Rust does.
+        void requireEnd() {
+            if (pos != size) {
+                throw new VortexException(EncodingId.VORTEX_ZSTD, "frames hold " + (size - pos)
+                        + " bytes past the last valid row's value");
+            }
+        }
+
+        /// Writes row `row`'s view as an empty value: a null row, which has no record.
+        void empty(long row) {
+            long view = row * VIEW_SIZE;
+            views.set(VortexFormat.LE_LONG, view, 0L);
+            views.set(VortexFormat.LE_LONG, view + 8, 0L);
+        }
+
+        /// The data buffers the long views reference: every one cut so far, then the rest of `data`.
+        MemorySegment[] buffers() {
+            buffers.add(data.asSlice(bufferStart));
+            return buffers.toArray(MemorySegment[]::new);
+        }
+
+        // The value's bytes into the view's last 12, zero past `len`. Two wide loads when 12 bytes
+        // are readable from `start`, which every record but the last few has; else a copy.
+        private void inline(long view, long start, int len) {
+            if (size - start >= MAX_INLINED_SIZE) {
+                long lo = data.get(VortexFormat.LE_LONG, start);
+                long hi = data.get(VortexFormat.LE_INT, start + 8);
+                if (len < 8) {
+                    lo &= (1L << (len * 8)) - 1;
+                    hi = 0;
+                } else {
+                    hi &= (1L << ((len - 8) * 8)) - 1;
+                }
+                views.set(VortexFormat.LE_LONG, view + 4, lo);
+                views.set(VortexFormat.LE_INT, view + 12, (int) hi);
+            } else {
+                views.set(VortexFormat.LE_LONG, view + 4, 0L);
+                views.set(VortexFormat.LE_INT, view + 12, 0);
+                MemorySegment.copy(data, start, views, view + 4, len);
+            }
         }
     }
 }

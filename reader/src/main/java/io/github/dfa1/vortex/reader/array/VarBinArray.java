@@ -96,8 +96,8 @@ public non-sealed interface VarBinArray extends Array {
     VarBinArray limited(long rows);
 
     /// Materializes any `VarBinArray` into a flat [VarBinOffsetArray]. The fast path
-    /// returns `src` unchanged when it is already a [VarBinOffsetArray]. Other implementations
-    /// ([VarBinViewArray] in particular) walk every row through the typed accessors, copy the
+    /// returns `src` unchanged when it is already a [VarBinOffsetArray]; FSST and view arrays
+    /// copy their bytes in bulk. Other implementations walk every row through the typed accessors, copy the
     /// bytes into a fresh contiguous segment allocated from `arena`, and build an I64
     /// offsets table. Used by parent decoders (dict, sparse, runend) whose downstream code
     /// depends on the bytes-plus-offsets shape.
@@ -111,6 +111,9 @@ public non-sealed interface VarBinArray extends Array {
         }
         if (src instanceof LazyFsstVarBinArray fsst) {
             return fsst.toOffsetModeBulk(arena);
+        }
+        if (src instanceof VarBinViewArray views) {
+            return views.toOffsetModeBulk(arena);
         }
         long n = src.length();
         long totalBytes = 0;
