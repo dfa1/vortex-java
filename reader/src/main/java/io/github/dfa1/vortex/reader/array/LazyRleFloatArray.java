@@ -53,20 +53,18 @@ public record LazyRleFloatArray(
     public MemorySegment materialize(SegmentAllocator arena) {
         long n = length;
         MemorySegment dst = arena.allocate(n * 4L, 4);
-        RleArrays.walkChunks(length, offset, numChunks,
-                (chunkIdx, rowInChunk, end) -> processChunk(chunkIdx, rowInChunk, end, dst));
+        RleArrays.walkChunks(length, offset, numChunks, valuesIdxOffsets, firstOffset, valuesLen,
+                (chunkBase, rowInChunk, end, base, valueIdxOffset, numChunkValues) ->
+                        processChunk(chunkBase, rowInChunk, end, dst, base, valueIdxOffset, numChunkValues));
         return dst;
     }
 
     /// Writes one chunk's rows. The `u8`/`u16` index width is hoisted into its own loop
     /// (rather than tested per row) so each body stays uniform — see the AGENTS.md hot-loop rule.
-    private void processChunk(int chunkIdx, int rowInChunk, int end, MemorySegment dst) {
-        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
-        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
-        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+    private void processChunk(long chunkBase, int rowInChunk, int end, MemorySegment dst, long base,
+            long valueIdxOffset, int numChunkValues) {
         int maxIdx = numChunkValues - 1;
-        // dstIdx tracks the logical output row; chunk 0 may start mid-chunk when offset != 0.
-        long dstIdx = chunkBase + rowInChunk - offset;
+        long dstIdx = base + rowInChunk;
         if (numChunkValues <= 1) {
             float v = numChunkValues == 1 ? values.getAtIndex(VortexFormat.LE_FLOAT, valueIdxOffset) : 0.0f;
             for (int r = rowInChunk; r < end; r++) {
