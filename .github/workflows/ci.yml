@@ -18,12 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        # ubuntu-24.04-arm: Linux on aarch64 (Graviton, Ampere), where vortex-jni loads its
+        # linux-aarch64 native lib and the Vector API kernels run on NEON instead of AVX.
+        os: [ ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest ]
         java-version: [ '25', '27' ]
         # JDK 27 runs on Linux only. GitHub-hosted runners are shared by every repository of the
         # account, and macOS ones are the scarcest (a job was once never acquired, "capacity
         # constraints"); Windows ones are the slowest. The JDK difference is caught on Linux, where
-        # the vortex-jni cross-checks run on both JDKs.
+        # the vortex-jni cross-checks run on both JDKs and both architectures.
         exclude:
           - os: macos-latest
             java-version: '27'
@@ -65,7 +67,7 @@ jobs:
             fixtures-${{ runner.os }}-
 
       # Pull requests and pushes run the integration tests (the vortex-jni cross-checks, slow ones
-      # included) on Linux only, where both JDKs run them; Windows and macOS build and run the unit
+      # included) on Linux only, x64 and aarch64, where both JDKs run them; Windows and macOS build and run the unit
       # tests. Windows was the critical path of every run, its integration tests 2.5 min of ~6. The
       # daily and manual runs take the full suite on every OS: vortex-jni ships a native lib per
       # platform (darwin-aarch64, linux-aarch64, linux-amd64, win-amd64), so an OS-only break shows
@@ -80,7 +82,7 @@ jobs:
         shell: bash
         env:
           VORTEX_TEST_CACHE: ${{ runner.temp }}/vortex-test-cache
-          SKIP_ITS: ${{ matrix.os != 'ubuntu-latest' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+          SKIP_ITS: ${{ !startsWith(matrix.os, 'ubuntu') && (github.event_name == 'push' || github.event_name == 'pull_request') }}
           NO_VECTOR_API: ${{ matrix.java-version == '25' }}
         run: |
           args=(-Dcheckstyle.skip -Dmaven.javadoc.skip=true)
