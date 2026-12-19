@@ -94,6 +94,10 @@ Windows and macOS (`-DskipITs`). The same workflow runs daily and on demand
 library per platform; the README's Daily badge shows those runs. A red daily run on Windows or
 macOS is a platform-only break the pull request could not see.
 
+The Vector API kernels (`jdk.incubator.vector`, opt-in for users) are tested on JDK 27 only: the
+JDK 27 build runs with the module and the `no-vector-api` job without it. The JDK 25 builds run
+without the module (`-Dtest.vector.args=`), the configuration users get by default.
+
 ### Tagged tests
 
 Tag-excluded from a routine local build, even when named with `-Dit.test`/`-Dtest`; clear the
