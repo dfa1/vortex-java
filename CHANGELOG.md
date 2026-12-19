@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux on ARM (aarch64, e.g. AWS Graviton) is tested on every change, Rust interop included, next to Linux and Windows on x64 and macOS on Apple silicon. ([#952](https://github.com/dfa1/vortex-java/pull/952))
 
 ### Changed
-- Scans are faster: bit-packed integer columns up to 2× and real files 7–24%, Zstd-compressed strings 1.75×. ([#922](https://github.com/dfa1/vortex-java/issues/922), [#924](https://github.com/dfa1/vortex-java/issues/924))
+- Scans are faster: bit-packed integer columns up to 2× and real files 7–24%, Zstd-compressed strings 1.75×, dictionary-encoded string lengths 1.5×. ([#922](https://github.com/dfa1/vortex-java/issues/922), [#924](https://github.com/dfa1/vortex-java/issues/924), [#925](https://github.com/dfa1/vortex-java/issues/925))
 - The CLI and JDBC driver `-all` jars are attached to the GitHub release instead of published to Maven Central. ([#946](https://github.com/dfa1/vortex-java/issues/946))
 
 ### Fixed

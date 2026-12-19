@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -327,8 +328,8 @@ class VarBinArrayTest {
             assertThat(lengths).containsExactly(3, 1, 3);
         }
 
-        /// Exercises the I32-offset fast path of `forEachByteLength` (#243) for each
-        /// integer codes ptype: the code-ptype switch in `forEachI32OffsetByteLength` must
+        /// Exercises the tabulated fast path of `forEachByteLength` (#243, #925) for each
+        /// integer codes ptype: the code-ptype switch in `forEachTabulatedByteLength` must
         /// handle U8, U16, U32, I32, I64, and U64 codes without regressing to the per-row
         /// general path. Catches regressions where a new codes ptype is added to the decoder
         /// but not to the fast-path switch.
@@ -349,7 +350,92 @@ class VarBinArrayTest {
             assertThat(lengths).containsExactly(3, 3, 3);
         }
 
-        /// Unsupported codes ptype (e.g. F32) inside the I32-offset fast path must throw
+        /// A wide code must not be truncated into the length table (#925): `2^32 + 1` would
+        /// alias entry 1 if narrowed to `int` before the range check.
+        @ParameterizedTest
+        @ValueSource(longs = {(1L << 32) + 1, -1L, Long.MIN_VALUE})
+        void forEachByteLength_i64CodeOutsideDictionary_throwsVortexException(long code) {
+            // Given — dict=["foo","bar"], row 1 carries the out-of-range I64 code
+            MemorySegment dictValBytes = MemorySegment.ofArray("foobar".getBytes(StandardCharsets.UTF_8));
+            MemorySegment offsets = packOffsets(new int[]{0, 3, 6}, PType.I32);
+            MemorySegment codes = packCodes(new long[]{0, code, 1}, PType.I64);
+            VarBinArray sut = VarBinArray.ofDict(UTF8, 3, dictValBytes, offsets, PType.I32, codes, PType.I64);
+
+            // When / Then
+            assertThatThrownBy(() -> sut.forEachByteLength(l -> {}))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("at row 1 out of range for 3 value offsets");
+        }
+
+        /// A negative I32 code, or a U32 code of `2^31` or more (negative once read as an
+        /// `int`), is out of the dictionary and must fail as malformed input.
+        @ParameterizedTest
+        @EnumSource(value = PType.class, names = {"I32", "U32"})
+        void forEachByteLength_negativeIntCode_throwsVortexException(PType codesPtype) {
+            // Given — dict=["foo","bar"], row 0 carries 0xFFFFFFFF
+            MemorySegment dictValBytes = MemorySegment.ofArray("foobar".getBytes(StandardCharsets.UTF_8));
+            MemorySegment offsets = packOffsets(new int[]{0, 3, 6}, PType.I32);
+            MemorySegment codes = packCodes(new long[]{0xFFFF_FFFFL, 0}, codesPtype);
+            VarBinArray sut = VarBinArray.ofDict(UTF8, 2, dictValBytes, offsets, PType.I32, codes, codesPtype);
+
+            // When / Then
+            assertThatThrownBy(() -> sut.forEachByteLength(l -> {}))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("at row 0 out of range");
+        }
+
+        /// A dictionary larger than the rows (one shared over a small chunk) is walked per row
+        /// instead of tabulated, and must give the same lengths.
+        @ParameterizedTest
+        @EnumSource(value = PType.class, names = {"I32", "I64"})
+        void forEachByteLength_dictionaryLargerThanRows_resolvesViaDict(PType offsetsPtype) {
+            // Given — 4 entries, 2 rows
+            VarBinArray sut = ofDictWithOffsets(new String[]{"a", "bb", "ccc", "dddd"}, offsetsPtype,
+                    new int[]{3, 1});
+            List<Integer> lengths = new ArrayList<>();
+
+            // When
+            sut.forEachByteLength(lengths::add);
+
+            // Then
+            assertThat(lengths).containsExactly(4, 2);
+        }
+
+        /// A codes buffer shorter than the row count must fail as malformed input on both the
+        /// tabulated and the per-row path.
+        @ParameterizedTest
+        @ValueSource(ints = {1, 3})
+        void forEachByteLength_truncatedCodes_throwsVortexException(int dictSize) {
+            // Given — 3 rows declared, 2 U8 codes on the wire, dictSize one-byte entries
+            int[] offs = new int[dictSize + 1];
+            Arrays.setAll(offs, k -> k);
+            MemorySegment offsets = packOffsets(offs, PType.I32);
+            MemorySegment codes = MemorySegment.ofArray(new byte[2]);
+            VarBinArray sut = VarBinArray.ofDict(UTF8, 3, MemorySegment.ofArray(new byte[dictSize]), offsets,
+                    PType.I32, codes, PType.U8);
+
+            // When / Then
+            assertThatThrownBy(() -> sut.forEachByteLength(l -> {}))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("holds fewer than 3");
+        }
+
+        @Test
+        void forEachByteLength_emptyDictionaryNoRows_callsNothing() {
+            // Given — no entries (a lone zero offset), no rows
+            MemorySegment offsets = packOffsets(new int[]{0}, PType.I32);
+            VarBinArray sut = VarBinArray.ofDict(UTF8, 0, MemorySegment.ofArray(new byte[0]), offsets,
+                    PType.I32, MemorySegment.ofArray(new byte[0]), PType.U8);
+            List<Integer> lengths = new ArrayList<>();
+
+            // When
+            sut.forEachByteLength(lengths::add);
+
+            // Then
+            assertThat(lengths).isEmpty();
+        }
+
+        /// Unsupported codes ptype (e.g. F32) in the tabulated fast path must throw
         /// [VortexException] rather than produce corrupt output or an unchecked exception.
         @Test
         void forEachByteLength_i32Offsets_unsupportedCodesPtype_throws() {
