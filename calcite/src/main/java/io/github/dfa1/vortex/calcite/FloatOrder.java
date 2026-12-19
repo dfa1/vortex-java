@@ -32,12 +32,12 @@ import java.util.function.IntUnaryOperator;
 /// DuckDB's order of floats, which SQL here follows: every `NaN` equals every other and sorts above
 /// every value, `+Infinity` included, and `-0.0` equals `0.0`. Calcite's own operators follow IEEE 754
 /// (`NaN` equal to nothing, unordered) and its sort fails on a `NaN`. Each float a comparison or a
-/// sort reads is mapped to a `BIGINT` key ([#KEY]) that orders as the float does in DuckDB, and the
+/// sort reads is mapped to a `BIGINT` key ([#KEY_FUNCTION]) that orders as the float does in DuckDB, and the
 /// key is compared instead, so an ordinary `BIGINT` comparison gives DuckDB's answer.
 final class FloatOrder {
 
     /// `VORTEX_FLOAT_KEY(x)`: the [Key] of a float, `null` for `null`.
-    static final SqlFunction KEY = new SqlUserDefinedFunction(
+    static final SqlFunction KEY_FUNCTION = new SqlUserDefinedFunction(
             new SqlIdentifier("VORTEX_FLOAT_KEY", SqlParserPos.ZERO), SqlKind.OTHER_FUNCTION,
             ReturnTypes.BIGINT_NULLABLE, null, null, ScalarFunctionImpl.create(Key.class, "of"));
 
@@ -58,7 +58,7 @@ final class FloatOrder {
         return SqlTypeName.APPROX_TYPES.contains(type.getSqlTypeName());
     }
 
-    /// The key of the float `node`: [#KEY] over it, widened to `DOUBLE` first when narrower.
+    /// The key of the float `node`: [#KEY_FUNCTION] over it, widened to `DOUBLE` first when narrower.
     ///
     /// @param rex  the builder
     /// @param node a float expression
@@ -70,7 +70,7 @@ final class FloatOrder {
             value = rex.makeCast(rex.getTypeFactory().createTypeWithNullability(doubleType, node.getType().isNullable()),
                     node);
         }
-        return rex.makeCall(KEY, value);
+        return rex.makeCall(KEY_FUNCTION, value);
     }
 
     /// The float columns `collations` order by, each with the index of the key column that
@@ -161,12 +161,12 @@ final class FloatOrder {
         });
     }
 
-    /// The operand of a [#KEY] call, or `null` when `node` is not one.
+    /// The operand of a [#KEY_FUNCTION] call, or `null` when `node` is not one.
     ///
     /// @param node an expression
     /// @return the keyed float expression, under the widening cast [#key] may add
     static RexNode keyed(RexNode node) {
-        if (node instanceof RexCall call && call.getOperator() == KEY) {
+        if (node instanceof RexCall call && call.getOperator() == KEY_FUNCTION) {
             return call.getOperands().getFirst();
         }
         return null;
