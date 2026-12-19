@@ -381,6 +381,7 @@ public final class OnPairEncodingDecoder implements EncodingDecoder {
         ///
         /// @param words   two little-endian words per token
         /// @param lengths each token's length, 1 to MAX_TOKEN_SIZE
+        @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives or refs that flow through pipelines without ever being compared.
         private record Tokens(long[] words, byte[] lengths) {
 
             // Called for at most MAX_TABLE_TOKENS tokens; the validated read padding makes both words of
