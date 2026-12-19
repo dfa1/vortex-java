@@ -94,11 +94,14 @@ public record LazyRleBoolArray(
             long valueIdxOffset, int numChunkValues) {
         int maxIdx = numChunkValues - 1;
         // branch-split as processChunk is: a constant chunk is one range, then one loop per index width
+        if (numChunkValues == 1 && values.getBoolean(valueIdxOffset)) {
+            BitRanges.set(dst, base + rowInChunk, (long) end - rowInChunk);
+            return;
+        }
         if (numChunkValues <= 1) {
-            if (numChunkValues == 1 && values.getBoolean(valueIdxOffset)) {
-                BitRanges.set(dst, base + rowInChunk, (long) end - rowInChunk);
-            }
-        } else if (wideIndices) {
+            return;
+        }
+        if (wideIndices) {
             for (int r = rowInChunk; r < end; r++) {
                 int localIdx = Short.toUnsignedInt(indices.getAtIndex(VortexFormat.LE_SHORT, chunkBase + r));
                 if (values.getBoolean(valueIdxOffset + Math.min(localIdx, maxIdx))) {
