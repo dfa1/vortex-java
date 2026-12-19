@@ -128,7 +128,11 @@ class NestedParquetExportInteropIntegrationTest {
         if (rows.isNull("emb")) {
             return null;
         }
-        return rows.getList("emb").floats();
+        List<Float> embedding = new ArrayList<>();
+        for (float value : rows.getList("emb").floats().toArray()) {
+            embedding.add(value);
+        }
+        return embedding;
     }
 
     private static List<List<String>> turns(RowReader rows) {

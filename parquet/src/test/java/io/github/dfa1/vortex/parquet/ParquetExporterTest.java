@@ -713,7 +713,7 @@ class ParquetExporterTest {
                 rows.next();
                 assertThat(rows.getStruct("img").getBinary("bytes")).isEqualTo(new byte[]{1});
                 assertThat(rows.getStruct("img").getString("path")).isEqualTo("a.png");
-                assertThat(rows.getList("emb").floats()).containsExactly(1f, 2f);
+                assertThat(rows.getList("emb").floats().toArray()).containsExactly(1f, 2f);
                 assertThat(rows.getList("vec").values()).containsExactly(1, 2);
                 List<dev.hardwood.row.PqStruct> turns = rows.getList("conv").structs();
                 assertThat(turns).hasSize(2);

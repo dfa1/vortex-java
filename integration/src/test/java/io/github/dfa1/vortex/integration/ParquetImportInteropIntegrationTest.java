@@ -183,8 +183,7 @@ class ParquetImportInteropIntegrationTest {
         }
         Path parquet = tmp.resolve("text.parquet");
         FileSchema schema = FileSchema.builder("schema")
-                .primitive("s", PhysicalType.BYTE_ARRAY, RepetitionType.OPTIONAL,
-                        primitive -> primitive.logicalType(new LogicalType.StringType()))
+                .primitive("s", new LogicalType.StringType(), RepetitionType.OPTIONAL)
                 .build();
         try (ParquetFileWriter writer = ParquetFileWriter.create(OutputFile.of(parquet), schema)) {
             writer.columnWriter().writeBatch(batch -> batch.bytes(0, bytes, nulls));
@@ -226,8 +225,7 @@ class ParquetImportInteropIntegrationTest {
         FileSchema schema = FileSchema.builder("schema")
                 .primitive("n", PhysicalType.INT64, RepetitionType.REQUIRED, primitive -> { })
                 .primitive("d", PhysicalType.DOUBLE, RepetitionType.OPTIONAL, primitive -> { })
-                .primitive("s", PhysicalType.BYTE_ARRAY, RepetitionType.OPTIONAL,
-                        primitive -> primitive.logicalType(new LogicalType.StringType()))
+                .primitive("s", new LogicalType.StringType(), RepetitionType.OPTIONAL)
                 .build();
         try (ParquetFileWriter writer = ParquetFileWriter.create(OutputFile.of(parquet), schema)) {
             writer.columnWriter().writeBatch(batch -> batch.longs(0, longs).doubles(1, doubles, nulls)
@@ -288,8 +286,8 @@ class ParquetImportInteropIntegrationTest {
                                        BigInteger[] unscaled, IntPredicate isNull) throws IOException {
         FileSchema.Builder builder = FileSchema.builder("schema");
         LogicalType decimal = new LogicalType.DecimalType(precision, scale);
-        builder.primitive("d", type, RepetitionType.OPTIONAL, primitive -> {
-            primitive.logicalType(decimal);
+        builder.primitive("d", decimal, RepetitionType.OPTIONAL, primitive -> {
+            primitive.physicalType(type);
             if (length > 0) {
                 primitive.typeLength(length);
             }
