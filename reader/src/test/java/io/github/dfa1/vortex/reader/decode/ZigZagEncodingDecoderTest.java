@@ -5,6 +5,7 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
 import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.EncodingId;
+import io.github.dfa1.vortex.core.proto.ProtoBitPackedMetadata;
 import io.github.dfa1.vortex.core.testing.TestSegments;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.array.Array;
@@ -15,10 +16,13 @@ import io.github.dfa1.vortex.reader.array.MaskedArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -214,6 +218,55 @@ class ZigZagEncodingDecoderTest {
         assertThatThrownBy(() -> SUT.decode(ctx))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("expected primitive dtype");
+    }
+
+    /// A bit-packed child unpacks into a buffer this decode allocated, so ZigZag decodes into it
+    /// as Rust does (`try_into_buffer_mut`) and hands back a flat array over that buffer.
+    @Nested
+    class BitpackedChildDecodesInPlace {
+
+        private static final ReadRegistry IN_PLACE_REGISTRY = TestRegistry.ofDecoders(
+                SUT, new BitpackedEncodingDecoder());
+        private static final int ROWS = 1500;
+
+        @ParameterizedTest
+        @EnumSource(value = PType.class, names = {"I8", "I16", "I32", "I64"})
+        void decodesEveryWidthIntoTheUnpackedBuffer(PType signed) {
+            // Given signed values over the whole width, zigzag-encoded and bit-packed at full width
+            int bits = signed.bits();
+            Random random = new Random(bits);
+            long[] expected = new long[ROWS];
+            long[] zigzag = new long[ROWS];
+            for (int i = 0; i < ROWS; i++) {
+                long v = random.nextLong() << (64 - bits) >> (64 - bits);
+                expected[i] = v;
+                zigzag[i] = ((v << 1) ^ (v >> 63)) & (bits == 64 ? -1L : (1L << bits) - 1);
+            }
+            ArrayNode bitpacked = new ArrayNode(EncodingId.FASTLANES_BITPACKED,
+                    MemorySegment.ofArray(new ProtoBitPackedMetadata(bits, 0, null).encode()),
+                    new ArrayNode[0], new int[]{0});
+            ArrayNode node = new ArrayNode(EncodingId.VORTEX_ZIGZAG, null, new ArrayNode[]{bitpacked}, new int[0]);
+            DecodeContext ctx = new DecodeContext(node, new DType.Primitive(signed, false), ROWS,
+                    new MemorySegment[]{FastLanesTestPacker.pack(zigzag, bits, bits)}, IN_PLACE_REGISTRY,
+                    Arena.ofAuto());
+
+            // When
+            Array result = SUT.decode(ctx);
+
+            // Then
+            assertThat(result.segmentIfPresent()).isPresent();
+            long[] actual = new long[ROWS];
+            for (int i = 0; i < ROWS; i++) {
+                actual[i] = switch (result) {
+                    case ByteArray b -> b.getByte(i);
+                    case ShortArray sh -> sh.getShort(i);
+                    case IntArray in -> in.getInt(i);
+                    case LongArray l -> l.getLong(i);
+                    default -> throw new AssertionError(result);
+                };
+            }
+            assertThat(actual).isEqualTo(expected);
+        }
     }
 
     /// A zigzag array's validity IS its encoded child's (`ValidityChild<ZigZag>`, #210): when the

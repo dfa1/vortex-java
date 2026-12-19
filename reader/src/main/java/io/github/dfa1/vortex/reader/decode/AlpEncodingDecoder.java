@@ -67,6 +67,17 @@ public final class AlpEncodingDecoder implements EncodingDecoder {
                 ptype == PType.F64 ? PType.I64 : PType.I32, nullable);
         Array encoded = ctx.decodeChild(0, encodedDtype, n);
         MaskedArray.Unwrapped unwrapped = MaskedArray.unwrap(encoded);
+        if (OwnedChild.firstChildOwned(ctx)) {
+            MemorySegment owned = unwrapped.inner().segmentIfPresent().orElse(null);
+            if (owned != null && owned.byteSize() >= n * encodedDtype.ptype().byteSize()) {
+                Array inPlace = switch (ptype) {
+                    case F64 -> decodeF64InPlace(ctx, meta, expE, expF, n, owned);
+                    case F32 -> decodeF32InPlace(ctx, meta, expE, expF, n, owned);
+                    default -> throw new VortexException(EncodingId.VORTEX_ALP, "unsupported dtype " + ptype);
+                };
+                return MaskedArray.wrapIfPresent(inPlace, unwrapped.validity());
+            }
+        }
         MemorySegment src = ctx.materialize(unwrapped.inner());
 
         Array result = switch (ptype) {
@@ -110,6 +121,39 @@ public final class AlpEncodingDecoder implements EncodingDecoder {
         }
         applyPatches(ctx, meta.patches(), buf, 8);
         return new MaterializedDoubleArray(ctx.dtype(), n, buf.asReadOnly());
+    }
+
+    // Rust's ALP decompress decodes into the encoded buffer when it owns it
+    // (`encoded.into_buffer_mut()`), then patches the exceptions there; a child that unpacked
+    // into this decode's own buffer is one (OwnedChild). Same two-step formula as decodeF64.
+    private static Array decodeF64InPlace(DecodeContext ctx, ProtoALPMetadata meta, int expE, int expF, long n,
+            MemorySegment owned) {
+        checkExponents(expE, expF, F10_F64.length);
+        MemorySegment buf = owned.asSlice(0, n * 8);
+        double df = F10_F64[expF];
+        double de = IF10_F64[expE];
+        for (long i = 0; i < n; i++) {
+            buf.setAtIndex(VortexFormat.LE_DOUBLE, i, buf.getAtIndex(VortexFormat.LE_LONG, i) * df * de);
+        }
+        if (meta.patches() != null) {
+            applyPatches(ctx, meta.patches(), buf, 8);
+        }
+        return new MaterializedDoubleArray(ctx.dtype(), n, buf.asReadOnly());
+    }
+
+    private static Array decodeF32InPlace(DecodeContext ctx, ProtoALPMetadata meta, int expE, int expF, long n,
+            MemorySegment owned) {
+        checkExponents(expE, expF, F10_F32.length);
+        MemorySegment buf = owned.asSlice(0, n * 4);
+        float df = F10_F32[expF];
+        float de = IF10_F32[expE];
+        for (long i = 0; i < n; i++) {
+            buf.setAtIndex(VortexFormat.LE_FLOAT, i, buf.getAtIndex(VortexFormat.LE_INT, i) * df * de);
+        }
+        if (meta.patches() != null) {
+            applyPatches(ctx, meta.patches(), buf, 4);
+        }
+        return new MaterializedFloatArray(ctx.dtype(), n, buf.asReadOnly());
     }
 
     private static Array decodeF32(DecodeContext ctx, ProtoALPMetadata meta, int expE, int expF, long n,

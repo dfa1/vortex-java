@@ -44,8 +44,16 @@ public final class ZigZagEncodingDecoder implements EncodingDecoder {
         // Decode as an Array so a masked child is split rather than flattened (#210).
         Array encoded = ctx.decodeChild(0, new DType.Primitive(unsigned, nullable), n);
         MaskedArray.Unwrapped unwrapped = MaskedArray.unwrap(encoded);
-        MemorySegment src = ctx.materialize(unwrapped.inner());
         int elemBytes = signed.byteSize();
+        if (OwnedChild.firstChildOwned(ctx)) {
+            MemorySegment owned = unwrapped.inner().segmentIfPresent().orElse(null);
+            if (owned != null && owned.byteSize() >= n * elemBytes) {
+                decodeInPlace(owned, n, signed);
+                return MaskedArray.wrapIfPresent(MaterializedArrays.of(ctx.dtype(), signed, n, owned),
+                        unwrapped.validity());
+            }
+        }
+        MemorySegment src = ctx.materialize(unwrapped.inner());
         long srcCap = SegmentBroadcast.capacity(src, elemBytes, n);
 
         Array result = decodeUnwrapped(ctx, signed, n, src, srcCap);
@@ -83,6 +91,39 @@ public final class ZigZagEncodingDecoder implements EncodingDecoder {
             case I64 -> new LazyZigZagLongArray(ctx.dtype(), n, src);
             default -> throw new VortexException(EncodingId.VORTEX_ZIGZAG, "unreachable");
         };
+    }
+
+    // Rust's `zigzag_decode` maps a buffer it owns uniquely in place (`try_into_buffer_mut`,
+    // `map_into_in_place`); a child that unpacked into this decode's own buffer is one
+    // (OwnedChild). One uniform loop per width, so C2 vectorizes it.
+    private static void decodeInPlace(MemorySegment seg, long n, PType signed) {
+        switch (signed) {
+            case I64 -> {
+                for (long i = 0; i < n; i++) {
+                    long u = seg.getAtIndex(VortexFormat.LE_LONG, i);
+                    seg.setAtIndex(VortexFormat.LE_LONG, i, (u >>> 1) ^ -(u & 1L));
+                }
+            }
+            case I32 -> {
+                for (long i = 0; i < n; i++) {
+                    int u = seg.getAtIndex(VortexFormat.LE_INT, i);
+                    seg.setAtIndex(VortexFormat.LE_INT, i, (u >>> 1) ^ -(u & 1));
+                }
+            }
+            case I16 -> {
+                for (long i = 0; i < n; i++) {
+                    int u = Short.toUnsignedInt(seg.getAtIndex(VortexFormat.LE_SHORT, i));
+                    seg.setAtIndex(VortexFormat.LE_SHORT, i, (short) ((u >>> 1) ^ -(u & 1)));
+                }
+            }
+            case I8 -> {
+                for (long i = 0; i < n; i++) {
+                    int u = Byte.toUnsignedInt(seg.get(ValueLayout.JAVA_BYTE, i));
+                    seg.set(ValueLayout.JAVA_BYTE, i, (byte) ((u >>> 1) ^ -(u & 1)));
+                }
+            }
+            default -> throw new VortexException(EncodingId.VORTEX_ZIGZAG, "unreachable");
+        }
     }
 
     private static PType toUnsigned(PType signed) {
