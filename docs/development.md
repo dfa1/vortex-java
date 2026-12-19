@@ -87,8 +87,8 @@ JAZZER_FUZZ=1 JAZZER_MAX_DURATION=5m ./mvnw verify -pl integration -am -Dvortex.
 
 ### What CI runs
 
-Pull requests and pushes to `main` (`.github/workflows/ci.yml`) run the whole build on Linux
-(Java 25 and 27), integration and slow tests included, and the build with unit tests only on
+Pull requests and pushes to `main` (`.github/workflows/ci.yml`) run the whole build on Linux, x64
+and aarch64 (Java 25 and 27 on each), integration and slow tests included, and the build with unit tests only on
 Windows and macOS (`-DskipITs`). The same workflow runs daily and on demand
 (`gh workflow run ci.yml`) with the integration tests on every OS, since vortex-jni loads a native
 library per platform; the README's Daily badge shows those runs. A red daily run on Windows or
