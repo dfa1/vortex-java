@@ -37,10 +37,18 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           NOTES=$(awk "/^## \[$VERSION\]/{found=1; next} found && /^## \[/{exit} found{print}" CHANGELOG.md)
+          JARS=("cli/target/vortex-cli-$VERSION-all.jar" "jdbc-driver/target/vortex-jdbc-driver-$VERSION-all.jar")
+          # Signed with the key that signs the Central artifacts (imported by setup-java), since the
+          # -all jars are not on Central, where the gpg plugin would have signed them (#946).
+          for jar in "${JARS[@]}"; do
+            gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --armor --detach-sign "$jar"
+          done
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" \
             --notes "$NOTES" \
-            --verify-tag
+            --verify-tag \
+            "${JARS[@]}" "${JARS[@]/%/.asc}"

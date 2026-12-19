@@ -793,7 +793,8 @@ or later. It is read-only.
 
 #### Set it up in IntelliJ
 
-1. **Get the jar.** Download `vortex-jdbc-driver-<version>-all.jar` from Maven Central, or build it:
+1. **Get the jar.** Download `vortex-jdbc-driver-<version>-all.jar` from the
+   [GitHub releases](https://github.com/dfa1/vortex-java/releases), or build it:
    `./mvnw package -pl jdbc-driver -am -DskipTests` leaves it in `jdbc-driver/target/`. Use the
    `-all` jar, not the plain one.
 2. **Add the driver.** Open the *Database* tool window, then *+* → *Driver*. Name it `Vortex`. Under

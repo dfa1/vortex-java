@@ -920,7 +920,7 @@ Artifact `vortex-jdbc-driver`: a `java.sql.Driver` registered through
 Values are URL-decoded. An unknown key, a pair without `=`, or a URL exposing no files throws an
 `SQLException` with state `08001`. Driver properties (`user`, `password`) are ignored.
 
-The `-all` classifier is the jar to hand to a tool: it merges `META-INF/services` (ours and
+The `-all` jar (attached to each GitHub release, not published to Maven Central) is the jar to hand to a tool: it merges `META-INF/services` (ours and
 Calcite's `java.sql.Driver` entries), and strips signature files. Reading `vortex.zstd` files calls the zstd natives through FFM, so a host
 that runs with `--illegal-native-access=deny` needs `--enable-native-access=ALL-UNNAMED`; by default the JDK only warns.
 `ShadedJarIT` loads it alone in an isolated classloader and runs a query, so a lost service entry or a

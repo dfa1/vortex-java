@@ -2,7 +2,8 @@
 # Cuts a release: checks the repository is ready, runs the Maven release plugin (which commits the
 # release version, tags it, and commits the next -SNAPSHOT), then pushes the branch and the tag.
 # Pushing the tag is what deploys: .github/workflows/publish.yml publishes to Maven Central and
-# creates the GitHub release from the version's CHANGELOG section. A published version cannot be
+# creates the GitHub release from the version's CHANGELOG section, with the signed CLI and JDBC
+# driver -all jars attached (they are not on Central). A published version cannot be
 # pulled back, so every check below fails before anything is changed.
 #
 #   scripts/release.sh <release-version> [next-snapshot-version] [--batch]
