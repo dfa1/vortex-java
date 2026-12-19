@@ -50,6 +50,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /// Reads a Vortex file and writes a Parquet file.
@@ -226,14 +227,25 @@ public final class ParquetExporter {
     /// and its annotation (`null` for none).
     private record Leaf(PhysicalType type, int typeLength, LogicalType logical) {
 
-        /// The logical type and fixed length Hardwood takes on a primitive's builder, each only when set.
-        void configure(FileSchema.PrimitiveBuilder primitive) {
-            if (logical != null) {
-                primitive.logicalType(logical);
+        /// Declares this leaf through one of Hardwood's builders: by physical type when unannotated, else
+        /// by annotation, restating the physical type and fixed length on the annotated builder.
+        void declare(Consumer<PhysicalType> plain,
+                BiConsumer<LogicalType, Consumer<FileSchema.AnnotatedPrimitiveBuilder>> annotated) {
+            if (logical == null) {
+                plain.accept(type);
+                return;
             }
-            if (typeLength != 0) {
-                primitive.typeLength(typeLength);
-            }
+            annotated.accept(logical, primitive -> {
+                primitive.physicalType(type);
+                if (typeLength != 0) {
+                    primitive.typeLength(typeLength);
+                }
+            });
+        }
+
+        /// Declares this leaf as a map key.
+        void declareKey(FileSchema.KeyBuilder key) {
+            declare(key::primitive, key::primitive);
         }
     }
 
@@ -326,7 +338,7 @@ public final class ParquetExporter {
 
         @Override
         public void leaf(Leaf leaf, RepetitionType rep) {
-            builder.primitive(name, leaf.type(), rep, leaf::configure);
+            leaf.declare(t -> builder.primitive(name, t, rep), (l, c) -> builder.primitive(name, l, rep, c));
         }
 
         @Override
@@ -341,7 +353,7 @@ public final class ParquetExporter {
 
         @Override
         public void map(Leaf key, RepetitionType rep, Consumer<FileSchema.ElementBuilder> value) {
-            builder.map(name, rep, key.type(), key::configure, value);
+            builder.map(name, rep, key::declareKey, value);
         }
     }
 
@@ -349,7 +361,7 @@ public final class ParquetExporter {
 
         @Override
         public void leaf(Leaf leaf, RepetitionType rep) {
-            builder.primitive(name, leaf.type(), rep, leaf::configure);
+            leaf.declare(t -> builder.primitive(name, t, rep), (l, c) -> builder.primitive(name, l, rep, c));
         }
 
         @Override
@@ -364,7 +376,7 @@ public final class ParquetExporter {
 
         @Override
         public void map(Leaf key, RepetitionType rep, Consumer<FileSchema.ElementBuilder> value) {
-            builder.map(name, rep, key.type(), key::configure, value);
+            builder.map(name, rep, key::declareKey, value);
         }
     }
 
@@ -372,7 +384,7 @@ public final class ParquetExporter {
 
         @Override
         public void leaf(Leaf leaf, RepetitionType rep) {
-            builder.primitive(leaf.type(), rep, leaf::configure);
+            leaf.declare(t -> builder.primitive(t, rep), (l, c) -> builder.primitive(l, rep, c));
         }
 
         @Override
@@ -387,7 +399,7 @@ public final class ParquetExporter {
 
         @Override
         public void map(Leaf key, RepetitionType rep, Consumer<FileSchema.ElementBuilder> value) {
-            builder.map(rep, key.type(), key::configure, value);
+            builder.map(rep, key::declareKey, value);
         }
     }
 

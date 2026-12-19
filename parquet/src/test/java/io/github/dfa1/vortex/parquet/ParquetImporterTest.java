@@ -515,8 +515,8 @@ class ParquetImporterTest {
                 RepetitionType repetition, List<BigDecimal> values) throws Exception {
             FileSchema.Builder builder = FileSchema.builder("schema");
             LogicalType decimal = new LogicalType.DecimalType(precision, scale);
-            builder.primitive("d", type, repetition, primitive -> {
-                primitive.logicalType(decimal);
+            builder.primitive("d", decimal, repetition, primitive -> {
+                primitive.physicalType(type);
                 if (length > 0) {
                     primitive.typeLength(length);
                 }
