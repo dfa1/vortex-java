@@ -120,22 +120,24 @@ emits only canonical `Long`/`Double`/`Boolean.toString` + plain-ASCII forms that
 
 ## Mutation testing (PIT, `-P pitest`)
 
-Opt-in, bound to `verify`, scoped via `<targetClasses>` to the **security-critical
-bounds/parse classes** — not the whole codebase. It measures whether the tests actually
-*catch* faults, not just execute lines.
+Opt-in, bound to `verify`, scoped via `<targetClasses>` to every class of the module (`core`
+excludes the generated `core.fbs`/`core.proto`). Used first to harden the security-critical bounds
+guards (ADR 0003 Phase E). It measures whether the tests actually *catch* faults, not just execute
+lines.
 
 ```bash
-./mvnw -pl core   -P pitest verify              # IoBounds, PTypeIO
-./mvnw -pl reader -am -P pitest verify -DskipITs # Footer, Trailer, PostscriptParser,
-                                                 # SegmentSpec, Layout, SerializedArrayDecoder
-./mvnw -pl writer -am -P pitest verify -DskipITs # ChunkImpl, WriteRegistry
+./mvnw -pl core   -P pitest verify
+./mvnw -pl reader -am -P pitest verify -DskipITs   # -am builds core; -DskipITs skips the ITs
+./mvnw -pl writer -am -P pitest verify -DskipITs
 ```
 
-Reports land in `<module>/target/pit-reports/`. Read a surviving mutant as a
+Reports land in `<module>/target/pit-reports/` (`mutations.xml` for scripting); narrow or widen a
+run with the `<param>` entries under `<targetClasses>` in the module's `pitest` profile. Always go through
+`-P pitest`: invoking `org.pitest:pitest-maven:mutationCoverage` directly resolves the latest plugin
+without the JUnit 5 engine and ignores the profile. Read a surviving mutant as a
 **simplify-first** signal: an equivalent mutant often marks a clause that can never change
 the outcome (dead code) — delete it rather than writing an unkillable test. Only add a test
-when the mutated bound is a genuine independent edge. These classes currently sit at
-99–100% kill rate.
+when the mutated bound is a genuine independent edge.
 
 ## Benchmarks (`./bench ClassName.methodName`)
 
