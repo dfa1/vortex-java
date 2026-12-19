@@ -63,16 +63,17 @@ class RustSqlLogicTestIntegrationTest {
 
     private static final String CORPUS = "slt/rust";
     /// `COPY (query) TO 'file'`, the corpus's only way to write.
-    private static final Pattern COPY = Pattern.compile("(?is)^\\s*COPY\\s*\\((.*)\\)\\s*TO\\s*'([^']+)'\\s*;?\\s*$");
+    /// Statement patterns match after `run`'s `withoutSemicolon`, so carry no `;`/whitespace tail (it backtracks).
+    private static final Pattern COPY = Pattern.compile("(?is)COPY\\s*\\((.*)\\)\\s*TO\\s*'([^']+)'");
     /// A quoted `.vortex` path, read as a table (DuckDB and DataFusion's `FROM 'file'`).
     private static final Pattern FILE = Pattern.compile("'([^']+\\.vortex)'");
-    private static final Pattern CREATE_VIEW = Pattern.compile("(?is)^\\s*CREATE\\s+VIEW\\s+(\\w+)\\s+AS\\s+(.*?);?\\s*$");
+    private static final Pattern CREATE_VIEW = Pattern.compile("(?is)CREATE\\s+VIEW\\s+(\\w+)\\s+AS\\s+(.*)");
     private static final Pattern GENERATE_SERIES = Pattern.compile(
             "(?i)generate_series\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)\\s+(?:AS\\s+)?(\\w+)\\((\\w+)\\)");
     /// A quoted text literal, with the `CAST(` it may be the operand of; found left to right, so
     /// each match pairs its own quotes.
-    private static final Pattern TEXT_LITERAL = Pattern.compile("(?i)(CAST\\(\\s*)?'(?:[^']|'')*'");
-    private static final Pattern DROP_VIEW = Pattern.compile("(?is)^\\s*DROP\\s+VIEW\\s+(?:IF\\s+EXISTS\\s+)?(\\w+)\\s*;?\\s*$");
+    private static final Pattern TEXT_LITERAL = Pattern.compile("(?i)(CAST\\(\\s*)?'[^']*+(?:''[^']*+)*+'");
+    private static final Pattern DROP_VIEW = Pattern.compile("(?i)DROP\\s+VIEW\\s+(?:IF\\s+EXISTS\\s+)?(\\w+)");
 
     /// The writer of the files a test reads.
     enum Engine {
@@ -213,7 +214,7 @@ class RustSqlLogicTestIntegrationTest {
 
         /// Runs `sql` and returns its rows, or a one-row count for `COPY`.
         private Result run(String raw) throws SQLException, IOException {
-            String sql = dialect(raw).replace("${TMP_FILE}", workDir.resolve("tmp.vortex").toString())
+            String sql = dialect(withoutSemicolon(raw)).replace("${TMP_FILE}", workDir.resolve("tmp.vortex").toString())
                     .replace("${WORK_DIR}", workDir.toString())
                     .replace("$__TEST_DIR__", workDir.toString()); // sqllogictest-rs's own temp directory
             Matcher copy = COPY.matcher(sql);
@@ -231,7 +232,7 @@ class RustSqlLogicTestIntegrationTest {
                 return Result.EMPTY;
             }
             Map<String, Path> tables = new LinkedHashMap<>();
-            String query = qualifyStructs(tables(withoutSemicolon(sql), tables), tables);
+            String query = qualifyStructs(tables(sql, tables), tables);
             Map<String, String> viewSql = new LinkedHashMap<>();
             views.forEach((name, body) -> viewSql.put(name, tables(body, tables)));
             try (Connection connection = connect(tables, viewSql);
@@ -325,7 +326,7 @@ class RustSqlLogicTestIntegrationTest {
 
         private static String withoutSemicolon(String sql) {
             String s = sql.strip();
-            return s.endsWith(";") ? s.substring(0, s.length() - 1) : s;
+            return s.endsWith(";") ? s.substring(0, s.length() - 1).stripTrailing() : s;
         }
     }
 
@@ -386,7 +387,12 @@ class RustSqlLogicTestIntegrationTest {
             if (s.isEmpty()) {
                 return "(empty)";
             }
-            return s.replaceAll("\n+$", "").replace("\u0000", "\\0");
+            // not replaceAll("\n+$"): quadratic on newline runs; not stripTrailing(): spaces must stay
+            int end = s.length();
+            while (end > 0 && s.charAt(end - 1) == '\n') {
+                end--;
+            }
+            return s.substring(0, end).replace("\u0000", "\\0");
         }
 
         private static String floatString(double value, String shortest) {
