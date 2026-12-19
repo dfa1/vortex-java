@@ -258,12 +258,12 @@ and the kill rate tells us which guards are genuinely load-bearing. Read a survi
 ### Duplication can be real or deliberate
 
 Sonar's duplication metric is also a pointer, not an order. Most flagged duplication is real
-and should be factored out — e.g. the four `unpackLoop8/16/32/64` methods in
-`BitpackedEncodingDecoder` each rebuilt an identical per-row schedule, now hoisted into one
-`schedule(typeBits, bitWidth)` helper. But some duplication is the price of a hard
-constraint: the per-element inner unpack loops in those same methods stay specialized per
-width on purpose, because a generic `ValueLayout`/accessor would stop C2 from constant-folding
-the typed access and block superword vectorization (the hot-loop rule). When duplication and a
+and should be factored out — e.g. `BitpackedEncodingDecoder` once had four per-width unpack
+loops, each rebuilding the same per-row schedule and block bookkeeping; one driver now does that
+for every width. But some duplication is the price of a hard constraint: the per-lane loops
+(`unpackRow8` … `unpackSpanningRow64`) stay specialized per width on purpose, because a generic
+`ValueLayout`/accessor would stop C2 from constant-folding the typed access and block superword
+vectorization (the hot-loop rule). When duplication and a
 performance or safety invariant conflict, the invariant wins — factor out the cold,
 run-once part and leave the hot, specialized part alone, with a comment saying why.
 

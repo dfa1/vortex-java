@@ -89,7 +89,7 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         // width, so the overrun is caught at the call boundary and reported as a
         // VortexException instead of a raw IndexOutOfBoundsException (ADR 0003).
         try {
-            fastlanesUnpackToSeg(packed, bitWidth, offset, typeBits, rowCount, output);
+            unpackBlocks(packed, bitWidth, offset, typeBits, rowCount, output);
         } catch (IndexOutOfBoundsException e) {
             throw new VortexException(EncodingId.FASTLANES_BITPACKED,
                     "packed buffer of " + packed.byteSize() + " bytes is too small for "
@@ -137,64 +137,64 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         return meta.patches().chunk_offsets_ptype() != null ? 3 : 2;
     }
 
-    /// Unpacks every block into `output`. A block whose 1024 rows all land in the output is first
+    /// Unpacks every block into `out`. A block whose 1024 rows all land in the output is first
     /// copied onto the heap, into an array of the element's width, and unpacked from there: C2
     /// (JDK 25) vectorizes the lane loop of a heap array read and a segment write, but keeps a
     /// segment-to-segment loop scalar because it cannot rule out the two segments overlapping
     /// (#922). The copy is one block of packed words, `128 * bitWidth` bytes. A block the offset
     /// or the row count cuts is unpacked in place, checking each row.
-    private static void fastlanesUnpackToSeg(
-            MemorySegment buf, int bitWidth, int offset, int typeBits, long rowCount,
-            MemorySegment output) {
+    private static void unpackBlocks(MemorySegment buf, int bitWidth, int offset, int typeBits, long rowCount,
+            MemorySegment out) {
         if (bitWidth == 0) {
             return;
         }
-        switch (typeBits) {
-            case 8 -> unpackLoop8(buf, bitWidth, offset, rowCount, output);
-            case 16 -> unpackLoop16(buf, bitWidth, offset, rowCount, output);
-            case 32 -> unpackLoop32(buf, bitWidth, offset, rowCount, output);
-            case 64 -> unpackLoop64(buf, bitWidth, offset, rowCount, output);
-            default ->
-                    throw new VortexException(EncodingId.FASTLANES_BITPACKED, "unsupported typeBits: " + typeBits);
+        long totalElems = rowCount + offset;
+        int blockCount = (int) ((totalElems + FL_BLOCK_SIZE - 1) / FL_BLOCK_SIZE);
+        // One block of packed words is `1024 / typeBits` lanes times `bitWidth` words.
+        int wordCount = totalElems >= FL_BLOCK_SIZE ? (FL_BLOCK_SIZE / typeBits) * bitWidth : 0;
+        Object words = switch (typeBits) {
+            case 8 -> new byte[wordCount];
+            case 16 -> new char[wordCount];
+            case 32 -> new int[wordCount];
+            default -> new long[wordCount];
+        };
+        UnpackSchedule sch = schedule(typeBits, bitWidth);
+
+        long blockByteOff = 0L;
+        long blockByteStride = 128L * bitWidth;
+        for (int block = 0; block < blockCount; block++, blockByteOff += blockByteStride) {
+            long blockLogicStart = (long) block * FL_BLOCK_SIZE - offset;
+            if (blockLogicStart < 0 || blockLogicStart + FL_BLOCK_SIZE > rowCount) {
+                unpackPartialBlock(buf, sch, blockByteOff, blockLogicStart, rowCount, out);
+            } else {
+                unpackFullBlock(buf, sch, blockByteOff, words, blockLogicStart, out);
+            }
         }
     }
 
     /// Per-row unpack schedule for one FastLanes block, precomputed once per decode call. Every
-    /// array is indexed by `row` in `[0, typeBits)`. This setup is identical for the 8/16/32/64-bit
-    /// unpackers, so it lives here; the per-element unpack loops stay specialized per width because
-    /// their typed `ValueLayout` access must constant-fold for the JIT to vectorize them.
+    /// array is indexed by `row` in `[0, typeBits)`.
     ///
-    /// @param shifts            low-bit shift to apply to the current word, per row
-    /// @param remainingBits     bits spilling into the next word (0 when the value fits one word)
-    /// @param currentBits       bits taken from the current word (`bitWidth - remainingBits`)
-    /// @param loMasks           mask for the low part read from the current word
-    /// @param hiMasks           mask for the high part read from the next word
-    /// @param currWordByteBase  byte offset of the current word within the block
-    /// @param nextWordByteBase  byte offset of the next word within the block
-    /// @param outRowByteOff     byte offset of the row within the transposed output block
-    /// @param currWordIndex     element index of the current word within the block
-    /// @param nextWordIndex     element index of the next word within the block
-    /// @param typeBits          element width: 8, 16, 32 or 64
-    /// @param bitMask           the low `bitWidth` bits set (all 64 for a 64-bit width)
+    /// @param shifts         low-bit shift to apply to the current word, per row
+    /// @param remainingBits  bits spilling into the next word (0 when the value fits one word)
+    /// @param hiMasks        mask for the high part read from the next word
+    /// @param outRow         element offset of the row within the transposed output block
+    /// @param currWordIndex  element index of the current word within the block
+    /// @param nextWordIndex  element index of the next word within the block
+    /// @param typeBits       element width: 8, 16, 32 or 64
+    /// @param bitMask        the low `bitWidth` bits set (all 64 for a 64-bit width)
     @SuppressWarnings("java:S6218") // internal data carrier; record components are arrays of immutable primitives that flow through the unpack loops without ever being compared.
     private record UnpackSchedule(
-            int[] shifts, int[] remainingBits, int[] currentBits,
-            long[] loMasks, long[] hiMasks,
-            long[] currWordByteBase, long[] nextWordByteBase, long[] outRowByteOff,
+            int[] shifts, int[] remainingBits, long[] hiMasks, int[] outRow,
             int[] currWordIndex, int[] nextWordIndex, int typeBits, long bitMask) {
     }
 
     private static UnpackSchedule schedule(int typeBits, int bitWidth) {
-        int lanes = 1024 / typeBits;
-        int elemBytes = typeBits / 8;
+        int lanes = FL_BLOCK_SIZE / typeBits;
         int[] shifts = new int[typeBits];
         int[] remainingBits = new int[typeBits];
-        int[] currentBits = new int[typeBits];
-        long[] loMasks = new long[typeBits];
         long[] hiMasks = new long[typeBits];
-        long[] currWordByteBase = new long[typeBits];
-        long[] nextWordByteBase = new long[typeBits];
-        long[] outRowByteOff = new long[typeBits];
+        int[] outRow = new int[typeBits];
         int[] currWordIndex = new int[typeBits];
         int[] nextWordIndex = new int[typeBits];
         for (int row = 0; row < typeBits; row++) {
@@ -203,28 +203,20 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
             shifts[row] = (row * bitWidth) % typeBits;
             int rem = (nextWord > currWord) ? ((row + 1) * bitWidth) % typeBits : 0;
             remainingBits[row] = rem;
-            int curr = bitWidth - rem;
-            currentBits[row] = curr;
-            loMasks[row] = rem > 0 ? (1L << curr) - 1L : 0L;
             hiMasks[row] = rem > 0 ? (1L << rem) - 1L : 0L;
-            currWordByteBase[row] = (long) lanes * currWord * elemBytes;
-            nextWordByteBase[row] = rem > 0 ? (long) lanes * nextWord * elemBytes : 0L;
-            int o = row / 8;
-            int s = row % 8;
-            outRowByteOff[row] = (long) (FL_ORDER[o] * 16 + s * 128) * elemBytes;
+            outRow[row] = FL_ORDER[row / 8] * 16 + (row % 8) * 128;
             currWordIndex[row] = lanes * currWord;
             nextWordIndex[row] = rem > 0 ? lanes * nextWord : 0;
         }
         long bitMask = bitWidth == 64 ? -1L : (1L << bitWidth) - 1L;
-        return new UnpackSchedule(shifts, remainingBits, currentBits, loMasks, hiMasks,
-                currWordByteBase, nextWordByteBase, outRowByteOff, currWordIndex, nextWordIndex,
+        return new UnpackSchedule(shifts, remainingBits, hiMasks, outRow, currWordIndex, nextWordIndex,
                 typeBits, bitMask);
     }
 
-    /// Unpacks a block the offset or the row count cuts, row by row, writing only the rows that land
-    /// in `[0, rowCount)`. At most the first and the last block of a chunk come here, so one loop
-    /// serves every width, reading and writing each element through a switch on it; the full blocks
-    /// keep the per-width loops the JIT vectorizes.
+    /// Unpacks a block a cut leaves out of the output partly (the offset or the row count), row by
+    /// row, writing only the rows that land in `[0, rowCount)`. At most the first and the last block
+    /// of a chunk come here, so one loop serves every width, reading and writing each element
+    /// through a switch on it; the full blocks keep the per-width loops the JIT vectorizes.
     ///
     /// @param buf             the packed words
     /// @param sch             the unpack schedule of this width and bit width
@@ -235,16 +227,14 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
     private static void unpackPartialBlock(MemorySegment buf, UnpackSchedule sch, long blockByteOff,
             long blockLogicStart, long rowCount, MemorySegment out) {
         int typeBits = sch.typeBits();
-        int lanes = 1024 / typeBits;
+        int lanes = FL_BLOCK_SIZE / typeBits;
         int elemBytes = typeBits / 8;
         for (int row = 0; row < typeBits; row++) {
             int shift = sch.shifts()[row];
             int rem = sch.remainingBits()[row];
-            int curr = sch.currentBits()[row];
-            long baseIdx = blockLogicStart + FL_ORDER[row / 8] * 16 + (row % 8) * 128;
-            long wordBase = blockByteOff + sch.currWordByteBase()[row];
-            long hiBase = blockByteOff + sch.nextWordByteBase()[row];
-            long loMask = sch.loMasks()[row];
+            long baseIdx = blockLogicStart + sch.outRow()[row];
+            long wordBase = blockByteOff + (long) sch.currWordIndex()[row] * elemBytes;
+            long hiBase = blockByteOff + (long) sch.nextWordIndex()[row] * elemBytes;
             long hiMask = sch.hiMasks()[row];
             for (int lane = 0; lane < lanes; lane++) {
                 long logicalIdx = baseIdx + lane;
@@ -254,8 +244,9 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
                 long src = readUnsigned(buf, typeBits, wordBase + (long) lane * elemBytes);
                 long value;
                 if (rem > 0) {
+                    // src is zero-extended, so the shift leaves exactly the typeBits - shift low bits
                     long hi = readUnsigned(buf, typeBits, hiBase + (long) lane * elemBytes) & hiMask;
-                    value = ((src >>> shift) & loMask) | (hi << curr);
+                    value = (src >>> shift) | (hi << (typeBits - shift));
                 } else {
                     value = (src >>> shift) & sch.bitMask();
                 }
@@ -284,207 +275,121 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         }
     }
 
-    private static void unpackLoop8(MemorySegment buf, int bitWidth, int offset, long rowCount, MemorySegment out) {
-        long totalElems = rowCount + offset;
-        int blockCount = (int) ((totalElems + 1023) / 1024);
-
-        UnpackSchedule sch = schedule(8, bitWidth);
-        int mask = (int) sch.bitMask();
+    /// Unpacks a block whose 1024 rows all land in the output: copies its packed words onto the heap,
+    /// then runs each row through the lane loop of its width (`unpackRow8` … `unpackSpanningRow64`),
+    /// which reads a typed array and writes a constant layout so C2 vectorizes it. The width
+    /// switch runs once per row, not per lane.
+    ///
+    /// @param buf             the packed words
+    /// @param sch             the unpack schedule of this width and bit width
+    /// @param blockByteOff    byte offset of the block in `buf`
+    /// @param words           heap scratch of one block of packed words, typed by the width
+    /// @param blockLogicStart output row of the block's first value
+    /// @param out             the output
+    private static void unpackFullBlock(MemorySegment buf, UnpackSchedule sch, long blockByteOff, Object words,
+            long blockLogicStart, MemorySegment out) {
+        copyBlock(buf, blockByteOff, words);
+        int typeBits = sch.typeBits();
+        long elemBytes = typeBits / 8;
+        long mask = sch.bitMask();
         int[] shifts = sch.shifts();
         int[] remainingBits = sch.remainingBits();
-        int[] currentBits = sch.currentBits();
-        long[] loMasks = sch.loMasks();
-        long[] hiMasks = sch.hiMasks();
-        long[] outRowByteOff = sch.outRowByteOff();
         int[] currWordIndex = sch.currWordIndex();
         int[] nextWordIndex = sch.nextWordIndex();
-        byte[] words = new byte[totalElems >= FL_BLOCK_SIZE ? 128 * bitWidth : 0];
-
-        long blockByteOff = 0L;
-        long blockByteStride = 128L * bitWidth;
-        for (int block = 0; block < blockCount; block++, blockByteOff += blockByteStride) {
-            long blockLogicStart = block * 1024L - offset;
-            boolean fullBlock = blockLogicStart >= 0 && blockLogicStart + 1023L < rowCount;
-            long blockOutByteBase = blockLogicStart;
-
-            if (fullBlock) {
-                MemorySegment.copy(buf, ValueLayout.JAVA_BYTE, blockByteOff, words, 0, words.length);
-                for (int row = 0; row < 8; row++) {
-                    int shift = shifts[row];
-                    int rem = remainingBits[row];
-                    int curr = currentBits[row];
-                    long outBase = blockOutByteBase + outRowByteOff[row];
-                    int word = currWordIndex[row];
-                    if (rem > 0) {
-                        int next = nextWordIndex[row];
-                        int loMask = (int) loMasks[row];
-                        int hiMask = (int) hiMasks[row];
-                        for (int lane = 0; lane < 128; lane++) {
-                            int value = (((words[word + lane] & 0xFF) >>> shift) & loMask) | (((words[next + lane] & 0xFF) & hiMask) << curr);
-                            out.set(ValueLayout.JAVA_BYTE, outBase + lane, (byte) value);
-                        }
-                    } else {
-                        for (int lane = 0; lane < 128; lane++) {
-                            out.set(ValueLayout.JAVA_BYTE, outBase + lane, (byte) (((words[word + lane] & 0xFF) >>> shift) & mask));
-                        }
-                    }
+        int[] outRow = sch.outRow();
+        long[] hiMasks = sch.hiMasks();
+        for (int row = 0; row < typeBits; row++) {
+            int shift = shifts[row];
+            int word = currWordIndex[row];
+            long outBase = (blockLogicStart + outRow[row]) * elemBytes;
+            if (remainingBits[row] > 0) {
+                int next = nextWordIndex[row];
+                long hiMask = hiMasks[row];
+                switch (typeBits) {
+                    case 8 -> unpackSpanningRow8((byte[]) words, word, next, shift, (int) hiMask, out, outBase);
+                    case 16 -> unpackSpanningRow16((char[]) words, word, next, shift, (int) hiMask, out, outBase);
+                    case 32 -> unpackSpanningRow32((int[]) words, word, next, shift, (int) hiMask, out, outBase);
+                    default -> unpackSpanningRow64((long[]) words, word, next, shift, hiMask, out, outBase);
                 }
             } else {
-                unpackPartialBlock(buf, sch, blockByteOff, blockLogicStart, rowCount, out);
+                switch (typeBits) {
+                    case 8 -> unpackRow8((byte[]) words, word, shift, (int) mask, out, outBase);
+                    case 16 -> unpackRow16((char[]) words, word, shift, (int) mask, out, outBase);
+                    case 32 -> unpackRow32((int[]) words, word, shift, (int) mask, out, outBase);
+                    default -> unpackRow64((long[]) words, word, shift, mask, out, outBase);
+                }
             }
         }
     }
 
-    private static void unpackLoop16(MemorySegment buf, int bitWidth, int offset, long rowCount, MemorySegment out) {
-        long totalElems = rowCount + offset;
-        int blockCount = (int) ((totalElems + 1023) / 1024);
-
-        UnpackSchedule sch = schedule(16, bitWidth);
-        int mask = (int) sch.bitMask();
-        int[] shifts = sch.shifts();
-        int[] remainingBits = sch.remainingBits();
-        int[] currentBits = sch.currentBits();
-        long[] loMasks = sch.loMasks();
-        long[] hiMasks = sch.hiMasks();
-        long[] outRowByteOff = sch.outRowByteOff();
-        int[] currWordIndex = sch.currWordIndex();
-        int[] nextWordIndex = sch.nextWordIndex();
-        char[] words = new char[totalElems >= FL_BLOCK_SIZE ? 64 * bitWidth : 0];
-
-        long blockByteOff = 0L;
-        long blockByteStride = 128L * bitWidth;
-        for (int block = 0; block < blockCount; block++, blockByteOff += blockByteStride) {
-            long blockLogicStart = block * 1024L - offset;
-            boolean fullBlock = blockLogicStart >= 0 && blockLogicStart + 1023L < rowCount;
-            long blockOutByteBase = blockLogicStart * 2L;
-
-            if (fullBlock) {
-                MemorySegment.copy(buf, LE_CHAR, blockByteOff, words, 0, words.length);
-                for (int row = 0; row < 16; row++) {
-                    int shift = shifts[row];
-                    int rem = remainingBits[row];
-                    int curr = currentBits[row];
-                    long outBase = blockOutByteBase + outRowByteOff[row];
-                    int word = currWordIndex[row];
-                    if (rem > 0) {
-                        int next = nextWordIndex[row];
-                        int loMask = (int) loMasks[row];
-                        int hiMask = (int) hiMasks[row];
-                        for (int lane = 0; lane < 64; lane++) {
-                            int value = ((words[word + lane] >>> shift) & loMask) | ((words[next + lane] & hiMask) << curr);
-                            out.set(VortexFormat.LE_SHORT, outBase + (long) lane * 2, (short) value);
-                        }
-                    } else {
-                        for (int lane = 0; lane < 64; lane++) {
-                            out.set(VortexFormat.LE_SHORT, outBase + (long) lane * 2, (short) ((words[word + lane] >>> shift) & mask));
-                        }
-                    }
-                }
-            } else {
-                unpackPartialBlock(buf, sch, blockByteOff, blockLogicStart, rowCount, out);
-            }
+    /// Copies one block of packed words from `buf` onto the heap, into `words`.
+    private static void copyBlock(MemorySegment buf, long blockByteOff, Object words) {
+        switch (words) {
+            case byte[] w -> MemorySegment.copy(buf, ValueLayout.JAVA_BYTE, blockByteOff, w, 0, w.length);
+            case char[] w -> MemorySegment.copy(buf, LE_CHAR, blockByteOff, w, 0, w.length);
+            case int[] w -> MemorySegment.copy(buf, VortexFormat.LE_INT, blockByteOff, w, 0, w.length);
+            case long[] w -> MemorySegment.copy(buf, VortexFormat.LE_LONG, blockByteOff, w, 0, w.length);
+            default -> throw new IllegalStateException("unexpected word array " + words.getClass());
         }
     }
 
-    private static void unpackLoop32(MemorySegment buf, int bitWidth, int offset, long rowCount, MemorySegment out) {
-        long totalElems = rowCount + offset;
-        int blockCount = (int) ((totalElems + 1023) / 1024);
-
-        UnpackSchedule sch = schedule(32, bitWidth);
-        int mask = (int) sch.bitMask();
-        int[] shifts = sch.shifts();
-        int[] remainingBits = sch.remainingBits();
-        int[] currentBits = sch.currentBits();
-        long[] loMasks = sch.loMasks();
-        long[] hiMasks = sch.hiMasks();
-        long[] outRowByteOff = sch.outRowByteOff();
-        int[] currWordIndex = sch.currWordIndex();
-        int[] nextWordIndex = sch.nextWordIndex();
-        int[] words = new int[totalElems >= FL_BLOCK_SIZE ? 32 * bitWidth : 0];
-
-        long blockByteOff = 0L;
-        long blockByteStride = 128L * bitWidth;
-        for (int block = 0; block < blockCount; block++, blockByteOff += blockByteStride) {
-            long blockLogicStart = block * 1024L - offset;
-            boolean fullBlock = blockLogicStart >= 0 && blockLogicStart + 1023L < rowCount;
-            long blockOutByteBase = blockLogicStart * 4L;
-
-            if (fullBlock) {
-                MemorySegment.copy(buf, VortexFormat.LE_INT, blockByteOff, words, 0, words.length);
-                for (int row = 0; row < 32; row++) {
-                    int shift = shifts[row];
-                    int rem = remainingBits[row];
-                    int curr = currentBits[row];
-                    long outBase = blockOutByteBase + outRowByteOff[row];
-                    int word = currWordIndex[row];
-                    if (rem > 0) {
-                        int next = nextWordIndex[row];
-                        int loMask = (int) loMasks[row];
-                        int hiMask = (int) hiMasks[row];
-                        for (int lane = 0; lane < 32; lane++) {
-                            int value = ((words[word + lane] >>> shift) & loMask) | ((words[next + lane] & hiMask) << curr);
-                            out.set(VortexFormat.LE_INT, outBase + (long) lane * 4, value);
-                        }
-                    } else {
-                        for (int lane = 0; lane < 32; lane++) {
-                            out.set(VortexFormat.LE_INT, outBase + (long) lane * 4, ((words[word + lane] >>> shift) & mask));
-                        }
-                    }
-                }
-            } else {
-                unpackPartialBlock(buf, sch, blockByteOff, blockLogicStart, rowCount, out);
-            }
+    private static void unpackRow8(byte[] w, int word, int shift, int mask, MemorySegment out, long outBase) {
+        for (int lane = 0; lane < 128; lane++) {
+            out.set(ValueLayout.JAVA_BYTE, outBase + lane, (byte) (((w[word + lane] & 0xFF) >>> shift) & mask));
         }
     }
 
-    private static void unpackLoop64(MemorySegment buf, int bitWidth, int offset, long rowCount, MemorySegment out) {
-        long totalElems = rowCount + offset;
-        int blockCount = (int) ((totalElems + 1023) / 1024);
+    private static void unpackRow16(char[] w, int word, int shift, int mask, MemorySegment out, long outBase) {
+        for (int lane = 0; lane < 64; lane++) {
+            out.set(VortexFormat.LE_SHORT, outBase + (long) lane * 2, (short) ((w[word + lane] >>> shift) & mask));
+        }
+    }
 
-        UnpackSchedule sch = schedule(64, bitWidth);
-        long bitMask = sch.bitMask();
-        int[] shifts = sch.shifts();
-        int[] remainingBits = sch.remainingBits();
-        int[] currentBits = sch.currentBits();
-        long[] loMasks = sch.loMasks();
-        long[] hiMasks = sch.hiMasks();
-        long[] outRowByteOff = sch.outRowByteOff();
-        int[] currWordIndex = sch.currWordIndex();
-        int[] nextWordIndex = sch.nextWordIndex();
-        long[] words = new long[totalElems >= FL_BLOCK_SIZE ? 16 * bitWidth : 0];
+    private static void unpackRow32(int[] w, int word, int shift, int mask, MemorySegment out, long outBase) {
+        for (int lane = 0; lane < 32; lane++) {
+            out.set(VortexFormat.LE_INT, outBase + (long) lane * 4, (w[word + lane] >>> shift) & mask);
+        }
+    }
 
-        long blockByteOff = 0L;
-        long blockByteStride = 128L * bitWidth;
-        for (int block = 0; block < blockCount; block++, blockByteOff += blockByteStride) {
-            long blockLogicStart = block * 1024L - offset;
-            boolean fullBlock = blockLogicStart >= 0 && blockLogicStart + 1023L < rowCount;
-            long blockOutByteBase = blockLogicStart * 8L;
+    private static void unpackRow64(long[] w, int word, int shift, long mask, MemorySegment out, long outBase) {
+        for (int lane = 0; lane < 16; lane++) {
+            out.set(VortexFormat.LE_LONG, outBase + (long) lane * 8, (w[word + lane] >>> shift) & mask);
+        }
+    }
 
-            if (fullBlock) {
-                MemorySegment.copy(buf, VortexFormat.LE_LONG, blockByteOff, words, 0, words.length);
-                for (int row = 0; row < 64; row++) {
-                    int shift = shifts[row];
-                    int rem = remainingBits[row];
-                    int curr = currentBits[row];
-                    long outBase = blockOutByteBase + outRowByteOff[row];
-                    int word = currWordIndex[row];
-                    if (rem > 0) {
-                        int next = nextWordIndex[row];
-                        long loMask = loMasks[row];
-                        long hiMask = hiMasks[row];
-                        for (int lane = 0; lane < 16; lane++) {
-                            long value = ((words[word + lane] >>> shift) & loMask) | ((words[next + lane] & hiMask) << curr);
-                            out.set(VortexFormat.LE_LONG, outBase + (long) lane * 8, value);
-                        }
-                    } else {
-                        for (int lane = 0; lane < 16; lane++) {
-                            out.set(VortexFormat.LE_LONG, outBase + (long) lane * 8, ((words[word + lane] >>> shift) & bitMask));
-                        }
-                    }
-                }
-            } else {
-                unpackPartialBlock(buf, sch, blockByteOff, blockLogicStart, rowCount, out);
-            }
+    private static void unpackSpanningRow8(byte[] w, int word, int next, int shift, int hiMask,
+            MemorySegment out, long outBase) {
+        int up = 8 - shift;
+        for (int lane = 0; lane < 128; lane++) {
+            int value = ((w[word + lane] & 0xFF) >>> shift) | ((w[next + lane] & hiMask) << up);
+            out.set(ValueLayout.JAVA_BYTE, outBase + lane, (byte) value);
+        }
+    }
+
+    private static void unpackSpanningRow16(char[] w, int word, int next, int shift, int hiMask,
+            MemorySegment out, long outBase) {
+        int up = 16 - shift;
+        for (int lane = 0; lane < 64; lane++) {
+            int value = (w[word + lane] >>> shift) | ((w[next + lane] & hiMask) << up);
+            out.set(VortexFormat.LE_SHORT, outBase + (long) lane * 2, (short) value);
+        }
+    }
+
+    private static void unpackSpanningRow32(int[] w, int word, int next, int shift, int hiMask,
+            MemorySegment out, long outBase) {
+        int up = 32 - shift;
+        for (int lane = 0; lane < 32; lane++) {
+            int value = (w[word + lane] >>> shift) | ((w[next + lane] & hiMask) << up);
+            out.set(VortexFormat.LE_INT, outBase + (long) lane * 4, value);
+        }
+    }
+
+    private static void unpackSpanningRow64(long[] w, int word, int next, int shift, long hiMask,
+            MemorySegment out, long outBase) {
+        int up = 64 - shift;
+        for (int lane = 0; lane < 16; lane++) {
+            long value = (w[word + lane] >>> shift) | ((w[next + lane] & hiMask) << up);
+            out.set(VortexFormat.LE_LONG, outBase + (long) lane * 8, value);
         }
     }
 
@@ -496,6 +401,9 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         }
         long offset = pm.offset();
         PType idxPtype = ptypeFromProto(pm.indices_ptype());
+        if (!idxPtype.isUnsigned()) {
+            throw new VortexException(EncodingId.FASTLANES_BITPACKED, "non-unsigned patch index ptype " + idxPtype);
+        }
 
         MemorySegment idxSeg = ctx.decodeChildSegment(0, new DType.Primitive(idxPtype, false), numPatches);
         MemorySegment valSeg = ctx.decodeChildSegment(1, ctx.dtype(), numPatches);
@@ -503,7 +411,7 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
         int idxBytes = idxPtype.byteSize();
         long n = ctx.rowCount();
         for (long i = 0; i < numPatches; i++) {
-            long absIdx = readUnsignedIdx(idxSeg, SegmentBroadcast.elementOffset(idxSeg, i, idxBytes), idxPtype) - offset;
+            long absIdx = readUnsigned(idxSeg, idxPtype.bits(), SegmentBroadcast.elementOffset(idxSeg, i, idxBytes)) - offset;
             if (absIdx < 0 || absIdx >= n) {
                 throw new VortexException(EncodingId.FASTLANES_BITPACKED,
                         "patch index " + absIdx + " out of range [0," + n + ")");
@@ -511,17 +419,6 @@ public final class BitpackedEncodingDecoder implements EncodingDecoder {
             MemorySegment.copy(valSeg, SegmentBroadcast.elementOffset(valSeg, i, elemBytes),
                     out, absIdx * elemBytes, elemBytes);
         }
-    }
-
-    private static long readUnsignedIdx(MemorySegment seg, long off, PType ptype) {
-        return switch (ptype) {
-            case U8 -> Byte.toUnsignedLong(seg.get(ValueLayout.JAVA_BYTE, off));
-            case U16 -> Short.toUnsignedLong(seg.get(VortexFormat.LE_SHORT, off));
-            case U32 -> Integer.toUnsignedLong(seg.get(VortexFormat.LE_INT, off));
-            case U64 -> seg.get(VortexFormat.LE_LONG, off);
-            default -> throw new VortexException(EncodingId.FASTLANES_BITPACKED,
-                    "non-unsigned patch index ptype " + ptype);
-        };
     }
 
     private static PType ptypeFromProto(io.github.dfa1.vortex.core.proto.ProtoPType proto) {
