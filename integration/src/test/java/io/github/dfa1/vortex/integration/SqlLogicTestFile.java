@@ -10,9 +10,9 @@ import java.util.Set;
 /// `statement error`, `query <types> [sort]`) and its SQL, then for a query `----` and the expected
 /// rows, up to a blank line. `onlyif <label>` / `skipif <label>` lines condition the next record;
 /// `#` lines are comments; `halt` ends the file (whatever condition precedes it).
-final class SqlLogicTest {
+final class SqlLogicTestFile {
 
-    private SqlLogicTest() {
+    private SqlLogicTestFile() {
     }
 
     /// How a query's rows are compared: as returned, sorted row by row, or every value sorted.

@@ -2,9 +2,9 @@ package io.github.dfa1.vortex.integration;
 
 import io.github.dfa1.vortex.calcite.VortexCalcite;
 import io.github.dfa1.vortex.core.model.DType;
-import io.github.dfa1.vortex.integration.SqlLogicTest.Query;
-import io.github.dfa1.vortex.integration.SqlLogicTest.Record;
-import io.github.dfa1.vortex.integration.SqlLogicTest.Statement;
+import io.github.dfa1.vortex.integration.SqlLogicTestFile.Query;
+import io.github.dfa1.vortex.integration.SqlLogicTestFile.Record;
+import io.github.dfa1.vortex.integration.SqlLogicTestFile.Statement;
 import io.github.dfa1.vortex.jdbc.JdbcImportOptions;
 import io.github.dfa1.vortex.jdbc.JdbcImporter;
 import io.github.dfa1.vortex.reader.VortexReader;
@@ -108,7 +108,7 @@ class RustSqlLogicTestIntegrationTest {
         String name = file.getFileName().toString();
         List<Record> records;
         try {
-            records = SqlLogicTest.parse(Files.readString(file, StandardCharsets.UTF_8));
+            records = SqlLogicTestFile.parse(Files.readString(file, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
