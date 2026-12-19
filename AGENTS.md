@@ -215,7 +215,8 @@ git push && git push --tags          # GitHub Actions deploys the tag to Maven C
 ```
 
 The tag push also creates the GitHub release, from the version's CHANGELOG section
-(`.github/workflows/publish.yml`). The section ends with a `### Contributors` bullet thanking every
+(`.github/workflows/publish.yml`), with the signed `vortex-cli-<v>-all.jar` and
+`vortex-jdbc-driver-<v>-all.jar` attached: those shaded jars are not published to Central (#946). The section ends with a `### Contributors` bullet thanking every
 outside commit author since the last tag by `@login`, cleanups and tests included; the script
 refuses to release while one is missing.
 

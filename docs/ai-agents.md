@@ -5,9 +5,10 @@ would otherwise guess. Working *on* this repository instead? Read [AGENTS.md](..
 
 - **Java 25+.** The library uses FFM, not JNI: run with `--enable-native-access=ALL-UNNAMED`
   (the CLI jar's manifest already sets it).
-- **No code needed for a one-off conversion.** Download `vortex-cli-0.21.0-all.jar` from
-  [Maven Central](https://central.sonatype.com/artifact/io.github.dfa1.vortex/vortex-cli) and run
-  `java -jar vortex-cli-0.21.0-all.jar import data.csv data.vortex`. Add `--delimiter ';'` for
+- **No code needed for a one-off conversion.** Download `vortex-cli-<version>-all.jar` from
+  the [GitHub releases](https://github.com/dfa1/vortex-java/releases) (0.23.2 and later; earlier
+  versions are on [Maven Central](https://central.sonatype.com/artifact/io.github.dfa1.vortex/vortex-cli))
+  and run `java -jar vortex-cli-<version>-all.jar import data.csv data.vortex`. Add `--delimiter ';'` for
   other separators and `--compact` for smaller files. Check the result with `schema`, `count`,
   `stats` or `select <file> <col> --where <expr>`, which print to stdout. Exit codes: `0` ok,
   `1` usage, `2` file not found, `3` error.

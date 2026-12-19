@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Bit-packed integer columns scan up to 2× faster, and real files 7–24%. ([#922](https://github.com/dfa1/vortex-java/issues/922))
+- The CLI and JDBC driver `-all` jars are attached to the GitHub release instead of published to Maven Central. ([#946](https://github.com/dfa1/vortex-java/issues/946))
 
 ### Fixed
 - A bit-packed chunk of more than 2^31 rows reads every value instead of zeros past that row. ([#922](https://github.com/dfa1/vortex-java/issues/922))

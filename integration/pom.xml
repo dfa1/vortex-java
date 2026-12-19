@@ -13,7 +13,9 @@
     <description>Integration tests for the Vortex columnar file format Java implementation.</description>
 
     <properties>
+        <!-- Both: central-publishing-maven-plugin ignores maven.deploy.skip (see performance/pom.xml). -->
         <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
         <!-- JUnit tags excluded from a routine local `./mvnw verify`:
              - `raincloud`: the real-world Raincloud corpus, see the failsafe plugin config below.
              - `slow`: tests that take seconds each (big fixtures, S3 downloads). The `ci`

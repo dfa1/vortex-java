@@ -15,7 +15,9 @@
     </description>
 
     <properties>
+        <!-- Both: central-publishing-maven-plugin ignores maven.deploy.skip (see performance/pom.xml). -->
         <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
     </properties>
 
     <dependencies>
