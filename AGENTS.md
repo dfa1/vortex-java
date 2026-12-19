@@ -87,8 +87,10 @@ Dependency rule: `writer → core`, `reader → core`. **Writer never depends on
 
 ## Branching
 
-Trunk-based, `main` always green, small commits. The repo allows **rebase merges only** (squash
-and merge commits are disabled): squash a PR's commits locally into one, force-push, then
+Trunk-based, `main` always green. The repo allows rebase merges only (squash and merge commits are
+disabled), so every commit of a PR lands on `main` as is: each commit is one logical change that
+builds and passes on its own. A PR may hold several (e.g. a fix, then the test-harness fix it
+exposed); fold fixups and review rounds into the commit they belong to, force-push, then
 `gh pr merge --rebase`.
 
 **Work one ticket at a time, start to end, straight to `main`.** No stacked PRs and no branches
