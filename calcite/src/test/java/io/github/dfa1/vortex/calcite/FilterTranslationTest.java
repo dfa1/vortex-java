@@ -154,7 +154,7 @@ class FilterTranslationTest {
         // Given the comparison on keys, its constant side folded, and the bare one
         RelDataType dbl = REX.getTypeFactory().createSqlType(SqlTypeName.DOUBLE);
         RexNode column = REX.makeInputRef(dbl, 0);
-        RexNode keyed = REX.makeCall(op, FloatOrder.key(REX, column),
+        RexNode keyed = REX.makeCall(op, FloatOrder.keyOf(REX, column),
                 REX.makeExactLiteral(BigDecimal.valueOf(FloatOrder.Key.key(constant)), BIGINT));
         RexNode bare = REX.makeCall(op, column, REX.makeApproxLiteral(new BigDecimal(Double.toString(constant)), dbl));
         List<ColumnName> names = List.of(ColumnName.of("x"));

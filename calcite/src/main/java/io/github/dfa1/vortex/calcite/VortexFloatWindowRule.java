@@ -27,7 +27,7 @@ import java.util.Map;
 /// Windows over floats as DuckDB computes them: a window `MIN`/`MAX` takes `NaN` as the largest value
 /// (#908), and a window ordered by a float holding `NaN` or an infinity answers instead of failing in
 /// Calcite's `BigDecimal` comparator (#909). Each float order key gets a `BIGINT` key column
-/// ([FloatOrder#KEY_FUNCTION]) appended to the window's input, the window orders by it instead, and a float
+/// ([FloatOrder#KEY]) appended to the window's input, the window orders by it instead, and a float
 /// `MIN`/`MAX` becomes the total-order aggregate [VortexFloatExtremesRule] uses; the keys are projected
 /// away after. Done in the conversion, replacing Calcite's window converter, for the reason
 /// [VortexFloatExtremesRule] gives. A `RANGE` frame with an offset keeps its float order key, which

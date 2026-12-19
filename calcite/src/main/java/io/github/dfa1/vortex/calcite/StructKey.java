@@ -95,7 +95,7 @@ final class StructKey {
         return component != null && needsKey(component);
     }
 
-    private static RexNode key(RexBuilder rex, RexNode node) {
+    private static RexNode keyOf(RexBuilder rex, RexNode node) {
         RelDataType any = rex.getTypeFactory().createTypeWithNullability(
                 rex.getTypeFactory().createSqlType(SqlTypeName.ANY), node.getType().isNullable());
         return rex.makeCall(any, KEY, List.of(node));
@@ -113,7 +113,7 @@ final class StructKey {
     /// `input` with a [#KEY] of each of `columns` appended, in their order.
     private static RelNode withKeys(RexBuilder rex, RelNode input, Iterable<Integer> columns) {
         List<RexNode> projects = new ArrayList<>(rex.identityProjects(input.getRowType()));
-        columns.forEach(c -> projects.add(key(rex, rex.makeInputRef(input, c))));
+        columns.forEach(c -> projects.add(keyOf(rex, rex.makeInputRef(input, c))));
         return LogicalProject.create(input, List.of(), projects, (List<String>) null, Set.of());
     }
 
@@ -192,7 +192,7 @@ final class StructKey {
                     if (!isStructEquality(v)) {
                         return v;
                     }
-                    return rex.makeCall(v.getOperator(), v.getOperands().stream().map(o -> key(rex, o)).toList());
+                    return rex.makeCall(v.getOperator(), v.getOperands().stream().map(o -> keyOf(rex, o)).toList());
                 }
             });
             if (condition.equals(visited.getCondition())) {
@@ -230,7 +230,7 @@ final class StructKey {
                 List<RexNode> projects = new ArrayList<>();
                 for (int i = 0; i < input.getRowType().getFieldCount(); i++) {
                     RexNode ref = rex.makeInputRef(input, i);
-                    projects.add(needsKey(rowType.getFieldList().get(i).getType()) ? key(rex, ref) : ref);
+                    projects.add(needsKey(rowType.getFieldList().get(i).getType()) ? keyOf(rex, ref) : ref);
                 }
                 inputs.add(LogicalProject.create(input, List.of(), projects, (List<String>) null, Set.of()));
             }

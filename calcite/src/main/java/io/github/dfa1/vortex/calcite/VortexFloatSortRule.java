@@ -19,7 +19,7 @@ import java.util.Map;
 /// `ORDER BY` a float as DuckDB orders it: `NaN` above every value, `-0.0` tied with `0.0`. Calcite's
 /// sort compares every number as a `BigDecimal`, which holds no `NaN` or infinity, so the query failed
 /// (#895). A sort on a float key is converted to its enumerable form over an extra `BIGINT` key per
-/// float column ([FloatOrder#KEY_FUNCTION]), then the keys are projected away. Done in
+/// float column ([FloatOrder#KEY]), then the keys are projected away. Done in
 /// the conversion, replacing Calcite's sort converter rule, for the reason [VortexFloatExtremesRule]
 /// gives. A `LIMIT` reaches this rule too: Calcite splits it into a limit over a plain sort.
 // Same justification as VortexAggregatePushDownRule: the classic operand() constructor is deprecated
