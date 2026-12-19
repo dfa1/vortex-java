@@ -3,7 +3,6 @@ package io.github.dfa1.vortex.jdbc.driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +14,6 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Properties;
 import java.util.jar.JarFile;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,10 +71,17 @@ class ShadedJarIT {
         }
     }
 
-    private static Path shadedJar() throws IOException {
-        try (Stream<Path> files = Files.list(Path.of("target"))) {
-            return files.filter(p -> p.getFileName().toString().endsWith("-all.jar")).findFirst()
-                    .orElseThrow(() -> new AssertionError("no -all.jar in target/: run `verify`, not `test`"));
+    /// The jar this build shaded, named by failsafe: picking any `-all.jar` in `target/` could test a
+    /// previous version's jar left there by a version bump without `clean`.
+    private static Path shadedJar() {
+        String property = System.getProperty("vortex.shadedJar");
+        if (property == null) {
+            throw new AssertionError("vortex.shadedJar is not set: run through failsafe (`verify`)");
         }
+        Path jar = Path.of(property);
+        if (!Files.isRegularFile(jar)) {
+            throw new AssertionError(jar + " not found: run `verify`, not `test`");
+        }
+        return jar;
     }
 }
