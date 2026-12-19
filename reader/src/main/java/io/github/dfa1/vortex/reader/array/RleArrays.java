@@ -67,41 +67,49 @@ final class RleArrays {
         return Byte.toUnsignedInt(indices.get(ValueLayout.JAVA_BYTE, i));
     }
 
-    /// Visitor for [#walkChunks]. Invoked once per covered chunk with the
-    /// chunk's local row span `[rowInChunk, end)`; the implementation runs its
-    /// own typed inner loop over that span.
+    /// Visitor for [#walkChunks]: one chunk's local row span `[rowInChunk, end)`, with the
+    /// bookkeeping every chunk loop needs, so the implementation holds only its typed inner loops.
     @FunctionalInterface
     interface ChunkVisitor {
 
         /// Processes one chunk's row span.
         ///
-        /// @param chunkIdx   chunk index in `[0, numChunks)`
-        /// @param rowInChunk first local row to emit (inclusive)
-        /// @param end        one past the last local row to emit
-        void visit(int chunkIdx, int rowInChunk, int end);
+        /// @param chunkBase      absolute slot of the chunk's row 0 in the indices segment
+        /// @param rowInChunk     first local row to emit (inclusive)
+        /// @param end            one past the last local row to emit
+        /// @param base           output index of the chunk's row 0: row `r` is output row `base + r`
+        /// @param valueIdxOffset index of the chunk's first value in the values pool
+        /// @param numChunkValues distinct value count of the chunk
+        void visit(long chunkBase, int rowInChunk, int end, long base, long valueIdxOffset, int numChunkValues);
     }
 
-    /// Walks the logical range `[offset, offset + length)` chunk by chunk,
-    /// calling `visitor` once per chunk with the local `[rowInChunk, end)` span.
+    /// Walks the logical range `[offset, offset + length)` chunk by chunk, calling `visitor` once
+    /// per chunk with its local row span, its output position (rows land back to back from
+    /// index 0) and its values-pool bookkeeping.
     ///
-    /// Centralizes the FastLanes chunk-boundary arithmetic shared by every
-    /// `LazyRleXxxArray` record's `forEach` / `fold`. The visitor — not this
-    /// method — owns the per-row loop, so the typed `values[...]` read stays a
-    /// direct, monomorphic array access; this call fires once per chunk
-    /// (≈ `length / 1024` times), never per row.
+    /// Centralizes the FastLanes chunk-boundary arithmetic shared by every `LazyRleXxxArray`
+    /// record's `forEach` / `fold` / `materialize`. The visitor — not this method — owns the
+    /// per-row loop, so the typed `values[...]` read stays a direct, monomorphic array access;
+    /// this call fires once per chunk (≈ `length / 1024` times), never per row.
     ///
-    /// @param length    logical row count to emit
-    /// @param offset    starting absolute position
-    /// @param numChunks total chunk count
-    /// @param visitor   receives each chunk's local row span
-    static void walkChunks(long length, int offset, int numChunks, ChunkVisitor visitor) {
+    /// @param length           logical row count to emit
+    /// @param offset           starting absolute position
+    /// @param numChunks        total chunk count
+    /// @param valuesIdxOffsets per-chunk starting offsets into the values pool
+    /// @param firstOffset      absolute origin of the pool
+    /// @param valuesLen        total length of the values pool
+    /// @param visitor          receives each chunk's row span
+    static void walkChunks(long length, int offset, int numChunks, long[] valuesIdxOffsets,
+            long firstOffset, long valuesLen, ChunkVisitor visitor) {
         long emitted = 0;
         int absRow = offset;
         int startChunk = absRow >>> FL_LOG2;
         for (int chunkIdx = startChunk; chunkIdx < numChunks && emitted < length; chunkIdx++) {
             int rowInChunk = absRow - chunkIdx * FL_CHUNK_SIZE;
             int end = Math.min(FL_CHUNK_SIZE, rowInChunk + (int) (length - emitted));
-            visitor.visit(chunkIdx, rowInChunk, end);
+            visitor.visit((long) chunkIdx * FL_CHUNK_SIZE, rowInChunk, end, emitted - rowInChunk,
+                    valuesIdxOffsets[chunkIdx] - firstOffset,
+                    chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen));
             int count = end - rowInChunk;
             emitted += count;
             absRow += count;

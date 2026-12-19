@@ -48,16 +48,15 @@ public record LazyRleIntArray(
 
     @Override
     public void forEachInt(IntConsumer c) {
-        RleArrays.walkChunks(length, offset, numChunks,
-                (chunkIdx, rowInChunk, end) -> processChunk(chunkIdx, rowInChunk, end, c));
+        RleArrays.walkChunks(length, offset, numChunks, valuesIdxOffsets, firstOffset, valuesLen,
+                (chunkBase, rowInChunk, end, base, valueIdxOffset, numChunkValues) ->
+                        processChunk(chunkBase, rowInChunk, end, valueIdxOffset, numChunkValues, c));
     }
 
     /// Emits one chunk's rows. The `u8`/`u16` index width is hoisted into its own loop
     /// (rather than tested per row) so each body stays uniform — see the AGENTS.md hot-loop rule.
-    private void processChunk(int chunkIdx, int rowInChunk, int end, IntConsumer c) {
-        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
-        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
-        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+    private void processChunk(long chunkBase, int rowInChunk, int end, long valueIdxOffset, int numChunkValues,
+            IntConsumer c) {
         int maxIdx = numChunkValues - 1;
         if (numChunkValues <= 1) {
             int v = numChunkValues == 1 ? values.getAtIndex(VortexFormat.LE_INT, valueIdxOffset) : 0;
@@ -88,19 +87,16 @@ public record LazyRleIntArray(
     @Override
     public MemorySegment materialize(SegmentAllocator arena) {
         MemorySegment dst = arena.allocate(length * 4L, 4);
-        long[] at = {0};
-        RleArrays.walkChunks(length, offset, numChunks, (chunkIdx, rowInChunk, end) -> {
-            writeChunk(chunkIdx, rowInChunk, end, dst, at[0] - rowInChunk);
-            at[0] += end - rowInChunk;
-        });
+        RleArrays.walkChunks(length, offset, numChunks, valuesIdxOffsets, firstOffset, valuesLen,
+                (chunkBase, rowInChunk, end, base, valueIdxOffset, numChunkValues) ->
+                        writeChunk(chunkBase, rowInChunk, end, dst, base, valueIdxOffset, numChunkValues));
         return dst;
     }
 
-    /// Writes rows `[rowInChunk, end)` of chunk `chunkIdx` to `dst`, row `r` at index `base + r`.
-    private void writeChunk(int chunkIdx, int rowInChunk, int end, MemorySegment dst, long base) {
-        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
-        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
-        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+    /// Writes rows `[rowInChunk, end)` of the chunk at `chunkBase` to `dst`, row `r` at index
+    /// `base + r` (see [RleArrays.ChunkVisitor]).
+    private void writeChunk(long chunkBase, int rowInChunk, int end, MemorySegment dst, long base,
+            long valueIdxOffset, int numChunkValues) {
         int maxIdx = numChunkValues - 1;
         if (numChunkValues <= 1) {
             int v = numChunkValues == 1 ? values.getAtIndex(VortexFormat.LE_INT, valueIdxOffset) : 0;

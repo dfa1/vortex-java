@@ -49,16 +49,15 @@ public record LazyRleBoolArray(
 
     @Override
     public void forEachBoolean(BooleanConsumer c) {
-        RleArrays.walkChunks(length, offset, numChunks,
-                (chunkIdx, rowInChunk, end) -> processChunk(chunkIdx, rowInChunk, end, c));
+        RleArrays.walkChunks(length, offset, numChunks, valuesIdxOffsets, firstOffset, valuesLen,
+                (chunkBase, rowInChunk, end, base, valueIdxOffset, numChunkValues) ->
+                        processChunk(chunkBase, rowInChunk, end, valueIdxOffset, numChunkValues, c));
     }
 
     /// Emits one chunk's rows. The `u8`/`u16` index width is hoisted into its own loop
     /// (rather than tested per row) so each body stays uniform — see the AGENTS.md hot-loop rule.
-    private void processChunk(int chunkIdx, int rowInChunk, int end, BooleanConsumer c) {
-        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
-        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
-        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+    private void processChunk(long chunkBase, int rowInChunk, int end, long valueIdxOffset, int numChunkValues,
+            BooleanConsumer c) {
         int maxIdx = numChunkValues - 1;
         if (numChunkValues <= 1) {
             boolean v = numChunkValues == 1 && values.getBoolean(valueIdxOffset);
@@ -83,19 +82,16 @@ public record LazyRleBoolArray(
     public MemorySegment materialize(SegmentAllocator arena) {
         // an allocator need not zero its memory, and only the set bits are written
         MemorySegment dst = arena.allocate((length + 7) / 8).fill((byte) 0);
-        long[] at = {0};
-        RleArrays.walkChunks(length, offset, numChunks, (chunkIdx, rowInChunk, end) -> {
-            writeChunk(chunkIdx, rowInChunk, end, dst, at[0] - rowInChunk);
-            at[0] += end - rowInChunk;
-        });
+        RleArrays.walkChunks(length, offset, numChunks, valuesIdxOffsets, firstOffset, valuesLen,
+                (chunkBase, rowInChunk, end, base, valueIdxOffset, numChunkValues) ->
+                        writeChunk(chunkBase, rowInChunk, end, dst, base, valueIdxOffset, numChunkValues));
         return dst;
     }
 
-    /// Sets the bits of the true rows `[rowInChunk, end)` of chunk `chunkIdx`, row `r` at bit `base + r`.
-    private void writeChunk(int chunkIdx, int rowInChunk, int end, MemorySegment dst, long base) {
-        long chunkBase = (long) chunkIdx * RleArrays.FL_CHUNK_SIZE;
-        long valueIdxOffset = valuesIdxOffsets[chunkIdx] - firstOffset;
-        int numChunkValues = RleArrays.chunkValueCount(chunkIdx, numChunks, valuesIdxOffsets, firstOffset, valuesLen);
+    /// Sets the bits of the true rows `[rowInChunk, end)` of the chunk at `chunkBase`, row `r` at bit
+    /// `base + r` (see [RleArrays.ChunkVisitor]).
+    private void writeChunk(long chunkBase, int rowInChunk, int end, MemorySegment dst, long base,
+            long valueIdxOffset, int numChunkValues) {
         int maxIdx = numChunkValues - 1;
         // branch-split as processChunk is: a constant chunk is one range, then one loop per index width
         if (numChunkValues <= 1) {
