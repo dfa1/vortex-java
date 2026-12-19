@@ -1,6 +1,7 @@
 # vortex-java
 
-[![CI](https://github.com/dfa1/vortex-java/actions/workflows/ci.yml/badge.svg)](https://github.com/dfa1/vortex-java/actions)
+[![CI](https://github.com/dfa1/vortex-java/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/dfa1/vortex-java/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Daily](https://github.com/dfa1/vortex-java/actions/workflows/ci.yml/badge.svg?event=schedule)](https://github.com/dfa1/vortex-java/actions/workflows/ci.yml?query=event%3Aschedule)
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=dfa1_vortex-java&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=dfa1_vortex-java)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=dfa1_vortex-java&metric=coverage)](https://sonarcloud.io/summary/new_code?id=dfa1_vortex-java)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.dfa1.vortex/vortex-reader.svg)](https://central.sonatype.com/artifact/io.github.dfa1.vortex/vortex-reader)
