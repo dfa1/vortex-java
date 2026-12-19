@@ -8,6 +8,7 @@ import io.github.dfa1.vortex.core.io.VortexFormat;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 import java.util.function.IntConsumer;
 
 /// Dictionary-encoded [VarBinArray].
@@ -32,6 +33,8 @@ public final class VarBinDictArray implements VarBinArray {
     private final PType dictValOffPType;
     private final MemorySegment dictCodesSegs;
     private final PType dictCodesPType;
+    /// Number of dictionary entries, from the value-offsets extent (never negative).
+    private final long dictSize;
     /// Codes below this are cached; also bounded by `length` so a dictionary far larger than
     /// the rows (a shared dictionary over a small chunk) never allocates more than the rows do.
     private final int cacheSize;
@@ -58,8 +61,8 @@ public final class VarBinDictArray implements VarBinArray {
         this.dictValOffPType = dictValOffPType;
         this.dictCodesSegs = dictCodesSegs;
         this.dictCodesPType = dictCodesPType;
-        long dictSize = dictValOffsets.byteSize() / dictValOffPType.byteSize() - 1;
-        this.cacheSize = (int) Math.clamp(dictSize, 0, Math.min(length, MAX_CACHED_STRINGS));
+        this.dictSize = Math.max(0, dictValOffsets.byteSize() / dictValOffPType.byteSize() - 1);
+        this.cacheSize = (int) Math.min(dictSize, Math.min(length, MAX_CACHED_STRINGS));
     }
 
     @Override
@@ -110,7 +113,6 @@ public final class VarBinDictArray implements VarBinArray {
     ///
     /// @return a zero-copy view over the dictionary entries
     public VarBinOffsetArray values() {
-        long dictSize = Math.max(0, dictValOffsets.byteSize() / dictValOffPType.byteSize() - 1);
         return new VarBinOffsetArray(dtype, dictSize, bytesSegment, dictValOffsets, dictValOffPType);
     }
 
@@ -166,29 +168,34 @@ public final class VarBinDictArray implements VarBinArray {
 
     @Override
     public void forEachByteLength(IntConsumer c) {
-        // Hot loop: hoist both ptype dispatches out of the per-row body so C2 sees a
-        // uniform, fixed-stride loop (AGENTS.md hot-loop rule). A variable-target
-        // switch(dictValOffPType)/switch(dictCodesPType) per element blocks C2
-        // superword vectorization and adds invariant width/bounds arithmetic on every
-        // row (regression introduced by #215). I32 dict-value offsets are by far the
-        // most common (FSST + most dict encodings emit 32-bit offsets), so the fast
-        // path reads offsets at a constant 4-byte stride and branch-splits the code
-        // read once; wider offset ptypes take the general per-row path.
+        // Hot loop (#925). The dictionary is resolved once into a heap table of entry
+        // lengths, then the rows walk an int-indexed counted loop per code width, so the
+        // per-row body is one sequential code read plus one array load: C2 hoists the
+        // code-segment check (a linear int index, after the extent test below) and keeps a
+        // single compare for `lengths[code]`.
         //
         // The per-row body must stay branch-free, so the untrusted-code bounds check is
         // a boundary catch-and-wrap around the whole loop rather than a test per row:
-        // an out-of-pool code (or a truncated codes buffer) trips the segment access and
-        // must surface as a VortexException, never a raw IndexOutOfBoundsException. The
-        // handler re-validates on the cold path so the blame — and the exception type —
-        // land on whichever input actually failed, including the caller's own consumer.
+        // an out-of-pool code trips the array access and must surface as a
+        // VortexException, never a raw IndexOutOfBoundsException. The handler
+        // re-validates on the cold path so the blame — and the exception type — land on
+        // whichever input actually failed, including the caller's own consumer.
+        if (length > dictCodesSegs.byteSize() / dictCodesPType.byteSize()) {
+            throw new VortexException("dict codes segment of " + dictCodesSegs.byteSize()
+                    + " bytes holds fewer than " + length + " " + dictCodesPType + " codes");
+        }
         try {
-            if (dictValOffPType == PType.I32) {
-                forEachI32OffsetByteLength(c);
-            } else {
+            if (length > Integer.MAX_VALUE || dictSize > length) {
+                // A dictionary larger than the rows (shared over a small chunk) would cost
+                // more to tabulate than to walk.
                 for (long i = 0; i < length; i++) {
-                    long code = dictReadCode(i);
+                    // Checked here so an out-of-pool code reaches attribute(), which names
+                    // the code and row, rather than dictReadOff's offsets-segment message.
+                    long code = Objects.checkIndex(readCodeAt(i), dictSize);
                     c.accept((int) (dictReadOff(code + 1) - dictReadOff(code)));
                 }
+            } else {
+                forEachTabulatedByteLength(entryLengths((int) dictSize), (int) length, c);
             }
         } catch (IndexOutOfBoundsException e) {
             throw attribute(e);
@@ -198,19 +205,14 @@ public final class VarBinDictArray implements VarBinArray {
     /// Cold path: works out which untrusted input made a bulk length walk run off the
     /// end, so the message names the segment that actually failed.
     ///
-    /// Re-checks the codes extent, then every code against the value-offsets extent —
-    /// affordable here because it only runs after something has already thrown. When
-    /// both check out the failure came from the caller's [IntConsumer], and that
-    /// exception is returned unchanged rather than relabeled as malformed input.
+    /// Re-checks every code against the value-offsets extent — affordable here because it
+    /// only runs after something has already thrown (the codes extent is checked before the
+    /// walk). When every code checks out the failure came from the caller's [IntConsumer],
+    /// and that exception is returned unchanged rather than relabeled as malformed input.
     ///
     /// @param e the out-of-bounds failure raised by the walk
     /// @return a [VortexException] describing the malformed input, or `e` itself
     private RuntimeException attribute(IndexOutOfBoundsException e) {
-        int codeWidth = dictCodesPType.byteSize();
-        if (length > dictCodesSegs.byteSize() / codeWidth) {
-            return new VortexException("dict codes segment of " + dictCodesSegs.byteSize()
-                    + " bytes holds fewer than " + length + " " + dictCodesPType + " codes");
-        }
         long offsetCount = dictValOffsets.byteSize() / dictValOffPType.byteSize();
         for (long i = 0; i < length; i++) {
             long code = readCodeAt(i);
@@ -222,57 +224,71 @@ public final class VarBinDictArray implements VarBinArray {
         return e;
     }
 
-    /// Fast path of [#forEachByteLength(IntConsumer)] for I32 dict-value offsets: the
-    /// code-ptype switch is hoisted out of the loop so each specialized loop body reads
-    /// codes at a single fixed stride and computes lengths from a constant 4-byte offset
-    /// stride, leaving the per-row body uniform and vectorizable.
+    /// Byte length of every dictionary entry, `offsets[k + 1] - offsets[k]`, read once at
+    /// the offsets' own width. The table is bounded by the row count (the caller checks
+    /// `dictSize <= length`), so an untrusted offsets buffer cannot size it on its own.
     ///
-    /// @param c consumer called once per row with the byte length at that index
-    private void forEachI32OffsetByteLength(IntConsumer c) {
-        long n = length;
+    /// @param dictSize number of dictionary entries
+    /// @return the per-entry byte lengths
+    private int[] entryLengths(int dictSize) {
+        int[] lengths = new int[dictSize];
+        if (dictSize == 0) {
+            return lengths;
+        }
+        if (dictValOffPType == PType.I32) {
+            int prev = dictValOffsets.getAtIndex(VortexFormat.LE_INT, 0);
+            for (int k = 0; k < dictSize; k++) {
+                int next = dictValOffsets.getAtIndex(VortexFormat.LE_INT, k + 1L);
+                lengths[k] = next - prev;
+                prev = next;
+            }
+        } else {
+            long prev = dictReadOff(0);
+            for (int k = 0; k < dictSize; k++) {
+                long next = dictReadOff(k + 1L);
+                lengths[k] = (int) (next - prev);
+                prev = next;
+            }
+        }
+        return lengths;
+    }
+
+    /// Fast path of [#forEachByteLength(IntConsumer)]: the code-ptype switch is hoisted
+    /// out of the loop so each specialized body reads codes at one fixed stride with an
+    /// `int` index, and resolves each code with a single array load. A code outside
+    /// `lengths` throws [ArrayIndexOutOfBoundsException], which the caller attributes.
+    ///
+    /// @param lengths per-entry byte lengths from [#entryLengths(int)]
+    /// @param n       row count, already checked against the codes extent
+    /// @param c       consumer called once per row with the byte length at that index
+    private void forEachTabulatedByteLength(int[] lengths, int n, IntConsumer c) {
+        MemorySegment codes = dictCodesSegs;
         switch (dictCodesPType) {
             case U8 -> {
-                for (long i = 0; i < n; i++) {
-                    c.accept(i32OffsetLength(
-                            Byte.toUnsignedLong(dictCodesSegs.get(ValueLayout.JAVA_BYTE, i))));
+                for (int i = 0; i < n; i++) {
+                    c.accept(lengths[Byte.toUnsignedInt(codes.get(ValueLayout.JAVA_BYTE, i))]);
                 }
             }
             case U16 -> {
-                for (long i = 0; i < n; i++) {
-                    c.accept(i32OffsetLength(
-                            Short.toUnsignedLong(dictCodesSegs.getAtIndex(VortexFormat.LE_SHORT, i))));
+                for (int i = 0; i < n; i++) {
+                    c.accept(lengths[Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, i))]);
                 }
             }
-            case U32 -> {
-                for (long i = 0; i < n; i++) {
-                    c.accept(i32OffsetLength(
-                            Integer.toUnsignedLong(dictCodesSegs.getAtIndex(VortexFormat.LE_INT, i))));
-                }
-            }
-            case I32 -> {
-                for (long i = 0; i < n; i++) {
-                    c.accept(i32OffsetLength(dictCodesSegs.getAtIndex(VortexFormat.LE_INT, i)));
+            case U32, I32 -> {
+                // A U32 code of 2^31 or more reads negative and fails the array access,
+                // as it must: no table holds that many entries.
+                for (int i = 0; i < n; i++) {
+                    c.accept(lengths[codes.getAtIndex(VortexFormat.LE_INT, i)]);
                 }
             }
             case I64, U64 -> {
-                for (long i = 0; i < n; i++) {
-                    c.accept(i32OffsetLength(dictCodesSegs.getAtIndex(VortexFormat.LE_LONG, i)));
+                for (int i = 0; i < n; i++) {
+                    long code = codes.getAtIndex(VortexFormat.LE_LONG, i);
+                    c.accept(lengths[(int) Objects.checkIndex(code, lengths.length)]);
                 }
             }
             default -> throw new VortexException("unsupported codes ptype: " + dictCodesPType);
         }
-    }
-
-    /// Byte length of the dictionary entry `code` when the value offsets are I32:
-    /// `offsets[code + 1] - offsets[code]` read at a constant 4-byte stride. The
-    /// segment access itself bounds-checks, so an out-of-range code is caught without
-    /// the per-row width recomputation that [#dictReadOff(long)] performs.
-    ///
-    /// @param code zero-based dictionary entry index (in `[0, dictSize)`)
-    /// @return the byte length of dictionary entry `code`
-    private int i32OffsetLength(long code) {
-        return dictValOffsets.getAtIndex(VortexFormat.LE_INT, code + 1)
-                - dictValOffsets.getAtIndex(VortexFormat.LE_INT, code);
     }
 
     @Override
