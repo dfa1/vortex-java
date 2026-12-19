@@ -1,18 +1,19 @@
 ---
 name: proto-compat-audit
-description: Audit Java proto definitions and encoding metadata field tags against the Rust spiraldb/vortex reference implementation. Run whenever upstream vortex evolves. No formal spec exists — Rust source is ground truth.
+description: Audit Java proto definitions and encoding metadata field tags against the Rust vortex-data/vortex reference implementation at the pinned tag. Run whenever upstream vortex evolves. No formal spec exists — Rust source is ground truth.
 ---
 
 ## Overview
 
 This skill audits three things:
 
-1. `dtype.proto` + `scalar.proto` field-by-field against upstream `spiraldb/vortex`
+1. `dtype.proto` + `scalar.proto` field-by-field against upstream `vortex-data/vortex`
 2. Every encoding metadata message in `encodings.proto` against the Rust `from_proto`/`to_proto` impls
 3. Integration test assertions — must check actual decoded values, not just row counts
 
 Proto3 silently returns defaults (0 / "" / false) on tag mismatch. Wrong tag = wrong decode = silent corruption.
-Rust reference is at `https://github.com/spiraldb/vortex`. Fetch via `gh api repos/spiraldb/vortex/contents/<path>`.
+Rust reference is `vortex-data/vortex` at the tag the root `pom.xml` pins (`vortex-jni.version`), not
+`main`. Fetch via `gh api "repos/vortex-data/vortex/contents/<path>?ref=<tag>"`.
 
 ---
 
@@ -21,8 +22,8 @@ Rust reference is at `https://github.com/spiraldb/vortex`. Fetch via `gh api rep
 Fetch upstream versions:
 
 ```
-gh api repos/spiraldb/vortex/contents/vortex-proto/proto/dtype.proto --jq '.content' | base64 -d
-gh api repos/spiraldb/vortex/contents/vortex-proto/proto/scalar.proto --jq '.content' | base64 -d
+gh api "repos/vortex-data/vortex/contents/vortex-array/proto/dtype.proto?ref=<tag>" --jq '.content' | base64 -d
+gh api "repos/vortex-data/vortex/contents/vortex-array/proto/scalar.proto?ref=<tag>" --jq '.content' | base64 -d
 ```
 
 Diff against local `core/src/main/proto/dtype.proto` and `core/src/main/proto/scalar.proto`.
@@ -40,9 +41,9 @@ If diverged: update local `.proto`, regenerate (`./mvnw generate-sources -pl cor
 ## Step 2 — Audit encoding metadata field tags
 
 `encodings.proto` has no upstream `.proto` counterpart. Field numbers were assigned manually.
-Rust source of truth: `vortex-encodings/<encoding>/src/` — look for `MetadataAny`, `from_proto`, `to_proto`, or `Metadata` structs with protobuf derives.
-
-Upstream proto path for reference (may not exist for all): `gh api repos/spiraldb/vortex/contents/vortex-encodings/<name>/src/`.
+Rust source of truth: `encodings/<encoding>/src/` (core encodings under `vortex-array/src/arrays/`) — look
+for `from_proto`, `to_proto`, or `Metadata` structs with `prost` derives:
+`gh api "repos/vortex-data/vortex/contents/encodings/<name>/src?ref=<tag>"`.
 
 For each message below, verify field tag numbers match what Rust serializes. Silent corruption risk ranked high→low:
 
@@ -98,17 +99,18 @@ class Metadata {
     @Test
     void roundTrips() {
         // Given — encode known data
-        EncodeResult result = new FooEncoding().encode(dtype, data);
+        EncodeResult result = new FooEncodingEncoder().encode(dtype, data, ctx);
         // When — parse metadata bytes
-        FooMetadataProto meta = FooMetadataProto.parseFrom(result.node().metadata());
+        MemorySegment seg = result.node().metadata();
+        ProtoFooMetadata meta = ProtoFooMetadata.decode(seg, 0, seg.byteSize());
         // Then — assert every non-default field
-        assertThat(meta.getBitWidth()).isEqualTo(expectedBitWidth);
-        assertThat(meta.getOffset()).isEqualTo(expectedOffset);
+        assertThat(meta.bit_width()).isEqualTo(expectedBitWidth);
+        assertThat(meta.offset()).isEqualTo(expectedOffset);
     }
 }
 ```
 
-Encodings requiring this test (add if missing): `AlpEncoding`, `AlpRdEncoding`, `BitpackedEncoding`, `DateTimePartsEncoding`, `DeltaEncoding`, `DictEncoding`, `FsstEncoding`, `PcoEncoding`, `RleEncoding`, `RunEndEncoding`, `SparseEncoding`, `VarBinEncoding`, `ZstdEncoding`.
+Encodings requiring this test (add if missing): every `*EncodingEncoder` whose node carries proto metadata (ALP, ALP-RD, bit-packed, DateTimeParts, delta, dict, FSST, Pco, RLE, run-end, sparse, VarBin, Zstd, …).
 
 ---
 

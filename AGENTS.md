@@ -226,18 +226,18 @@ refuses to release while one is missing.
 8-byte trailer at EOF: `version(u16 LE) | postscriptLen(u16 LE) | magic(VTXF)`. The postscript
 (FlatBuffer, immediately before the trailer) points (offset+length) to the Footer (FlatBuffer),
 DType (FlatBuffer), Layout (FlatBuffer) and file statistics (FlatBuffer: one `ArrayStats` per
-top-level field, Rust 0.90's per-batch fold, `FileStatsAccumulator`) blobs elsewhere in the file.
+top-level field, folded per chunk in stream order as Rust's `file_stats.rs`, `FileStatsAccumulator`) blobs elsewhere in the file.
 
 Layout tree: `Struct → Zoned(Stats) → Chunked → [Flat, Flat, ...]`
 - **Flat** single encoded segment · **Chunked** sequence of Flats · **Struct** one child/column
 - **Struct** also stands for a struct *column*: a validity child when nullable, then one child per field, each its own
   Chunked/Zoned/Dict layout (`StructColumns` flattens fields to `parent/field` leaf columns). Rust zones the fields only
   while no struct above them is nullable, and a field holds its type's zero at the rows its struct hides
-  (`StructColumns.normalize`, Rust 0.96's `normalize_field`)
+  (`StructColumns.normalize`, Rust's `normalize_field`)
 - **Zoned** wraps a child with a per-zone stats table for zone-map pruning. By default the writer
   emits Rust's `vortex.zoned`: fixed 8192-row zones independent of `writeChunk` batches
   (`ZoneAccumulator`), Rust's per-dtype aggregate set, no zone sum (#447). Targets before
-  `core2026.08.0` get the legacy `vortex.stats` table Rust 0.96 writes over the same zones: max,
+  `core2026.08.0` get the legacy `vortex.stats` table Rust's `legacy_stats` writer emits over the same zones: max,
   min (with `_is_truncated` flags), null count and, for floats, NaN count, no sum. The reader takes
   a legacy zone length as a stride, as Rust does, and places the zones of older files (one per
   batch, declared length `0` when batches differ) on their chunks
@@ -322,19 +322,16 @@ tests, resource caps, fuzz infra) and [ADR 0003](adr/0003-vortex-exception-sanit
 
 ## Reference implementation
 
-When stuck on encode/decode behavior, consult **in this order**:
+Parity means Rust **at the tag the root `pom.xml` pins** (`vortex-jni.version`), not Rust's `main`:
+read every Rust file at that ref, e.g. `gh api "repos/vortex-data/vortex/contents/<path>?ref=<tag>"`.
 
-1. **Format spec** (primary, authoritative) — `https://github.com/vortex-data/vortex/tree/mp/spec/docs/specification`
-   (via `gh api repos/vortex-data/vortex/contents/docs/specification?ref=mp/spec`):
-   - `encoding-format.md` — per-encoding validity table (check this first for null/validity semantics)
-   - `encoding-format/dict-runend-sparse.md` — Dict, RunEnd, Sparse layouts
-   - `encoding-format/alp.md` — ALP and ALP-RD layouts
-   - `encoding-format/misc.md` — DateTimeParts (`vortex.datetimeparts`) and other misc encodings
-
-2. **Rust reference** (implementation detail) — `https://github.com/spiraldb/vortex`
-   (via `gh api repos/spiraldb/vortex/contents/<path>`):
-   `encodings/fastlanes/src/{bitpacking,for}/`, `encodings/sparse/src/`, `encodings/alp/src/alp/`, and
-   `https://github.com/spiraldb/fastlanes-rs` (`src/bitpacking.rs`, `src/macros.rs`).
+1. **Specs** — `docs/specs/` in `vortex-data/vortex` at the tag: `file-format.md`, `dtype-format.md`,
+   `scalar-format.md`, `editions.md`, `versioning/array-wire-ids.md`. They cover the file, dtypes,
+   scalars and editions; no spec covers each encoding's buffers or validity.
+2. **Rust source** — `vortex-data/vortex` at the tag, the authority for encodings:
+   `encodings/fastlanes/src/{bitpacking,for_,delta,rle}/`, `encodings/sparse/src/`,
+   `encodings/alp/src/alp/`, layouts under `vortex-layout/src/layouts/`; FastLanes kernels in
+   `spiraldb/fastlanes` (`src/bitpacking.rs`, `src/macros.rs`).
 
 Don't reverse-engineer wire formats by probing bytes: a file shows what one writer emitted, not
 what the format allows. Read the spec first, then the Rust `serialize`/`deserialize` vtable if the
