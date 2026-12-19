@@ -536,9 +536,9 @@ Hardwood parquetRead (per 3 M rows)       Vortex vortexRead (per 3 M rows)
 See the [benchmark tables](#parquet-vs-vortex-read--nyc-yellow-taxi-2024-01-3-m-rows-19-columns) for
 the numbers. Summary:
 
-- **Single-column scan**: 1.27× faster than Parquet batch on one thread. Hardwood's default decode
+- **Single-column scan**: 1.34× faster than Parquet batch on one thread. Hardwood's default decode
   pool is ahead on wall time by running on several cores; Vortex scans on one.
-- **Multi-column scan**: 1.05× faster than Parquet batch on one thread, on two nullable taxi columns:
+- **Multi-column scan**: 1.16× faster than Parquet batch on one thread, on two nullable taxi columns:
   one a global dictionary, on by default
   ([ADR 0021](../adr/0021-cardinality-bounded-global-dict-buffering.md)), the other ALP or a
   dictionary per chunk. Hardwood's default pool is again ahead on wall time, on more cores.
@@ -574,16 +574,13 @@ the numbers. Summary:
 
 ## Benchmarks
 
-JMH throughput (ops/s = full-file scans or writes per second). Higher is better. Re-measured
-2026-12-09 against vortex-jni 0.96.0, after the vectorized write statistics and the dictionary
-gather on read: the OHLC, big-file and Parquet suites and the TPC-DS `store_sales` scan. The other
-real-file scans are from 2026-10-09 (`73bf8026`, after the sequential decode work, #497–#502) and
-were not re-measured.
+JMH throughput (ops/s = full-file scans or writes per second). Higher is better. Every suite
+re-measured 2026-12-19 on `b9de3b22` against vortex-jni 0.97.0.
 
 **Environment:** Apple M5 Max (Mac Studio), Homebrew OpenJDK 25.0.5.1. Reads 3 forks (`-f 3`),
-writes 5 forks (`-f 5`): the cascading write varies ~±5% from fork to fork, so fewer forks cannot
-resolve it. Each suite ran on its own. Earlier snapshots ran on an M5 laptop, so compare across
-dates with care.
+real-file scans 2 forks per file, writes 5 forks (`-f 5`): the cascading write varies ~±5% from
+fork to fork, so fewer forks cannot resolve it. Each suite ran on its own. Earlier snapshots ran
+on an M5 laptop, so compare across dates with care.
 
 ### Real files — full scans of every column (`RealFileScanBenchmark`)
 
@@ -593,29 +590,29 @@ chunk materialized. "Before" is `main` at the start of the read work (`b0d75ba4`
 from decoding run-end, sparse, dictionary and date-time-parts columns sequentially as Rust does
 instead of a binary search per row (#497), OnPair's 16-byte over-copy (#498), bool bitmaps 8 rows
 per step (#499), frame-of-reference added in place (#500) and zero-copy scan windows (#502).
-2 forks per file; green taxi 2025 swings ±4–8 between forks. Re-measured 2026-12-09, `store_sales`
-scans 11.41 ± 0.01 times per second (12.0× the "before"), up from 9.15 the same day once run-end
-columns fill a run at a time and nullable dictionaries combine their validity bitmaps a byte at a
-time.
+Since the 2026-10-09 snapshot, the files measured then scan 1.3–2.7× faster again (IMDB `title`
+22.5 → 46.0, green taxi 2025 ~33 → 89.7, TPC-H `orders` 97.6 → 160.6); `store_sales` went from
+9.15 to 11.41 on 2026-12-09 once run-end columns fill a run at a time and nullable dictionaries
+combine their validity bitmaps a byte at a time.
 
 | File                                  | Before (scans/s) | Now (scans/s) | Speedup |
 |---------------------------------------|------------------|---------------|---------|
-| TPC-DS `store_sales` (sf1)            | 0.95             | 6.77 ± 0.54   | 7.1×    |
-| NYC taxi 2024-01 (Java-written)       | 1.07             | 8.55 ± 2.15   | 8.0×    |
-| IMDB `title`                          | 4.38             | 22.48 ± 1.43  | 5.1×    |
-| green taxi 2025                       | 11.6             | ~33           | 2.8×    |
-| BI `corporations`                     | 8.37             | 22.76 ± 1.01  | 2.7×    |
-| Appian `order`                        | 7.41             | 18.52 ± 0.05  | 2.5×    |
-| TPC-H `orders` (sf1)                  | 71.1             | 97.63 ± 5.50  | 1.4×    |
+| TPC-DS `store_sales` (sf1)            | 0.95             | 12.00 ± 0.03  | 12.6×   |
+| NYC taxi 2024-01 (Java-written)       | 1.07             | 10.92 ± 0.10  | 10.2×   |
+| IMDB `title`                          | 4.38             | 46.01 ± 0.61  | 10.5×   |
+| green taxi 2025                       | 11.6             | 89.75 ± 1.05  | 7.7×    |
+| BI `corporations`                     | 8.37             | 39.60 ± 0.46  | 4.7×    |
+| Appian `order`                        | 7.41             | 28.77 ± 0.11  | 3.9×    |
+| TPC-H `orders` (sf1)                  | 71.1             | 160.63 ± 1.16 | 2.3×    |
 
 ### OHLC read — 10 M rows (Rust-written file, single-column projection)
 
 | Benchmark                        | vortex-java (ops/s) | vortex-jni (ops/s) | Speedup  |
 |----------------------------------|---------------------|--------------------|----------|
-| close (F64/ALP)                  | 86.0 ± 0.2          | 55.6 ± 0.2         | **1.5×** |
-| volume (I64/bitpacked)           | 114.8 ± 0.2         | 56.8 ± 0.1         | **2.0×** |
-| symbol (Utf8)                    | 106.9 ± 0.3         | 15.2 ± 0.1         | **7.0×** |
-| cascading (Java-written, volume) | 114.9 ± 0.3         | n/a                | —        |
+| close (F64/ALP)                  | 91.9 ± 0.3          | 55.0 ± 0.2         | **1.7×** |
+| volume (I64/bitpacked)           | 120.1 ± 0.4         | 57.1 ± 0.1         | **2.1×** |
+| symbol (Utf8)                    | 125.3 ± 1.2         | 15.0 ± 0.2         | **8.4×** |
+| cascading (Java-written, volume) | 120.2 ± 0.3         | n/a                | —        |
 
 vortex-jni reads are 2–7× faster than in the 2026-07 snapshot (vortex-jni 0.79: `close` 8.1,
 `volume` 8.2, `symbol` 9.6 ops/s). These are single numeric or string columns, which the
@@ -632,24 +629,24 @@ caller of vortex-jni pays; vortex-jni documents no faster path (#477).
 
 | Benchmark                               | vortex-java (ops/s) | vortex-jni (ops/s) | Ratio |
 |-----------------------------------------|---------------------|--------------------|-------|
-| write, cascading depth 3 (`defaults()`) | 1.260 ± 0.002       | 1.307 ± 0.001      | 0.96× |
+| write, cascading depth 3 (`defaults()`) | 1.275 ± 0.003       | 1.301 ± 0.001      | 0.98× |
 
 | vortex-java cascade depth | ops/s         | Output (bytes) |
 |---------------------------|---------------|----------------|
-| 0 (first match)           | 2.952 ± 0.006 | 441,573,070    |
-| 1                         | 1.262 ± 0.011 | 58,656,446     |
-| 2                         | 1.264 ± 0.010 | 57,546,590     |
-| 3 (default, Rust's)       | 1.260 ± 0.002 | 57,546,590     |
+| 0 (first match)           | 3.039 ± 0.007 | 441,567,820    |
+| 1                         | 1.266 ± 0.004 | 58,642,980     |
+| 2                         | 1.278 ± 0.004 | 57,532,092     |
+| 3 (default, Rust's)       | 1.275 ± 0.003 | 57,532,092     |
 
 | Output (bytes)          | vortex-java | vortex-jni |
 |-------------------------|-------------|------------|
-| OHLC 10 M rows          | 57,546,590  | 57,547,976 |
+| OHLC 10 M rows          | 57,532,092  | 57,547,688 |
 | NYC taxi 2024-01 (2.96 M rows, 19 cols, 2026-10-09) | 42,338,902 | 44,463,892 |
 
 vortex-jni writes 1.5× faster than in the 2026-10-09 snapshot (0.853 ops/s on vortex-jni 0.86.1,
 Arrow conversion included) and is now slightly ahead of vortex-java's single-threaded writer; Rust
 overlaps part of its compression on runtime threads, and Java's writer can too with
-`WriteOptions#withExecutor` (#474). The two OHLC files are now within 1.4 KB of each other, and
+`WriteOptions#withExecutor` (#474). The two OHLC files are now within 16 KB of each other, and
 depth 1 compresses nearly as well as depth 3 (2% larger, against 29% in October), so depths 1–3
 write at the same speed. The vectorized zone and bit-packing statistics took the default write
 from 1.167 to 1.260 ops/s (+8%).
@@ -667,7 +664,7 @@ had hidden.
 
 | Benchmark | vortex-java (ops/s) | vortex-jni (ops/s) | Speedup  |
 |-----------|---------------------|--------------------|----------|
-| scan      | 19.3 ± 0.1          | 6.4 ± 0.0          | **3.0×** |
+| scan      | 19.5 ± 0.1          | 6.4 ± 0.0          | **3.0×** |
 
 ### Parquet vs Vortex read — NYC Yellow Taxi 2024-01, 3 M rows, 19 columns
 
@@ -683,22 +680,23 @@ Three Parquet variants are measured to isolate format cost from API overhead and
 - **row-by-row**: Hardwood's `RowReader.next()` + `getDouble("col")` per row — measures the full row-cursor overhead on top of
   format decode
 
-Measured 2026-12-09 on an Apple M5 Max (18 cores), JDK 25.0.5.1, Hardwood 1.1.0.Beta2.
+Hardwood 1.1.0.CR2; the machine has 18 cores.
 
 | Benchmark                                                                | ops/s        | vs Parquet batch, 1 thread |
 |--------------------------------------------------------------------------|--------------|----------------------------|
-| `parquetRead` — batch, 1 col (`trip_distance`)                           | 378.6 ± 1.3  | 1.68×                      |
-| `parquetReadSingleThread` — batch, 1 thread, 1 col                       | 225.4 ± 0.5  | baseline                   |
-| `parquetReadRowByRow` — row cursor, 1 col                                | 161.9 ± 0.4  | 0.72×                      |
-| `vortexRead` — 1 col (`trip_distance`)                                   | 286.5 ± 3.6  | **1.27×**                  |
-| `parquetReadMultiColumn` — batch, 2 cols (`fare_amount`, `PULocationID`) | 324.3 ± 1.3  | 2.31×                      |
-| `parquetReadMultiColumnSingleThread` — batch, 1 thread, 2 cols           | 140.5 ± 0.2  | baseline                   |
-| `parquetReadMultiColumnRowByRow` — row cursor, 2 cols                    | 103.6 ± 0.2  | 0.74×                      |
-| `vortexReadMultiColumn` — 2 cols                                         | 147.2 ± 0.3  | **1.05×**                  |
+| `parquetRead` — batch, 1 col (`trip_distance`)                           | 378.1 ± 1.6  | 1.68×                      |
+| `parquetReadSingleThread` — batch, 1 thread, 1 col                       | 224.7 ± 0.7  | baseline                   |
+| `parquetReadRowByRow` — row cursor, 1 col                                | 161.0 ± 0.4  | 0.72×                      |
+| `vortexRead` — 1 col (`trip_distance`)                                   | 301.9 ± 0.2  | **1.34×**                  |
+| `parquetReadMultiColumn` — batch, 2 cols (`fare_amount`, `PULocationID`) | 331.1 ± 1.3  | 2.33×                      |
+| `parquetReadMultiColumnSingleThread` — batch, 1 thread, 2 cols           | 142.4 ± 0.4  | baseline                   |
+| `parquetReadMultiColumnRowByRow` — row cursor, 2 cols                    | 106.2 ± 0.3  | 0.75×                      |
+| `vortexReadMultiColumn` — 2 cols                                         | 164.7 ± 0.5  | **1.16×**                  |
 
 `vortexReadMultiColumn` was 191.9 ops/s on 2026-10-30. The writer now picks `fare_amount`'s
 encodings as Rust does, a dictionary over ALP in some chunks, which decode slower than plain ALP;
-gathering dictionary values in one specialized loop took it from 107.7 back to 147.2 ops/s.
+gathering dictionary values in one specialized loop took it from 107.7 back to 147.2 ops/s on
+2026-12-09.
 
 On its default pool Hardwood is ahead on wall time by using more cores: on 2026-10-30, per scan it
 spent 8.5 ms of CPU on one column and 15.8 ms on two, against Vortex's 3.8 ms and 6.2 ms (process
