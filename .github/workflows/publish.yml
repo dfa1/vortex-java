@@ -35,6 +35,9 @@ jobs:
         run: ./mvnw deploy -Prelease -DskipTests --batch-mode
 
       - name: Create GitHub release
+        # Also after a failed Central deploy (a rejected bundle, the monthly size limit): the -all jars
+        # are only published here, so they must not wait on Central. The job still fails.
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -47,8 +50,13 @@ jobs:
           for jar in "${JARS[@]}"; do
             gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --armor --detach-sign "$jar"
           done
-          gh release create "$GITHUB_REF_NAME" \
-            --title "$GITHUB_REF_NAME" \
-            --notes "$NOTES" \
-            --verify-tag \
-            "${JARS[@]}" "${JARS[@]/%/.asc}"
+          # A rerun after a failed Central deploy finds the release already made: replace its jars.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber "${JARS[@]}" "${JARS[@]/%/.asc}"
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --notes "$NOTES" \
+              --verify-tag \
+              "${JARS[@]}" "${JARS[@]/%/.asc}"
+          fi
