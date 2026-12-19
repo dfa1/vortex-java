@@ -92,7 +92,6 @@ public record LazyRleBoolArray(
     /// `base + r` (see [RleArrays.ChunkVisitor]).
     private void writeChunk(long chunkBase, int rowInChunk, int end, MemorySegment dst, long base,
             long valueIdxOffset, int numChunkValues) {
-        int maxIdx = numChunkValues - 1;
         // branch-split as processChunk is: a constant chunk is one range, then one loop per index width
         if (numChunkValues == 1 && values.getBoolean(valueIdxOffset)) {
             BitRanges.set(dst, base + rowInChunk, (long) end - rowInChunk);
@@ -101,6 +100,7 @@ public record LazyRleBoolArray(
         if (numChunkValues <= 1) {
             return;
         }
+        int maxIdx = numChunkValues - 1;
         if (wideIndices) {
             for (int r = rowInChunk; r < end; r++) {
                 int localIdx = Short.toUnsignedInt(indices.getAtIndex(VortexFormat.LE_SHORT, chunkBase + r));
