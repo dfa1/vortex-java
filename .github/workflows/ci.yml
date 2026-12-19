@@ -83,13 +83,35 @@ jobs:
             ./mvnw verify -Dcheckstyle.skip -Dmaven.javadoc.skip=true
           fi
 
-      # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
-      # This leg runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
-      # without the module, the configuration most users run. The rest of the reactor and the
-      # vortex-jni cross-checks run once, above: both kernel sets are Rust-parity by design, and core's
-      # kernel tests check them against each other.
+  # The test JVMs add jdk.incubator.vector; users get the auto-vectorized kernels unless they opt in.
+  # This job runs the modules that call the kernels (core, reader, writer; -am adds fsst) again
+  # without the module, the configuration most users run. The rest of the reactor and the
+  # vortex-jni cross-checks run once, in build: both kernel sets are Rust-parity by design, and core's
+  # kernel tests check them against each other. Its own job, next to the builds, not a step after the
+  # Linux one, which it made the slowest of the run.
+  no-vector-api:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Azul Zulu JDK 25
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: zulu
+          java-version: '25'
+
+      - name: Cache Maven repository
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
       - name: Build and test without the Vector API module
-        if: matrix.os == 'ubuntu-latest' && matrix.java-version == '25'
         run: ./mvnw verify -Dtest.vector.args= -pl core,reader,writer -am -Dcheckstyle.skip -Dmaven.javadoc.skip=true
 
   # Checkstyle and javadoc (errors and warnings both fail), once instead of in each build job: they
