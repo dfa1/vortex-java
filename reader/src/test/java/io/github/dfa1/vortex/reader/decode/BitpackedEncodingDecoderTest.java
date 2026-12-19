@@ -306,7 +306,8 @@ class BitpackedEncodingDecoderTest {
     /// per-row schedule (shifts, masks, word spill into the next word): a wrong shift or mask
     /// there silently corrupts values and only integration tests would notice. The reference
     /// packer below is written from the FastLanes layout, independently of the decoder. The row
-    /// counts cover a partial block, several blocks, and a non-zero offset into the first block.
+    /// counts cover a partial block, several blocks, a non-zero offset into the first block, and
+    /// full blocks after an offset one (their rows start `1024 - offset` into the output).
     @ParameterizedTest(name = "{0} bitWidth={1} rows={2} offset={3}")
     @MethodSource("roundTripCases")
     void unpack_roundTrip_matchesReferencePacker(PType ptype, int bitWidth, int rows, int offset) {
@@ -333,7 +334,7 @@ class BitpackedEncodingDecoderTest {
     }
 
     private static Stream<Arguments> roundTripCases() {
-        int[][] shapes = {{1, 0}, {1500, 37}, {2500, 0}};
+        int[][] shapes = {{1, 0}, {1500, 37}, {2500, 0}, {3000, 37}};
         List<Arguments> cases = new ArrayList<>();
         for (PType ptype : List.of(PType.I8, PType.I16, PType.I32, PType.I64)) {
             for (int bitWidth = 1; bitWidth <= ptype.bits(); bitWidth++) {
