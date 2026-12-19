@@ -5,6 +5,7 @@ import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.proto.ProtoALPMetadata;
+import io.github.dfa1.vortex.core.proto.ProtoBitPackedMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPType;
 import io.github.dfa1.vortex.core.proto.ProtoPatchesMetadata;
 import io.github.dfa1.vortex.reader.ReadRegistry;
@@ -19,7 +20,9 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Random;
 
+import static io.github.dfa1.vortex.core.io.VortexFormat.LE_LONG;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
@@ -167,6 +170,158 @@ class AlpEncodingDecoderTest {
 
         // When / Then
         assertThatThrownBy(() -> SUT.decode(ctx)).hasMessageContaining("expected an unsigned ptype");
+    }
+
+    /// A bit-packed child, alone or under ZigZag, unpacks into a buffer this decode allocated, so
+    /// ALP decodes into it as Rust does (`into_buffer_mut`). Each case decodes the same values a
+    /// second time over a plain primitive child, the lazy path, and requires the same bits.
+    @Nested
+    class OwnedChildDecodesInPlace {
+
+        private static final ReadRegistry IN_PLACE_REGISTRY = TestRegistry.ofDecoders(
+                SUT, new PrimitiveEncodingDecoder(), new BitpackedEncodingDecoder(), new ZigZagEncodingDecoder());
+        private static final int ROWS = 1500;
+
+        @Test
+        void f64_bitpackedChild_matchesLazyPath() {
+            // Given encoded values in 24 bits, decoded as *0.01
+            long[] encoded = randomUnsigned(24, 1L);
+            byte[] meta = new ProtoALPMetadata(2, 0, null).encode();
+
+            // When
+            Array result = decode(meta, F64, bitpacked(24), FastLanesTestPacker.pack(encoded, 24, 64));
+
+            // Then
+            assertThat(result.segmentIfPresent()).isPresent();
+            assertThat(doubles(result)).isEqualTo(doubles(decode(meta, F64, primitive(), leLongs(encoded))));
+        }
+
+        @Test
+        void f32_bitpackedChild_matchesLazyPath() {
+            // Given encoded values in 20 bits, decoded as *0.1
+            long[] encoded = randomUnsigned(20, 2L);
+            int[] asInts = new int[ROWS];
+            for (int i = 0; i < ROWS; i++) {
+                asInts[i] = (int) encoded[i];
+            }
+            byte[] meta = new ProtoALPMetadata(1, 0, null).encode();
+
+            // When
+            Array result = decode(meta, F32, bitpacked(20), FastLanesTestPacker.pack(encoded, 20, 32));
+
+            // Then
+            assertThat(result.segmentIfPresent()).isPresent();
+            assertThat(floats(result)).isEqualTo(floats(decode(meta, F32, primitive(), leInts(asInts))));
+        }
+
+        @Test
+        void f64_bitpackedChildWithPatches_patchesTheDecodedBuffer() {
+            // Given two exceptions, at the first and the last row (U16 indices 0 and 1499)
+            long[] encoded = randomUnsigned(16, 3L);
+            ProtoPatchesMetadata pm = new ProtoPatchesMetadata(2L, 0L, ProtoPType.U16, null, null, null);
+            byte[] meta = new ProtoALPMetadata(2, 0, pm).encode();
+            ArrayNode idx = new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{1});
+            ArrayNode val = new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{2});
+            ArrayNode node = new ArrayNode(EncodingId.VORTEX_ALP, MemorySegment.ofArray(meta),
+                    new ArrayNode[]{bitpacked(16), idx, val}, new int[0]);
+            MemorySegment[] segs = {FastLanesTestPacker.pack(encoded, 16, 64),
+                    MemorySegment.ofArray(new byte[]{0, 0, (byte) 0xDB, 0x05}), leDoubles(-1.5, Double.NaN)};
+
+            // When
+            Array result = SUT.decode(new DecodeContext(node, F64, ROWS, segs, IN_PLACE_REGISTRY, Arena.ofAuto()));
+
+            // Then
+            double[] expected = doubles(decode(new ProtoALPMetadata(2, 0, null).encode(), F64, primitive(),
+                    leLongs(encoded)));
+            expected[0] = -1.5;
+            expected[ROWS - 1] = Double.NaN;
+            assertThat(result.segmentIfPresent()).isPresent();
+            assertThat(doubles(result)).isEqualTo(expected);
+        }
+
+        @Test
+        void f64_zigzagBitpackedChild_matchesLazyPath() {
+            // Given signed encoded values, zigzag-encoded into 25 bits
+            long[] signed = new long[ROWS];
+            long[] zigzag = new long[ROWS];
+            Random random = new Random(4L);
+            for (int i = 0; i < ROWS; i++) {
+                signed[i] = random.nextInt(1 << 24) - (1L << 23);
+                zigzag[i] = (signed[i] << 1) ^ (signed[i] >> 63);
+            }
+            byte[] meta = new ProtoALPMetadata(2, 0, null).encode();
+            ArrayNode zigzagNode = new ArrayNode(EncodingId.VORTEX_ZIGZAG, null,
+                    new ArrayNode[]{bitpacked(25)}, new int[0]);
+
+            // When
+            Array result = decode(meta, F64, zigzagNode, FastLanesTestPacker.pack(zigzag, 25, 64));
+
+            // Then
+            assertThat(result.segmentIfPresent()).isPresent();
+            assertThat(doubles(result)).isEqualTo(doubles(decode(meta, F64, primitive(), leLongs(signed))));
+        }
+
+        @Test
+        void primitiveChild_leavesFileBufferUntouched() {
+            // Given a plain primitive child: in a real file a zero-copy slice of the mapped file
+            MemorySegment raw = leLongs(100L, 200L, 300L);
+            byte[] meta = new ProtoALPMetadata(2, 0, null).encode();
+            ArrayNode node = new ArrayNode(EncodingId.VORTEX_ALP, MemorySegment.ofArray(meta),
+                    new ArrayNode[]{primitive()}, new int[0]);
+
+            // When
+            Array result = SUT.decode(
+                    new DecodeContext(node, F64, 3, new MemorySegment[]{raw}, IN_PLACE_REGISTRY, Arena.ofAuto()));
+            result.materialize(Arena.ofAuto());
+
+            // Then
+            assertThat(new long[]{raw.getAtIndex(LE_LONG, 0), raw.getAtIndex(LE_LONG, 1), raw.getAtIndex(LE_LONG, 2)})
+                    .containsExactly(100L, 200L, 300L);
+        }
+
+        private Array decode(byte[] meta, DType dtype, ArrayNode child, MemorySegment buffer) {
+            ArrayNode node = new ArrayNode(EncodingId.VORTEX_ALP, MemorySegment.ofArray(meta),
+                    new ArrayNode[]{child}, new int[0]);
+            return SUT.decode(new DecodeContext(node, dtype, ROWS, new MemorySegment[]{buffer},
+                    IN_PLACE_REGISTRY, Arena.ofAuto()));
+        }
+
+        private static ArrayNode bitpacked(int bitWidth) {
+            return new ArrayNode(EncodingId.FASTLANES_BITPACKED,
+                    MemorySegment.ofArray(new ProtoBitPackedMetadata(bitWidth, 0, null).encode()),
+                    new ArrayNode[0], new int[]{0});
+        }
+
+        private static ArrayNode primitive() {
+            return new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{0});
+        }
+
+        private static long[] randomUnsigned(int bits, long seed) {
+            Random random = new Random(seed);
+            long[] out = new long[ROWS];
+            for (int i = 0; i < ROWS; i++) {
+                out[i] = random.nextLong() & ((1L << bits) - 1);
+            }
+            return out;
+        }
+
+        private static double[] doubles(Array array) {
+            DoubleArray d = (DoubleArray) array;
+            double[] out = new double[(int) d.length()];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = d.getDouble(i);
+            }
+            return out;
+        }
+
+        private static float[] floats(Array array) {
+            FloatArray f = (FloatArray) array;
+            float[] out = new float[(int) f.length()];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = f.getFloat(i);
+            }
+            return out;
+        }
     }
 
     /// Adversarial metadata from an untrusted file (AGENTS.md §Security contract, per-encoding

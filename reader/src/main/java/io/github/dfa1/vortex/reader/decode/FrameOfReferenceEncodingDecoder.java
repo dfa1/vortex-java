@@ -58,7 +58,7 @@ public final class FrameOfReferenceEncodingDecoder implements EncodingDecoder {
         }
 
         long n = ctx.rowCount();
-        if (unpackedByThisDecode(ctx) && rawEncoded.segmentIfPresent().isPresent()) {
+        if (OwnedChild.firstChildOwned(ctx) && rawEncoded.segmentIfPresent().isPresent()) {
             MemorySegment owned = rawEncoded.segmentIfPresent().get();
             if (owned.byteSize() >= n * p.ptype().byteSize()) {
                 addInPlace(owned, n, p.ptype(), ref);
@@ -78,13 +78,8 @@ public final class FrameOfReferenceEncodingDecoder implements EncodingDecoder {
     }
 
     // Rust's FoR decompress fuses the unpack of a BitPacked child with the reference add, and adds
-    // in place to any buffer it owns uniquely. A bitpacked child unpacks into a buffer allocated by
-    // this very decode and referenced nowhere else, so adding there is that same in-place map: one
-    // buffer for the column instead of the unpacked one plus a second on materialize.
-    private static boolean unpackedByThisDecode(DecodeContext ctx) {
-        ArrayNode[] children = ctx.node().children();
-        return children.length > 0 && EncodingId.FASTLANES_BITPACKED.equals(children[0].encodingId());
-    }
+    // in place to any buffer it owns uniquely (see OwnedChild): one buffer for the column instead
+    // of the unpacked one plus a second on materialize.
 
     // Wrapping add at the element width, one uniform loop per width so C2 vectorizes it.
     private static void addInPlace(MemorySegment seg, long n, PType ptype, long ref) {
