@@ -47,7 +47,7 @@ final class BitRanges {
             i = wholeBytes << 3;
         }
         for (; i < count; i++) {
-            if ((src.get(ValueLayout.JAVA_BYTE, i >>> 3) & (1 << (i & 7))) != 0) {
+            if ((src.get(ValueLayout.JAVA_BYTE, i >>> 3) & 0xff & (1 << (i & 7))) != 0) {
                 setBit(dst, at + i);
             }
         }
@@ -59,6 +59,6 @@ final class BitRanges {
     /// @param i   the bit
     static void setBit(MemorySegment dst, long i) {
         byte old = dst.get(ValueLayout.JAVA_BYTE, i >>> 3);
-        dst.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) (old | (1 << (i & 7))));
+        dst.set(ValueLayout.JAVA_BYTE, i >>> 3, (byte) ((old & 0xff) | (1 << (i & 7))));
     }
 }
