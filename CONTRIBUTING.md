@@ -1,8 +1,9 @@
 # Contributing to vortex-java
 
 Thanks for your interest. This page is the short version for newcomers; the conventions humans and
-agents both follow (build commands, module map, code style, adding an encoding, testing, Javadoc,
-documentation) live in [AGENTS.md](AGENTS.md).
+agents both follow (branching, when a change is done, code style, testing, Javadoc, documentation)
+live in [AGENTS.md](AGENTS.md), and the reference material (module map, every command, fuzzing,
+adding an encoding) in [docs/development.md](docs/development.md).
 
 ## Questions, issues, and where to start
 
@@ -21,7 +22,7 @@ documentation) live in [AGENTS.md](AGENTS.md).
 Java 25+ and the bundled Maven wrapper; nothing else is needed (generated sources are committed).
 
 ```bash
-./mvnw verify    # build, unit + integration tests, Javadoc; CI runs it on Java 25 and 26
+./mvnw verify    # build, unit + integration tests, Javadoc; CI runs it on Java 25 and 27
 ```
 
 ## Making a change
