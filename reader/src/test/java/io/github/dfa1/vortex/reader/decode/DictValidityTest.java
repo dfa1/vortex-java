@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
@@ -30,19 +31,20 @@ class DictValidityTest {
         arena.close();
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {1, 2, 4, 8})
-    void everyWidthMatchesThePerRowDefinition(int width) {
-        // Given — random codes into a pool of 37 with random validity, random codes validity, and a
+    /// A pool of 37 takes the tabulated path; a pool of 500, larger than the 203 rows, takes
+    /// the per-row one. Both must agree with the definition.
+    @ParameterizedTest(name = "width {0}, pool {1}")
+    @CsvSource({"1, 37", "2, 37", "4, 37", "8, 37", "1, 500", "2, 500", "4, 500", "8, 500"})
+    void everyWidthMatchesThePerRowDefinition(int width, int poolSize) {
+        // Given — random codes into the pool with random validity, random codes validity, and a
         // row count that is not a multiple of 8
-        Random rnd = new Random(width);
-        int poolSize = 37;
+        Random rnd = new Random(width * 31L + poolSize);
         int n = 203;
         boolean[] poolValid = randomBits(rnd, poolSize);
         boolean[] codeValid = randomBits(rnd, n);
         long[] codes = new long[n];
         for (int i = 0; i < n; i++) {
-            codes[i] = rnd.nextInt(poolSize);
+            codes[i] = rnd.nextInt(width == 1 ? Math.min(poolSize, 256) : poolSize);
         }
 
         // When
@@ -98,6 +100,47 @@ class DictValidityTest {
         assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 8, bitmap(new boolean[]{true}), 1, null, 1))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("code -5 out of range");
+    }
+
+    /// A wide code must not be truncated into the pool table: `2^32 + 1` would alias value 1.
+    @Test
+    void wideLongCodeThrowsVortexException() {
+        // Given — 8 rows (a full output byte) into a pool of 2, row 3 carries 2^32 + 1
+        long[] values = new long[8];
+        values[3] = (1L << 32) + 1;
+
+        // When / Then
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes(values, 8), 8,
+                bitmap(new boolean[]{true, true}), 2, null, 8))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("code 4294967297 out of range for pool validity of length 2");
+    }
+
+    /// A 32-bit code of `2^31` or more reads negative as an `int`, and must still be out of range.
+    @Test
+    void highUnsignedIntCodeThrowsVortexException() {
+        // Given — 8 rows into a pool of 2, row 0 carries 0xFFFFFFFF
+        long[] values = new long[8];
+        values[0] = 0xFFFF_FFFFL;
+
+        // When / Then
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes(values, 4), 4,
+                bitmap(new boolean[]{true, true}), 2, null, 8))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("code 4294967295 out of range");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 50})
+    void codesShorterThanTheRowsThrowsVortexException(int poolSize) {
+        // Given — 9 rows but 8 one-byte codes, on the tabulated and the per-row path
+        MemorySegment codes = MemorySegment.ofArray(new byte[8]);
+
+        // When / Then
+        assertThatThrownBy(() -> DictValidity.rowBits(arena, codes, 1, bitmap(new boolean[poolSize]), poolSize,
+                null, 9))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("hold fewer than 9 1-byte codes");
     }
 
     @Test
