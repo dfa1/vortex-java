@@ -9,12 +9,16 @@ import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.stream.Stream;
 
 import io.github.dfa1.vortex.core.error.VortexException;
 
@@ -88,6 +92,78 @@ class AlpRdEncodingDecoderTest {
         assertThat(inner.getDouble(0)).isCloseTo(1.0, within(1e-12));
         assertThat(inner.getDouble(1)).isCloseTo(2.0, within(1e-12));
         assertThat(inner.getDouble(2)).isCloseTo(1.0, within(1e-12));
+    }
+
+    /// Metadata is untrusted: each case is one of Rust 0.97's `ALPRD` deserialize/validate checks.
+    /// `dict_len` past the stored entries escaped as an `IndexOutOfBoundsException` (a Jazzer
+    /// finding); the others decoded to garbage or failed later.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidMetadata")
+    void decode_invalidMetadata_throws(String name, int rightBitWidth, int dictLen, List<Integer> dict,
+            String message) {
+        // Given
+        byte[] meta = new ProtoALPRDMetadata(rightBitWidth, dictLen, dict, ProtoPType.U16, null).encode();
+        DecodeContext ctx = context(MemorySegment.ofArray(meta), new short[]{0}, null);
+
+        // When / Then
+        assertThatThrownBy(() -> SUT.decode(ctx))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining(message);
+    }
+
+    static Stream<Arguments> invalidMetadata() {
+        return Stream.of(
+                Arguments.of("dict_len past the stored entries", RIGHT_BIT_WIDTH, 3, List.of(DICT_ONE, DICT_TWO),
+                        "dictionary length 3 exceeds the 2 stored entries"),
+                Arguments.of("more than MAX_DICT_SIZE entries", RIGHT_BIT_WIDTH, 9, List.of(0, 1, 2, 3, 4, 5, 6, 7, 8),
+                        "more than MAX_DICT_SIZE (8)"),
+                Arguments.of("right_bit_width at the float width", 64, 2, List.of(DICT_ONE, DICT_TWO),
+                        "right_bit_width 64 must be below the 64-bit float width"),
+                Arguments.of("left part wider than 16 bits", 40, 2, List.of(DICT_ONE, DICT_TWO),
+                        "leaves more than 16 bits"),
+                Arguments.of("entry wider than the left part", 50, 2, List.of(DICT_ONE, DICT_TWO),
+                        "entry 16384 does not fit in the 14-bit left part"));
+    }
+
+    @Test
+    void decode_validCodeOutsideDictionary_throws() {
+        // Given — row 1's code 2 indexes past the 2-entry dictionary (a Jazzer finding: it escaped
+        // as ArrayIndexOutOfBoundsException on the row's read)
+        DecodeContext ctx = context(metaSegment(), new short[]{0, 2, 1}, null);
+
+        // When / Then
+        assertThatThrownBy(() -> SUT.decode(ctx))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("left-parts code 2 is not in the 2-entry dictionary");
+    }
+
+    @Test
+    void decode_nullRowCodeOutsideDictionary_decodes() {
+        // Given — the out-of-range code sits in a null row, which Rust zeroes rather than checks
+        DecodeContext ctx = context(metaSegment(), new short[]{1, 7, 0}, boolBitmap(true, false, true));
+
+        // When
+        MaskedArray result = (MaskedArray) SUT.decode(ctx);
+
+        // Then — every row reads, including the null one, and the valid rows keep their values
+        DoubleArray inner = (DoubleArray) result.inner();
+        assertThat(result.isValid(1)).isFalse();
+        assertThat(new double[]{inner.getDouble(0), inner.getDouble(1), inner.getDouble(2)})
+                .containsExactly(2.0, 1.0, 1.0);
+    }
+
+    private static DecodeContext context(MemorySegment meta, short[] leftCodes, MemorySegment validity) {
+        // buffers: 0 = left u16 codes, 1 = right u64 payloads (all zero), 2 = validity bitmap
+        ArrayNode[] leftChildren = validity == null ? new ArrayNode[0]
+                : new ArrayNode[]{new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{2})};
+        ArrayNode leftNode = new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, leftChildren, new int[]{0});
+        ArrayNode rightNode = new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{1});
+        ArrayNode node = new ArrayNode(EncodingId.VORTEX_ALPRD, meta, new ArrayNode[]{leftNode, rightNode},
+                new int[0]);
+        MemorySegment rights = leLongs(new long[leftCodes.length]);
+        MemorySegment[] segs = validity == null ? new MemorySegment[]{leShorts(leftCodes), rights}
+                : new MemorySegment[]{leShorts(leftCodes), rights, validity};
+        return new DecodeContext(node, DTypes.F64, leftCodes.length, segs, REGISTRY, Arena.ofAuto());
     }
 
     private static DecodeContext maskedContext(short[] leftCodes, long[] rightBits, MemorySegment validity) {
