@@ -818,7 +818,8 @@ final class FusedFilterAggregate {
             MemorySegment values = longs.segmentIfPresent().orElseGet(() -> longs.materialize(scratch));
             for (int i = 0; i < n; i++) {
                 long v = values.getAtIndex(VortexFormat.LE_LONG, i);
-                long match = ((lo <= v & v <= hi) ? 1L : 0L) ^ negate;
+                // both bounds as 0/1, ANDed: no short-circuit branch in the per-row body
+                long match = ((lo <= v ? 1L : 0L) & (v <= hi ? 1L : 0L)) ^ negate;
                 bits[i >>> 6] |= match << i;
             }
         }
