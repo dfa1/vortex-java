@@ -260,26 +260,30 @@ public final class DictEncodingDecoder implements EncodingDecoder {
     /// @param codePType  the codes' unsigned ptype
     /// @param poolLength number of entries in the values pool
     private static void validateCodesInRange(Array codes, PType codePType, long poolLength) {
-        long n = codes.length();
-        if (n == 0) {
+        if (codes.length() == 0) {
             return;
         }
-        Optional<MemorySegment> segment = codes.segmentIfPresent();
-        long max = segment.isPresent()
-                ? SimdOperationsSupport.preferred().maxUnsigned(segment.get(),
-                        Math.min(n, segment.get().byteSize() / codePType.byteSize()), codePType)
-                : maxCode(codes);
+        long max = maxCode(codes, codePType);
         if (Long.compareUnsigned(max, poolLength) >= 0) {
             throw new VortexException(EncodingId.VORTEX_DICT, "code " + Long.toUnsignedString(max)
                     + " out of range for a values pool of " + poolLength + " element(s)");
         }
     }
 
-    /// Accessor fallback of [#validateCodesInRange(Array, PType, long)] for codes with no backing segment.
+    /// The largest of `codes`, zero-extended: SIMD over a backing segment (only its physical
+    /// elements when it is a broadcast), else each lazy array's own sequential walk. Shared with
+    /// [AlpRdEncodingDecoder], whose left-parts codes are checked the same way.
     ///
-    /// @param codes per-row codes
-    /// @return the largest code, zero-extended
-    private static long maxCode(Array codes) {
+    /// @param codes     per-row codes, `U8`, `U16` or `U32`
+    /// @param codePType the codes' unsigned ptype
+    /// @return the largest code, `0` for no codes
+    static long maxCode(Array codes, PType codePType) {
+        long n = codes.length();
+        Optional<MemorySegment> segment = codes.segmentIfPresent();
+        if (segment.isPresent()) {
+            return SimdOperationsSupport.preferred().maxUnsigned(segment.get(),
+                    Math.min(n, segment.get().byteSize() / codePType.byteSize()), codePType);
+        }
         // Walks lazy codes (run-end, sparse, ...) through their own sequential forEach: indexed access
         // re-resolves every row, a binary search per row for run-end codes.
         long[] max = {0};

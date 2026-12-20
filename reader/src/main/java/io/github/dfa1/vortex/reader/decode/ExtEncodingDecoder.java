@@ -22,7 +22,6 @@ public final class ExtEncodingDecoder implements EncodingDecoder {
         if (!(ctx.dtype() instanceof DType.Extension ext)) {
             throw new VortexException(EncodingId.VORTEX_EXT, "expected extension dtype, got " + ctx.dtype());
         }
-        long n = ctx.rowCount();
-        return ctx.decodeChild(0, ext.storageDType(), n);
+        return ctx.decodeChild(0, ext.storageDType(), ctx.rowCount());
     }
 }

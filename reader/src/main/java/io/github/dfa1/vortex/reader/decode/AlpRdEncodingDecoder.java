@@ -134,16 +134,10 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
     /// Rust's `check_left_parts_codes`: every valid row's code indexes the dictionary. Rust zeroes
     /// the codes of null rows instead of checking them, so an out-of-range one there is no error;
     /// it is zeroed in a copy, so the lazy array never looks it up. The common case is one max
-    /// over the codes, which C2 vectorizes.
+    /// over the codes, as the dict decoder takes it.
     private static ShortArray checkLeftCodes(DecodeContext ctx, ShortArray left, BoolArray validity, long n,
             int dictLen) {
-        MemorySegment codes = ctx.materialize(left);
-        long distinct = Math.min(n, SegmentBroadcast.capacity(codes, Short.BYTES, n));
-        int max = 0;
-        for (long i = 0; i < distinct; i++) {
-            max = Math.max(max, Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, i)));
-        }
-        if (n == 0 || max < dictLen) {
+        if (DictEncodingDecoder.maxCode(left, PType.U16) < dictLen) {
             return left;
         }
         MemorySegment zeroed = ctx.arena().allocate(n * Short.BYTES, Short.BYTES);
