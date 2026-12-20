@@ -79,7 +79,10 @@ class MalformedFileInteropIntegrationTest {
             "alprd-dict-len-past-entries",
             // A vortex.alprd left-parts code past its dictionary: escaped as
             // ArrayIndexOutOfBoundsException on the row's read.
-            "alprd-code-outside-dict"})
+            "alprd-code-outside-dict",
+            // A vortex.decimal_byte_parts with no children: escaped as ArrayIndexOutOfBoundsException
+            // reading its mantissa child.
+            "decimal-byte-parts-no-child"})
     void bothReadersReject(String name) throws URISyntaxException {
         // Given
         Path file = Path.of(Objects.requireNonNull(

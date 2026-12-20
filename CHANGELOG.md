@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A bit-packed chunk of more than 2^31 rows reads every value instead of zeros past that row. ([#922](https://github.com/dfa1/vortex-java/issues/922))
 - A crafted OnPair column fails as `VortexException` instead of exhausting memory. ([#923](https://github.com/dfa1/vortex-java/issues/923))
-- Crafted ALP-RD columns fail as `VortexException` instead of a raw JDK exception, as Rust rejects them. ([#958](https://github.com/dfa1/vortex-java/pull/958))
+- Crafted ALP-RD and decimal columns fail as `VortexException` instead of a raw JDK exception, as Rust rejects them. ([#958](https://github.com/dfa1/vortex-java/pull/958))
 
 ## [0.23.1] — 2026-12-18
 
