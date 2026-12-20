@@ -452,8 +452,10 @@ public final class AlpRdEncodingEncoder implements EncodingEncoder {
         EncodeNode leftNode = EncodeNode.remapBufferIndices(leftResult.rootNode(), 0);
         EncodeNode rightNode = EncodeNode.remapBufferIndices(rightResult.rootNode(), leftBufCount);
 
+        // A 16-bit left part, as findBestDictionary* starts from: Rust rejects a right_bit_width
+        // that is not below the float's width, so f32 cannot take f64's 48.
         byte[] metaBytes = new ProtoALPRDMetadata(
-                48,
+                rightDtype.equals(DTypes.U32) ? Float.SIZE - Short.SIZE : Double.SIZE - Short.SIZE,
                 0,
                 List.of(),
                 io.github.dfa1.vortex.core.proto.ProtoPType.fromValue(PType.U16.ordinal()),
