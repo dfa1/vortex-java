@@ -73,7 +73,13 @@ class MalformedFileInteropIntegrationTest {
             // non-nullable column: Rust 0.96 refuses both at open, vortex-java read the first
             // as U8 codes (a Java-written file, its layout metadata patched)
             "dict-layout-float-codes",
-            "dict-layout-nullable-codes-non-nullable-dtype"})
+            "dict-layout-nullable-codes-non-nullable-dtype",
+            // A vortex.alprd whose dict_len exceeds the stored dictionary entries: escaped as
+            // IndexOutOfBoundsException building the dictionary.
+            "alprd-dict-len-past-entries",
+            // A vortex.alprd left-parts code past its dictionary: escaped as
+            // ArrayIndexOutOfBoundsException on the row's read.
+            "alprd-code-outside-dict"})
     void bothReadersReject(String name) throws URISyntaxException {
         // Given
         Path file = Path.of(Objects.requireNonNull(

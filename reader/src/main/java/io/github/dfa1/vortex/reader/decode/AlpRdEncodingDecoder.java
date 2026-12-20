@@ -9,11 +9,13 @@ import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoALPRDMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPatchesMetadata;
 import io.github.dfa1.vortex.reader.array.Array;
+import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
 import io.github.dfa1.vortex.reader.array.LazyAlpRdDoubleArray;
 import io.github.dfa1.vortex.reader.array.LazyAlpRdFloatArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
+import io.github.dfa1.vortex.reader.array.MaterializedShortArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 
 import java.io.IOException;
@@ -21,6 +23,9 @@ import java.lang.foreign.MemorySegment;
 
 /// Read-only decoder for `vortex.alprd`.
 public final class AlpRdEncodingDecoder implements EncodingDecoder {
+
+    /// Rust's `alp::MAX_DICT_SIZE`, the most entries a left-parts dictionary may hold.
+    private static final int MAX_DICT_SIZE = 8;
 
     /// Creates the decoder.
     public AlpRdEncodingDecoder() {
@@ -46,15 +51,15 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
                     "unsupported left_parts_ptype " + leftPartsPtype + " (#249)");
         }
 
-        int rightBitWidth = meta.right_bit_width();
-        int dictLen = meta.dict_len();
-        short[] dict = new short[dictLen];
-        for (int i = 0; i < dictLen; i++) {
-            dict[i] = (short) (meta.dict().get(i) & 0xFFFF);
-        }
-
-        long n = ctx.rowCount();
         PType ptype = p.ptype();
+        int floatBits = switch (ptype) {
+            case F64 -> Double.SIZE;
+            case F32 -> Float.SIZE;
+            default -> throw new VortexException(EncodingId.VORTEX_ALPRD, "unsupported dtype " + ptype);
+        };
+        int rightBitWidth = meta.right_bit_width();
+        short[] dict = dictionary(meta, floatBits);
+        long n = ctx.rowCount();
 
         // Validity mirrors the Rust reference: an ALP-RD array's validity IS its
         // left_parts child's validity. Decode the child as an Array so a nullable
@@ -62,7 +67,13 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
         // result rather than flattening it (which silently dropped nulls — #234).
         Array leftRaw = ctx.decodeChild(0, DTypes.U16, n);
         MaskedArray.Unwrapped unwrapped = MaskedArray.unwrap(leftRaw);
-        ShortArray leftArr = (ShortArray) unwrapped.inner();
+        ShortArray leftArr = checkLeftCodes(ctx, (ShortArray) unwrapped.inner(), unwrapped.validity(), n,
+                dict.length);
+        if (dict.length == 0) {
+            // Every row is null (checkLeftCodes) and its code zeroed; a one-entry table keeps the
+            // lazy array's lookup of those rows in bounds.
+            dict = new short[1];
+        }
 
         Patches patches = decodePatches(ctx, meta.patches());
 
@@ -82,6 +93,70 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
             default -> throw new VortexException(EncodingId.VORTEX_ALPRD, "unsupported dtype " + ptype);
         };
         return MaskedArray.wrapIfPresent(decoded, unwrapped.validity());
+    }
+
+    /// The left-parts dictionary, checked as Rust 0.97's `ALPRD` deserialize and `validate` do: the
+    /// metadata is untrusted, so `dict_len` stays within the stored entries and `MAX_DICT_SIZE`,
+    /// `right_bit_width` leaves the left part 1 to 16 bits, and every entry fits in it.
+    private static short[] dictionary(ProtoALPRDMetadata meta, int floatBits) {
+        int dictLen = meta.dict_len();
+        int stored = meta.dict().size();
+        if (dictLen < 0 || dictLen > stored) {
+            throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD dictionary length "
+                    + Integer.toUnsignedString(dictLen) + " exceeds the " + stored + " stored entries");
+        }
+        if (dictLen > MAX_DICT_SIZE) {
+            throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD dictionary holds " + dictLen
+                    + " entries, more than MAX_DICT_SIZE (" + MAX_DICT_SIZE + ")");
+        }
+        int rightBitWidth = meta.right_bit_width();
+        if (rightBitWidth < 0 || rightBitWidth >= floatBits) {
+            throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD right_bit_width "
+                    + Integer.toUnsignedString(rightBitWidth) + " must be below the " + floatBits + "-bit float width");
+        }
+        int leftBits = floatBits - rightBitWidth;
+        if (leftBits > Short.SIZE) {
+            throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD right_bit_width " + rightBitWidth
+                    + " leaves more than 16 bits for the left part of a " + floatBits + "-bit float");
+        }
+        short[] dict = new short[dictLen];
+        for (int i = 0; i < dictLen; i++) {
+            long entry = Integer.toUnsignedLong(meta.dict().get(i));
+            if (entry >>> leftBits != 0) {
+                throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD dictionary entry " + entry
+                        + " does not fit in the " + leftBits + "-bit left part");
+            }
+            dict[i] = (short) entry;
+        }
+        return dict;
+    }
+
+    /// Rust's `check_left_parts_codes`: every valid row's code indexes the dictionary. Rust zeroes
+    /// the codes of null rows instead of checking them, so an out-of-range one there is no error;
+    /// it is zeroed in a copy, so the lazy array never looks it up. The common case is one max
+    /// over the codes, which C2 vectorizes.
+    private static ShortArray checkLeftCodes(DecodeContext ctx, ShortArray left, BoolArray validity, long n,
+            int dictLen) {
+        MemorySegment codes = ctx.materialize(left);
+        long distinct = Math.min(n, SegmentBroadcast.capacity(codes, Short.BYTES, n));
+        int max = 0;
+        for (long i = 0; i < distinct; i++) {
+            max = Math.max(max, Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, i)));
+        }
+        if (n == 0 || max < dictLen) {
+            return left;
+        }
+        MemorySegment zeroed = ctx.arena().allocate(n * Short.BYTES, Short.BYTES);
+        for (long i = 0; i < n; i++) {
+            int code = Short.toUnsignedInt(left.getShort(i));
+            boolean valid = validity == null || validity.getBoolean(i);
+            if (valid && code >= dictLen) {
+                throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD left-parts code " + code
+                        + " is not in the " + dictLen + "-entry dictionary");
+            }
+            zeroed.setAtIndex(VortexFormat.LE_SHORT, i, valid ? (short) code : 0);
+        }
+        return new MaterializedShortArray(DTypes.U16, n, zeroed);
     }
 
     /// Decoded patches: sorted absolute indices (as a typed Array for in-place lookup)
