@@ -51,6 +51,13 @@ public final class SequenceEncodingDecoder implements EncodingDecoder {
             throw new VortexException(EncodingId.VORTEX_SEQUENCE, "expected primitive dtype, got " + ctx.dtype());
         }
 
+        // Rust's Sequence deserialize: both scalars are required, whatever the ptype.
+        if (meta.base() == null) {
+            throw new VortexException(EncodingId.VORTEX_SEQUENCE, "base required");
+        }
+        if (meta.multiplier() == null) {
+            throw new VortexException(EncodingId.VORTEX_SEQUENCE, "multiplier required");
+        }
         DType dtype = ctx.dtype();
         long n = ctx.rowCount();
         PType pt = p.ptype();
@@ -59,16 +66,16 @@ public final class SequenceEncodingDecoder implements EncodingDecoder {
             case I32, U32 -> new LazySequenceIntArray(dtype, n, signedValue(meta.base()), signedValue(meta.multiplier()));
             case I16, U16 -> new LazySequenceShortArray(dtype, n, signedValue(meta.base()), signedValue(meta.multiplier()));
             case I8, U8 -> new LazySequenceByteArray(dtype, n, signedValue(meta.base()), signedValue(meta.multiplier()));
-            case F64 -> new LazySequenceDoubleArray(dtype, n, meta.base().f64_value(), meta.multiplier().f64_value());
-            case F32 -> new LazySequenceFloatArray(dtype, n, meta.base().f32_value(), meta.multiplier().f32_value());
-            case F16 -> new LazySequenceFloat16Array(dtype, n, halfValue(meta.base()), halfValue(meta.multiplier()));
+            case F64 -> new LazySequenceDoubleArray(dtype, n, scalar(meta.base().f64_value(), "base", pt),
+                    scalar(meta.multiplier().f64_value(), "multiplier", pt));
+            case F32 -> new LazySequenceFloatArray(dtype, n, scalar(meta.base().f32_value(), "base", pt),
+                    scalar(meta.multiplier().f32_value(), "multiplier", pt));
+            case F16 -> new LazySequenceFloat16Array(dtype, n, halfValue(meta.base(), "base"),
+                    halfValue(meta.multiplier(), "multiplier"));
         };
     }
 
     private static long signedValue(ProtoScalarValue sv) {
-        if (sv == null) {
-            return 0L;
-        }
         if (sv.int64_value() != null) {
             return sv.int64_value();
         }
@@ -80,9 +87,19 @@ public final class SequenceEncodingDecoder implements EncodingDecoder {
 
     /// Widens a half-precision scalar to the `float` the lazy carrier steps in.
     ///
-    /// @param sv the metadata scalar holding an f16 bit pattern
+    /// @param sv   the metadata scalar holding an f16 bit pattern
+    /// @param role `base` or `multiplier`, for the message
     /// @return the widened value
-    private static float halfValue(ProtoScalarValue sv) {
-        return Float.float16ToFloat((short) sv.f16_value().longValue());
+    private static float halfValue(ProtoScalarValue sv, String role) {
+        return Float.float16ToFloat((short) scalar(sv.f16_value(), role, PType.F16).longValue());
+    }
+
+    /// A float sequence's scalar must hold its ptype's value; a scalar of another kind reads
+    /// `null` there, which is malformed metadata rather than a value to unbox.
+    private static <T> T scalar(T value, String role, PType ptype) {
+        if (value == null) {
+            throw new VortexException(EncodingId.VORTEX_SEQUENCE, role + " is not a " + ptype + " scalar");
+        }
+        return value;
     }
 }

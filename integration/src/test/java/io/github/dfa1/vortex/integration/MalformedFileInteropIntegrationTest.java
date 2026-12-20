@@ -85,7 +85,9 @@ class MalformedFileInteropIntegrationTest {
             "decimal-byte-parts-no-child",
             // A vortex.bool under a Utf8 dict pool: decoded as a bool array, then escaped as
             // ClassCastException in the dict decoder.
-            "bool-under-utf8-dtype"})
+            "bool-under-utf8-dtype",
+            // A vortex.sequence with no base scalar: escaped as NullPointerException.
+            "sequence-no-base"})
     void bothReadersReject(String name) throws URISyntaxException {
         // Given
         Path file = Path.of(Objects.requireNonNull(
