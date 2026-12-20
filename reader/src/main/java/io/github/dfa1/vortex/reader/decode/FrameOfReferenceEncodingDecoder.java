@@ -58,6 +58,9 @@ public final class FrameOfReferenceEncodingDecoder implements EncodingDecoder {
         }
 
         long n = ctx.rowCount();
+        // Rust's FoR decompress fuses the unpack of a BitPacked child with the reference add, and adds
+        // in place to any buffer it owns uniquely (see OwnedChild): one buffer for the column instead
+        // of the unpacked one plus a second on materialize.
         if (OwnedChild.firstChildOwned(ctx) && rawEncoded.segmentIfPresent().isPresent()) {
             MemorySegment owned = rawEncoded.segmentIfPresent().get();
             if (owned.byteSize() >= n * p.ptype().byteSize()) {
@@ -76,10 +79,6 @@ public final class FrameOfReferenceEncodingDecoder implements EncodingDecoder {
         };
         return MaskedArray.wrapIfPresent(result, validity);
     }
-
-    // Rust's FoR decompress fuses the unpack of a BitPacked child with the reference add, and adds
-    // in place to any buffer it owns uniquely (see OwnedChild): one buffer for the column instead
-    // of the unpacked one plus a second on materialize.
 
     // Wrapping add at the element width, one uniform loop per width so C2 vectorizes it.
     private static void addInPlace(MemorySegment seg, long n, PType ptype, long ref) {
