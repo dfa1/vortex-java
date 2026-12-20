@@ -23,8 +23,6 @@ public final class ExtEncodingDecoder implements EncodingDecoder {
             throw new VortexException(EncodingId.VORTEX_EXT, "expected extension dtype, got " + ctx.dtype());
         }
         long n = ctx.rowCount();
-        ArrayNode childNode = ctx.node().children()[0];
-        DecodeContext childCtx = ctx.derive(childNode, ext.storageDType(), n);
-        return ctx.registry().decode(childCtx);
+        return ctx.decodeChild(0, ext.storageDType(), n);
     }
 }

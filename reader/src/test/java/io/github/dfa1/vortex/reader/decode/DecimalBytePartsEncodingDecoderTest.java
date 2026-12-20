@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.reader.decode;
 
+import io.github.dfa1.vortex.core.error.VortexException;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.proto.ProtoDecimalBytePartsMetadata;
@@ -14,6 +15,7 @@ import java.lang.foreign.MemorySegment;
 import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DecimalBytePartsEncodingDecoderTest {
 
@@ -56,6 +58,23 @@ class DecimalBytePartsEncodingDecoderTest {
         // Then
         assertThat(result).isInstanceOf(DecimalArray.class);
         assertThat(((DecimalArray) result).getDecimal(1)).isEqualTo(new BigDecimal("-0.01"));
+    }
+
+    /// A node with no mantissa child read `children()[0]` unguarded and escaped as
+    /// `ArrayIndexOutOfBoundsException` (a Jazzer finding); Rust requires the child slot.
+    @Test
+    void decode_noChild_throws() {
+        // Given
+        MemorySegment meta = MemorySegment.ofArray(new ProtoDecimalBytePartsMetadata(ProtoPType.I64, 0).encode());
+        ArrayNode node = new ArrayNode(EncodingId.VORTEX_DECIMAL_BYTE_PARTS, meta, new ArrayNode[0], new int[0]);
+        DecodeContext ctx = new DecodeContext(node, new DType.Decimal((byte) 7, (byte) 2, false), 1,
+                new MemorySegment[0], REGISTRY, Arena.ofAuto());
+        var sut = new DecimalBytePartsEncodingDecoder();
+
+        // When / Then
+        assertThatThrownBy(() -> sut.decode(ctx))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("child index 0 out of bounds for 0 child(ren)");
     }
 
     /// decimal_byte_parts node over an i64 `vortex.primitive` mantissa child, with a
