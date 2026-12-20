@@ -1,5 +1,6 @@
 package io.github.dfa1.vortex.reader.decode;
 
+import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.PType;
@@ -106,8 +107,8 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         long poolLength = valuesBuf.byteSize() / valPType.byteSize();
         Array values = MaterializedArrays.of(ctx.dtype(), valPType, poolLength, valuesBuf);
         Array codes = MaterializedArrays.of(codesDtype, codePType, rowCount, codesBuf);
-        validateCodesInRange(codes, codePType, poolLength);
-        return buildLazyDict(ctx.dtype(), valPType, rowCount, values, codes);
+        Array checked = codesInRange(ctx, codes, codePType, null, poolLength, EncodingId.VORTEX_DICT);
+        return buildLazyDict(ctx.dtype(), valPType, rowCount, values, checked);
     }
 
     private static Array decodeRustProto(DecodeContext ctx, MemorySegment metaBuf) {
@@ -134,7 +135,7 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         DType codesDtype = new DType.Primitive(codePType, ctx.dtype().nullable());
         Array codesArr = ctx.decodeChild(0, codesDtype, rowCount);
         MaskedArray.Unwrapped unwrappedCodes = MaskedArray.unwrap(codesArr);
-        Array rawCodes = unwrappedCodes.inner();
+        Array decodedCodes = unwrappedCodes.inner();
         BoolArray codesValidity = unwrappedCodes.validity();
 
         Array valuesArr = ctx.decodeChild(1, ctx.dtype(), valuesLen);
@@ -142,9 +143,10 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         Array rawValues = unwrappedValues.inner();
         BoolArray poolValidity = unwrappedValues.validity();
 
-        rejectEmptyChildren(rowCount, physicalBytes(rawCodes), codePType.byteSize(),
+        rejectEmptyChildren(rowCount, physicalBytes(decodedCodes), codePType.byteSize(),
                 physicalBytes(rawValues), valPType.byteSize());
-        validateCodesInRange(rawCodes, codePType, rawValues.length());
+        Array rawCodes = codesInRange(ctx, decodedCodes, codePType, codesValidity, rawValues.length(),
+                EncodingId.VORTEX_DICT);
 
         // A floating pool is decoded once, as Rust's dict canonicalizes its values before
         // gathering: a lazy ALP pool re-ran its multiply on every row. An integer pool stays lazy:
@@ -187,11 +189,12 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         if (rowCount > 0 && pool.length() == 0) {
             throw new VortexException(EncodingId.VORTEX_DICT, "empty decimal pool for " + rowCount + " rows");
         }
-        validateCodesInRange(codes.inner(), codePType, pool.length());
-        Array rows = LazyDecimalArray.ofDict(dtype, rowCount, pool, pool.length(), codes.inner(), ctx.arena());
+        Array codeRows = codesInRange(ctx, codes.inner(), codePType, codes.validity(), pool.length(),
+                EncodingId.VORTEX_DICT);
+        Array rows = LazyDecimalArray.ofDict(dtype, rowCount, pool, pool.length(), codeRows, ctx.arena());
         BoolArray rowValidity = codes.validity();
         if (values.validity() != null) {
-            rowValidity = rowValidity(ctx, ctx.materialize(codes.inner()), codePType, codes.validity(),
+            rowValidity = rowValidity(ctx, ctx.materialize(codeRows), codePType, codes.validity(),
                     values.validity(), rowCount);
         }
         return rowValidity == null ? rows : new MaskedArray(rows, rowValidity);
@@ -238,46 +241,94 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         }
     }
 
-    /// Rejects a code pointing past the values pool.
+    /// Checks the codes against the values pool at decode, and returns the codes to gather with.
     ///
-    /// The eager expansion this replaces got the same guarantee from a boundary catch around
-    /// its scatter loop. A lazy carrier resolves codes at scan time instead, where an
-    /// out-of-range code would surface as a raw `IndexOutOfBoundsException` rather than a
-    /// [VortexException] (ADR 0003) — and from a call site far from the malformed file. So the
-    /// check moves here, to decode.
+    /// A lazy carrier resolves codes at scan time, where an out-of-range code would surface as a
+    /// raw `IndexOutOfBoundsException` rather than a [VortexException] (ADR 0003), and far from
+    /// the malformed file; so the check runs here.
     ///
-    /// One pass, no allocation: strictly cheaper than the `n * elemSize` allocate-and-scatter
-    /// it replaces. The maximum is accumulated branchlessly so the loop body stays uniform
-    /// (AGENTS.md hot-loop rule) and only the single comparison afterwards can fail. Only the
-    /// three legal codes widths appear ([#requireUnsignedCodePType(PType)] runs first), so
-    /// zero-extending each read covers the whole unsigned range.
+    /// Only a valid row's code must index the pool: Rust's `take` zeroes the codes of null rows
+    /// (`fill_null(0)`) before it bounds-checks the rest. The common case is one pass with no
+    /// allocation: the largest code ([#maxCode], SIMD over a backing segment, only the physical
+    /// elements of a broadcast), compared once. Only when it is out of range are the rows walked:
+    /// a valid row's out-of-range code fails, and a null row's is zeroed in an `n`-row copy that
+    /// the caller gathers with instead, so no later gather looks it up. Shared with
+    /// [AlpRdEncodingDecoder], whose left-parts codes index its dictionary the same way.
     ///
-    /// A segment-backed codes array (the common case: bit-unpacked or plain codes) is scanned by
-    /// [io.github.dfa1.vortex.core.simd.SimdOperations#maxUnsigned(MemorySegment, long, PType)]; a broadcast buffer holds fewer
-    /// elements than rows but the same maximum, so only its physical elements are scanned.
-    ///
-    /// @param codes      per-row codes
+    /// @param ctx        decode context, for the copy's allocation
+    /// @param codes      per-row codes, mask-unwrapped
     /// @param codePType  the codes' unsigned ptype
+    /// @param validity   the rows' validity, `null` when every row is valid
     /// @param poolLength number of entries in the values pool
-    private static void validateCodesInRange(Array codes, PType codePType, long poolLength) {
-        if (codes.length() == 0) {
-            return;
+    /// @param encoding   the encoding the codes belong to, for the message
+    /// @return `codes`, or a copy with the null rows' out-of-range codes zeroed
+    static Array codesInRange(DecodeContext ctx, Array codes, PType codePType, BoolArray validity,
+            long poolLength, EncodingId encoding) {
+        long n = codes.length();
+        if (n == 0) {
+            return codes;
         }
-        long max = maxCode(codes, codePType);
-        if (Long.compareUnsigned(max, poolLength) >= 0) {
-            throw new VortexException(EncodingId.VORTEX_DICT, "code " + Long.toUnsignedString(max)
-                    + " out of range for a values pool of " + poolLength + " element(s)");
+        long max = maxCode(codes, codePType, encoding);
+        if (Long.compareUnsigned(max, poolLength) < 0) {
+            return codes;
         }
+        if (validity == null) {
+            throw codeOutOfRange(encoding, max, poolLength);
+        }
+        // One loop per width (AGENTS.md hot-loop rule): a writer that leaves garbage under its
+        // nulls sends every chunk down this path.
+        int width = codePType.byteSize();
+        MemorySegment zeroed = ctx.arena().allocate(n * width, width);
+        switch (codes) {
+            case ByteArray a -> {
+                for (long i = 0; i < n; i++) {
+                    long code = kept(Byte.toUnsignedLong(a.getByte(i)), validity, i, poolLength, encoding);
+                    zeroed.set(ValueLayout.JAVA_BYTE, i, (byte) code);
+                }
+            }
+            case ShortArray a -> {
+                for (long i = 0; i < n; i++) {
+                    long code = kept(Short.toUnsignedLong(a.getShort(i)), validity, i, poolLength, encoding);
+                    zeroed.setAtIndex(VortexFormat.LE_SHORT, i, (short) code);
+                }
+            }
+            case IntArray a -> {
+                for (long i = 0; i < n; i++) {
+                    long code = kept(Integer.toUnsignedLong(a.getInt(i)), validity, i, poolLength, encoding);
+                    zeroed.setAtIndex(VortexFormat.LE_INT, i, (int) code);
+                }
+            }
+            default -> throw new VortexException(encoding,
+                    "unsupported codes array type: " + codes.getClass().getSimpleName());
+        }
+        return MaterializedArrays.of(new DType.Primitive(codePType, false), codePType, n, zeroed);
+    }
+
+    /// Row `i`'s code as [#codesInRange] keeps it: `0` for a null row, else the code, which must
+    /// index the pool.
+    private static long kept(long code, BoolArray validity, long i, long poolLength, EncodingId encoding) {
+        if (!validity.getBoolean(i)) {
+            return 0;
+        }
+        if (code >= poolLength) {
+            throw codeOutOfRange(encoding, code, poolLength);
+        }
+        return code;
+    }
+
+    private static VortexException codeOutOfRange(EncodingId encoding, long code, long poolLength) {
+        return new VortexException(encoding, "code " + Long.toUnsignedString(code)
+                + " out of range for a values pool of " + poolLength + " element(s)");
     }
 
     /// The largest of `codes`, zero-extended: SIMD over a backing segment (only its physical
-    /// elements when it is a broadcast), else each lazy array's own sequential walk. Shared with
-    /// [AlpRdEncodingDecoder], whose left-parts codes are checked the same way.
+    /// elements when it is a broadcast), else each lazy array's own sequential walk.
     ///
     /// @param codes     per-row codes, `U8`, `U16` or `U32`
     /// @param codePType the codes' unsigned ptype
+    /// @param encoding  the encoding the codes belong to, for the message
     /// @return the largest code, `0` for no codes
-    static long maxCode(Array codes, PType codePType) {
+    private static long maxCode(Array codes, PType codePType, EncodingId encoding) {
         long n = codes.length();
         Optional<MemorySegment> segment = codes.segmentIfPresent();
         if (segment.isPresent()) {
@@ -291,7 +342,7 @@ public final class DictEncodingDecoder implements EncodingDecoder {
             case ByteArray ba -> ba.forEachByte(c -> max[0] = Math.max(max[0], Byte.toUnsignedLong(c)));
             case ShortArray sa -> sa.forEachShort(c -> max[0] = Math.max(max[0], Short.toUnsignedLong(c)));
             case IntArray ia -> ia.forEachInt(c -> max[0] = Math.max(max[0], Integer.toUnsignedLong(c)));
-            default -> throw new VortexException(EncodingId.VORTEX_DICT,
+            default -> throw new VortexException(encoding,
                     "unsupported codes array type: " + codes.getClass().getSimpleName());
         }
         return max[0];
@@ -398,15 +449,16 @@ public final class DictEncodingDecoder implements EncodingDecoder {
         DType codesDtype = new DType.Primitive(codePType, ctx.dtype().nullable());
         Array codesArr = ctx.decodeChild(0, codesDtype, n);
         MaskedArray.Unwrapped unwrappedCodes = MaskedArray.unwrap(codesArr);
-        Array rawCodes = unwrappedCodes.inner();
         BoolArray codesValidity = unwrappedCodes.validity();
-        MemorySegment codesBuf = ctx.materialize(rawCodes);
 
         Array valuesDecoded = ctx.decodeChild(1, ctx.dtype(), dictSize);
         MaskedArray.Unwrapped unwrappedValues = MaskedArray.unwrap(valuesDecoded);
         BoolArray poolValidity = unwrappedValues.validity();
         VarBinArray valuesArr = (VarBinArray) unwrappedValues.inner();
         VarBinOffsetArray dictValues = VarBinArray.toOffsetMode(valuesArr, ctx.arena());
+        Array rawCodes = codesInRange(ctx, unwrappedCodes.inner(), codePType, codesValidity, dictValues.length(),
+                EncodingId.VORTEX_DICT);
+        MemorySegment codesBuf = ctx.materialize(rawCodes);
 
         BoolArray rowValidity = rowValidity(ctx, codesBuf, codePType, codesValidity, poolValidity, n);
         // Carry the offsets ptype that `dictValues` actually materialized. `toOffsetMode`

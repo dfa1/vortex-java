@@ -161,7 +161,7 @@ class AlpRdEncodingDecoderTest {
         // When / Then
         assertThatThrownBy(() -> SUT.decode(ctx))
                 .isInstanceOf(VortexException.class)
-                .hasMessageContaining("left-parts code 2 is not in the 2-entry dictionary");
+                .hasMessageContaining("code 2 out of range for a values pool of 2 element(s)");
     }
 
     @Test
