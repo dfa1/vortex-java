@@ -25,6 +25,7 @@ import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.lang.foreign.Arena;
@@ -142,6 +143,34 @@ class SequenceEncodingDecoderTest {
         assertThatThrownBy(() -> decode(DTypes.UTF8, base, step, 5))
                 .isInstanceOf(VortexException.class)
                 .hasMessageContaining("expected primitive dtype");
+    }
+
+    /// Rust requires both scalars ("base required"). A float sequence without one escaped as a
+    /// `NullPointerException` (a Jazzer finding); an integer one silently read it as 0.
+    @ParameterizedTest(name = "{0} without {1}")
+    @CsvSource({"F32, base", "F32, multiplier", "I64, base", "I64, multiplier"})
+    void missingScalar_throwsVortexException(PType ptype, String missing) {
+        // Given
+        ProtoScalarValue one = ptype == PType.F32 ? ProtoScalarValue.ofF32Value(1f) : ProtoScalarValue.ofInt64Value(1L);
+        ProtoScalarValue base = missing.equals("base") ? null : one;
+        ProtoScalarValue step = missing.equals("multiplier") ? null : one;
+
+        // When / Then
+        assertThatThrownBy(() -> decode(ptype, base, step, 5))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining(missing + " required");
+    }
+
+    @Test
+    void floatSequenceWithIntegerScalar_throwsVortexException() {
+        // Given — an f64 sequence whose base holds an int64 scalar, so its f64 value reads null
+        ProtoScalarValue base = ProtoScalarValue.ofInt64Value(0L);
+        ProtoScalarValue step = ProtoScalarValue.ofF64Value(1.0);
+
+        // When / Then
+        assertThatThrownBy(() -> decode(PType.F64, base, step, 5))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("base is not a F64 scalar");
     }
 
     private static Array decodeInteger(PType ptype, long base, long step, long n) {
