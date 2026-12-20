@@ -20,6 +20,7 @@ import io.github.dfa1.vortex.reader.array.ShortArray;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 
 /// Read-only decoder for `vortex.alprd`.
 public final class AlpRdEncodingDecoder implements EncodingDecoder {
@@ -165,6 +166,12 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
             return Patches.EMPTY;
         }
         long numPatches = pm.len();
+        // Rust's Patches::new: no more patches than rows. pm.len() is a u64, so this also bounds
+        // the short[] below, which a one-element (broadcast) child would not.
+        if (numPatches < 0 || numPatches > Math.min(ctx.rowCount(), Integer.MAX_VALUE)) {
+            throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD holds " + Long.toUnsignedString(numPatches)
+                    + " patches for " + ctx.rowCount() + " rows");
+        }
         long offset = pm.offset();
         PType idxPtype = PType.fromOrdinal(pm.indices_ptype().value());
         DType idxDtype = new DType.Primitive(idxPtype, false);
@@ -177,8 +184,10 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
         MemorySegment valSeg = ctx.decodeChildSegment(3, DTypes.U16, numPatches);
         long valCap = SegmentBroadcast.capacity(valSeg, 2, numPatches);
         short[] leftValues = new short[(int) numPatches];
-        for (int j = 0; j < numPatches; j++) {
-            leftValues[j] = valSeg.getAtIndex(VortexFormat.LE_SHORT, j % valCap);
+        if (valCap == 1) {
+            Arrays.fill(leftValues, valSeg.get(VortexFormat.LE_SHORT, 0));
+        } else {
+            MemorySegment.copy(valSeg, VortexFormat.LE_SHORT, 0, leftValues, 0, leftValues.length);
         }
         return new Patches(idxData, leftValues, offset);
     }

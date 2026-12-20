@@ -4,6 +4,7 @@ import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.proto.ProtoALPRDMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPType;
+import io.github.dfa1.vortex.core.proto.ProtoPatchesMetadata;
 import io.github.dfa1.vortex.reader.ReadRegistry;
 import io.github.dfa1.vortex.reader.array.Array;
 import io.github.dfa1.vortex.reader.array.DoubleArray;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -123,6 +125,31 @@ class AlpRdEncodingDecoderTest {
                         "leaves more than 16 bits"),
                 Arguments.of("entry wider than the left part", 50, 2, List.of(DICT_ONE, DICT_TWO),
                         "entry 16384 does not fit in the 14-bit left part"));
+    }
+
+    /// A patch count past the rows: with one-element (broadcast) patch children nothing else bounds
+    /// it, and a u64 count of 2^31 or more sized the left-values table negative
+    /// (`NegativeArraySizeException`). Rust's Patches::new refuses more patches than rows.
+    @ParameterizedTest
+    @ValueSource(longs = {2L, 3_000_000_000L})
+    void decode_morePatchesThanRows_throws(long numPatches) {
+        // Given — one row, patch indices and values one element each
+        ProtoPatchesMetadata patches = new ProtoPatchesMetadata(numPatches, 0L, ProtoPType.U16, null, null, null);
+        byte[] meta = new ProtoALPRDMetadata(RIGHT_BIT_WIDTH, 2, List.of(DICT_ONE, DICT_TWO), ProtoPType.U16,
+                patches).encode();
+        ArrayNode[] children = {
+                new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{0}),
+                new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{1}),
+                new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{0}),
+                new ArrayNode(EncodingId.VORTEX_PRIMITIVE, null, new ArrayNode[0], new int[]{0})};
+        ArrayNode node = new ArrayNode(EncodingId.VORTEX_ALPRD, MemorySegment.ofArray(meta), children, new int[0]);
+        MemorySegment[] segs = {leShorts((short) 0), leLongs(0L)};
+        DecodeContext ctx = new DecodeContext(node, DTypes.F64, 1, segs, REGISTRY, Arena.ofAuto());
+
+        // When / Then
+        assertThatThrownBy(() -> SUT.decode(ctx))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("patches for 1 rows");
     }
 
     @Test
