@@ -483,8 +483,8 @@ class SparseEncodingDecoderTest {
         /// error and used to blow up at the unchecked `(LongArray)` cast.
         @Test
         void patchValuesChildWrongType_throws() {
-            // Given — an i64 sparse array whose values child is `vortex.bool`, not primitive i64: its
-            // one-byte bitmap holds no i64, so it is refused as soon as the child is built
+            // Given — an i64 sparse array whose values child is `vortex.bool`, not primitive i64: the
+            // bool decoder refuses the i64 dtype it is asked for, as Rust's BoolArray does
             ArrayNode boolValuesNode = new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{2});
             MemorySegment[] segs = {f64Fill(0.0), TestSegments.leInts(1), boolBitmap(true)};
             ArrayNode indicesNode = primitiveNode(1);
@@ -493,7 +493,7 @@ class SparseEncodingDecoderTest {
             assertThatThrownBy(() -> decode(DTypes.I64, 1, 0, PType.U32, 5, segs,
                     indicesNode, boolValuesNode))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("child holds 0 element(s)");
+                    .hasMessageContaining("expected bool dtype, got Primitive[ptype=I64");
         }
 
         /// `ArithmeticException: / by zero` — the `Materialized*` accessors broadcast an

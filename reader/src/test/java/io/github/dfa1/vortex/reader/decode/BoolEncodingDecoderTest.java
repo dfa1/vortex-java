@@ -199,6 +199,23 @@ class BoolEncodingDecoderTest {
         }
     }
 
+    /// A `vortex.bool` asked for a Utf8 dict pool decoded to a bool array anyway, and the dict
+    /// decoder's cast escaped as `ClassCastException` (a Jazzer finding). Rust's BoolArray
+    /// requires a Bool dtype.
+    @Test
+    void decode_nonBoolDtype_throws() {
+        // Given
+        ArrayNode node = new ArrayNode(EncodingId.VORTEX_BOOL, null, new ArrayNode[0], new int[]{0});
+        DecodeContext ctx = new DecodeContext(node, DTypes.UTF8, 3, new MemorySegment[]{packBits(new boolean[3])},
+                TestRegistry.ofDecoders(new BoolEncodingDecoder()), Arena.ofAuto());
+        var sut = new BoolEncodingDecoder();
+
+        // When / Then
+        assertThatThrownBy(() -> sut.decode(ctx))
+                .isInstanceOf(VortexException.class)
+                .hasMessageContaining("expected bool dtype, got Utf8");
+    }
+
     /// `BoolMetadata.offset` (the bit offset into the first byte) must be honored. vortex-jni writes a
     /// nonzero offset for a bool array sliced off a byte boundary; ignoring it read the first
     /// `offset` rows from the padding bits and every later row shifted (Raincloud

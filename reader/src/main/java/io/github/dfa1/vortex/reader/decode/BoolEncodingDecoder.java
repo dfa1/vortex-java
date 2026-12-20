@@ -1,6 +1,7 @@
 package io.github.dfa1.vortex.reader.decode;
 
 import io.github.dfa1.vortex.core.error.VortexException;
+import io.github.dfa1.vortex.core.model.DType;
 import io.github.dfa1.vortex.core.model.DTypes;
 import io.github.dfa1.vortex.core.model.EncodingId;
 import io.github.dfa1.vortex.core.proto.ProtoBoolMetadata;
@@ -41,6 +42,10 @@ public final class BoolEncodingDecoder implements EncodingDecoder {
     private static final class Decoder {
 
         static Array decode(DecodeContext ctx) {
+            // Rust's BoolArray requires a Bool dtype; any other would read the bitmap as, say, strings.
+            if (!(ctx.dtype() instanceof DType.Bool)) {
+                throw new VortexException(EncodingId.VORTEX_BOOL, "expected bool dtype, got " + ctx.dtype());
+            }
             long n = ctx.rowCount();
             int offset = bitOffset(ctx.metadata());
             MemorySegment bits = ctx.buffer(0);
