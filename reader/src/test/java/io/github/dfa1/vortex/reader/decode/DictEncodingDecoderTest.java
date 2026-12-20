@@ -509,11 +509,50 @@ class DictEncodingDecoderTest {
             assertIntValues(masked, 10, 20, 30, 20);
         }
 
+        /// Rust's take zeroes a null row's code (`fill_null(0)`) before it bounds-checks the rest, so
+        /// garbage under a null row is legal there; vortex-java refused the whole column.
+        @Test
+        void codesNull_outOfRangeCodeUnderANullRow_decodes() {
+            // Given — pool [100,200]; row 1 is null and its code 9 points past the pool
+            ArrayNode codesNode = maskedPrimitiveNode(0, 1);
+            ArrayNode valuesNode = primitiveNode(2);
+            MemorySegment[] segs = {
+                    u8Codes(1, 9, 0),
+                    boolBitmap(true, false, true),
+                    TestSegments.leInts(100, 200)
+            };
+
+            // When
+            Array result = decodeDict(DTypes.I32, PType.U8, 2, 3, segs, codesNode, valuesNode);
+
+            // Then — every row reads; the null row resolves to pool entry 0
+            MaskedArray masked = assertMasked(result);
+            assertValidity(masked, true, false, true);
+            assertIntValues(masked, 200, 100, 100);
+        }
+
+        @Test
+        void codesNull_outOfRangeCodeUnderAValidRow_throwsVortexException() {
+            // Given — the same column, but row 2 (valid) carries the out-of-range code
+            ArrayNode codesNode = maskedPrimitiveNode(0, 1);
+            ArrayNode valuesNode = primitiveNode(2);
+            MemorySegment[] segs = {
+                    u8Codes(1, 0, 9),
+                    boolBitmap(true, false, true),
+                    TestSegments.leInts(100, 200)
+            };
+
+            // When / Then
+            assertThatThrownBy(() -> decodeDict(DTypes.I32, PType.U8, 2, 3, segs, codesNode, valuesNode))
+                    .isInstanceOf(VortexException.class)
+                    .hasMessageContaining("code 9 out of range for a values pool of 2 element(s)");
+        }
+
         @Test
         void codeOutOfRangeWithPoolValidity_throwsVortexException() {
             // Given — a single-element pool with pool validity present, and an untrusted code 5
             // that overruns both. Two guards can catch this; since #336 the decode-time
-            // validateCodesInRange runs first and blames the code directly, rather than the
+            // codesInRange runs first and blames the code directly, rather than the
             // poolValid guard blaming the validity bitmap it happened to overrun second. Either
             // way it must be a VortexException, never an IOOBE (ADR 0003).
             ArrayNode codesNode = primitiveNode(0);
@@ -795,19 +834,15 @@ class DictEncodingDecoderTest {
         }
 
         @Test
-        void codePastDictionaryOffsets_forEachByteLength_blamesTheCode() {
-            // Given a code past a dictionary with I32 value offsets — the shape FSST
-            // decompression produces, and the only one that takes the branch-free bulk
-            // length path. That path catches the overrun at the loop boundary, and the cold
-            // re-validation must name the offending code rather than blaming the offsets
-            // segment it happened to read.
-            VarBinArray array = decodeProtoUtf8("fizzbuzz", TestSegments.leInts(0, 4, 8), u8Codes(5), 2);
-
+        void codePastDictionaryOffsets_protoUtf8_throwsAtDecode() {
+            // Given a code past a 2-entry dictionary with I32 value offsets, the shape FSST
+            // decompression produces. The proto path checks the codes at decode, as the primitive
+            // path does, rather than leaving the overrun to the first read (VarBinArrayTest covers
+            // that read's own attribution).
             // When / Then
-            assertThatThrownBy(() -> array.forEachByteLength(len -> {
-            }))
+            assertThatThrownBy(() -> decodeProtoUtf8("fizzbuzz", TestSegments.leInts(0, 4, 8), u8Codes(5), 2))
                     .isInstanceOf(VortexException.class)
-                    .hasMessageContaining("dict code 5 at row 0 out of range for 3 value offsets");
+                    .hasMessageContaining("code 5 out of range for a values pool of 2 element(s)");
         }
 
         @Test

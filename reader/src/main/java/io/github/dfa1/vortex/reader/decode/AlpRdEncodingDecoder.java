@@ -9,13 +9,11 @@ import io.github.dfa1.vortex.core.io.VortexFormat;
 import io.github.dfa1.vortex.core.proto.ProtoALPRDMetadata;
 import io.github.dfa1.vortex.core.proto.ProtoPatchesMetadata;
 import io.github.dfa1.vortex.reader.array.Array;
-import io.github.dfa1.vortex.reader.array.BoolArray;
 import io.github.dfa1.vortex.reader.array.IntArray;
 import io.github.dfa1.vortex.reader.array.LazyAlpRdDoubleArray;
 import io.github.dfa1.vortex.reader.array.LazyAlpRdFloatArray;
 import io.github.dfa1.vortex.reader.array.LongArray;
 import io.github.dfa1.vortex.reader.array.MaskedArray;
-import io.github.dfa1.vortex.reader.array.MaterializedShortArray;
 import io.github.dfa1.vortex.reader.array.ShortArray;
 
 import java.io.IOException;
@@ -68,10 +66,11 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
         // result rather than flattening it (which silently dropped nulls — #234).
         Array leftRaw = ctx.decodeChild(0, DTypes.U16, n);
         MaskedArray.Unwrapped unwrapped = MaskedArray.unwrap(leftRaw);
-        ShortArray leftArr = checkLeftCodes(ctx, (ShortArray) unwrapped.inner(), unwrapped.validity(), n,
-                dict.length);
+        // Rust's check_left_parts_codes: a valid row's code indexes the dictionary, a null row's is zeroed.
+        ShortArray leftArr = (ShortArray) DictEncodingDecoder.codesInRange(ctx, unwrapped.inner(), PType.U16,
+                unwrapped.validity(), dict.length, EncodingId.VORTEX_ALPRD);
         if (dict.length == 0) {
-            // Every row is null (checkLeftCodes) and its code zeroed; a one-entry table keeps the
+            // Every row is null (codesInRange) and its code zeroed; a one-entry table keeps the
             // lazy array's lookup of those rows in bounds.
             dict = new short[1];
         }
@@ -130,28 +129,6 @@ public final class AlpRdEncodingDecoder implements EncodingDecoder {
             dict[i] = (short) entry;
         }
         return dict;
-    }
-
-    /// Rust's `check_left_parts_codes`: every valid row's code indexes the dictionary. Rust zeroes
-    /// the codes of null rows instead of checking them, so an out-of-range one there is no error;
-    /// it is zeroed in a copy, so the lazy array never looks it up. The common case is one max
-    /// over the codes, as the dict decoder takes it.
-    private static ShortArray checkLeftCodes(DecodeContext ctx, ShortArray left, BoolArray validity, long n,
-            int dictLen) {
-        if (DictEncodingDecoder.maxCode(left, PType.U16) < dictLen) {
-            return left;
-        }
-        MemorySegment zeroed = ctx.arena().allocate(n * Short.BYTES, Short.BYTES);
-        for (long i = 0; i < n; i++) {
-            int code = Short.toUnsignedInt(left.getShort(i));
-            boolean valid = validity == null || validity.getBoolean(i);
-            if (valid && code >= dictLen) {
-                throw new VortexException(EncodingId.VORTEX_ALPRD, "ALP-RD left-parts code " + code
-                        + " is not in the " + dictLen + "-entry dictionary");
-            }
-            zeroed.setAtIndex(VortexFormat.LE_SHORT, i, valid ? (short) code : 0);
-        }
-        return new MaterializedShortArray(DTypes.U16, n, zeroed);
     }
 
     /// Decoded patches: sorted absolute indices (as a typed Array for in-place lookup)
