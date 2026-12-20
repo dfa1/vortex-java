@@ -102,7 +102,7 @@ public final class DictValidity {
         switch (codeWidth) {
             case Byte.BYTES -> {
                 for (int b = 0; b < full; b++) {
-                    int base = b << 3;
+                    long base = (long) b << 3;
                     int acc = 0;
                     for (int k = 0; k < 8; k++) {
                         acc |= valid[Byte.toUnsignedInt(codes.get(ValueLayout.JAVA_BYTE, base + k))] << k;
@@ -112,7 +112,7 @@ public final class DictValidity {
             }
             case Short.BYTES -> {
                 for (int b = 0; b < full; b++) {
-                    int base = b << 3;
+                    long base = (long) b << 3;
                     int acc = 0;
                     for (int k = 0; k < 8; k++) {
                         acc |= valid[Short.toUnsignedInt(codes.getAtIndex(VortexFormat.LE_SHORT, base + k))] << k;
@@ -124,7 +124,7 @@ public final class DictValidity {
                 // An unsigned code of 2^31 or more reads negative and fails the array access,
                 // as it must: no pool table holds that many values.
                 for (int b = 0; b < full; b++) {
-                    int base = b << 3;
+                    long base = (long) b << 3;
                     int acc = 0;
                     for (int k = 0; k < 8; k++) {
                         acc |= valid[codes.getAtIndex(VortexFormat.LE_INT, base + k)] << k;
@@ -134,7 +134,7 @@ public final class DictValidity {
             }
             default -> {
                 for (int b = 0; b < full; b++) {
-                    int base = b << 3;
+                    long base = (long) b << 3;
                     int acc = 0;
                     for (int k = 0; k < 8; k++) {
                         long code = codes.getAtIndex(VortexFormat.LE_LONG, base + k);
