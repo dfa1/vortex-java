@@ -82,7 +82,10 @@ class MalformedFileInteropIntegrationTest {
             "alprd-code-outside-dict",
             // A vortex.decimal_byte_parts with no children: escaped as ArrayIndexOutOfBoundsException
             // reading its mantissa child.
-            "decimal-byte-parts-no-child"})
+            "decimal-byte-parts-no-child",
+            // A vortex.bool under a Utf8 dict pool: decoded as a bool array, then escaped as
+            // ClassCastException in the dict decoder.
+            "bool-under-utf8-dtype"})
     void bothReadersReject(String name) throws URISyntaxException {
         // Given
         Path file = Path.of(Objects.requireNonNull(
