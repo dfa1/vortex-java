@@ -29,6 +29,7 @@ jobs:
           - { module: fuzz, target: 'VortexReaderFuzzTest#parseMetadataBlobs' }
           - { module: fuzz, target: 'VortexHttpReaderFuzzTest#openAndScanOverHttp' }
           - { module: fuzz, target: 'FsstFuzzTest#compressDecompressRoundTrip' }
+          - { module: fuzz, target: 'VortexExceptionFuzzTest#messageIsSafe' }
           - { module: integration, target: 'WriteReadFuzzIntegrationTest#javaRoundTrip' }
           - { module: integration, target: 'WriteReadFuzzIntegrationTest#jniReadsJavaWrite' }
     name: ${{ matrix.target }}
