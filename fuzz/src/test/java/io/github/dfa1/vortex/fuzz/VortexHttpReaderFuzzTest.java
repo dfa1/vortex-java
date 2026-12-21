@@ -71,8 +71,9 @@ class VortexHttpReaderFuzzTest {
                     }
                 }
             }
-        } catch (VortexException _) {
+        } catch (VortexException e) {
             // Malformed file or misbehaving server correctly rejected.
+            VortexExceptionFuzzTest.assertSafeMessage(e);
         }
     }
 

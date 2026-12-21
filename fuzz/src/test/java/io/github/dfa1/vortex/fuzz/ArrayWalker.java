@@ -54,8 +54,9 @@ final class ArrayWalker {
     private static void walk(Supplier<Array> array, Arena arena) {
         try {
             walk(array.get(), arena);
-        } catch (VortexException _) {
+        } catch (VortexException e) {
             // rejected as malformed: the contract holds
+            VortexExceptionFuzzTest.assertSafeMessage(e);
         }
     }
 
@@ -102,8 +103,9 @@ final class ArrayWalker {
     private static void leaf(Array array, Arena arena) {
         try {
             array.materialize(arena);
-        } catch (VortexException _) {
+        } catch (VortexException e) {
             // rejected as malformed: the per-row path below is separate code, so still walk it
+            VortexExceptionFuzzTest.assertSafeMessage(e);
         }
         long rows = array.length();
         switch (array) {

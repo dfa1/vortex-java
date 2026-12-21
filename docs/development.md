@@ -119,7 +119,9 @@ Jazzer fuzz targets in the `fuzz` module (`@FuzzTest`, ADR 0020) are not exclude
 in about a second, as part of the routine build. `JAZZER_FUZZ=1` explores new inputs, one target per
 run, bounded by `JAZZER_MAX_DURATION`; the weekly `Fuzz` workflow does that for every target.
 Targets: reader `open`/`scan`/`filter`/metadata-blob, `VortexHttpReader` over an in-memory server
-that can also misbehave (`VortexHttpReaderFuzzTest`), and FSST round-trip in `fuzz`; write→read
+that can also misbehave (`VortexHttpReaderFuzzTest`), FSST round-trip and `VortexException`
+message sanitization (`VortexExceptionFuzzTest`, also asserted on every exception the reader
+targets catch) in `fuzz`; write→read
 round-trip and the vortex-jni differential in `integration` (`WriteReadFuzzIntegrationTest`).
 
 A hang is not reported: a JUnit `@Timeout` would also bound the whole fuzzing session, so a run that

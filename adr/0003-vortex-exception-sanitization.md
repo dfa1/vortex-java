@@ -1,6 +1,7 @@
 # ADR 0003: `VortexException` contract — message sanitization and bounds typing
 
-- **Status:** Accepted — Phase E (bounds typing via `IoBounds`) done; Phases A–D (message sanitization) pending
+- **Status:** Accepted — Phase E (bounds typing via `IoBounds`) done; Phases A–D superseded by the
+  [2026-12-21 addendum](#addendum-2026-12-21--sanitize-at-the-constructor-no-error-catalog)
 - **Date:** 2026-06-13 (bounds-typing scope added 2026-06-20)
 - **Deciders:** project maintainer
 - **Related:** [ADR 0001 — Split read and write runtimes](0001-split-read-and-write-runtimes.md),
@@ -412,6 +413,28 @@ programmatically inspect exception types, this decision can be revisited.
   Javadoc stating expected arg count per constant.
 - Phases C and D touch nearly every file in the reader and writer; diff noise
   is high. Bundle Phase C in a single mechanical commit with a clear message.
+
+## Addendum 2026-12-21 — sanitize at the constructor, no error catalog
+
+Phases A–D were never started; by then the boundary had moved. Custom `EncodingId`, `LayoutId`
+and `ExtensionId` and every struct field name reject ISO control characters where they are parsed
+(`Ids.requireValid`, `ColumnName.violation`), so newline and ANSI injection through them was
+already closed. What remained: Unicode format characters (bidi overrides, zero-width characters),
+unbounded length, and composite strings no parser validates (a dtype's field names in a message,
+a timezone).
+
+Decision ([#495](https://github.com/dfa1/vortex-java/issues/495)): every `VortexException`
+constructor sanitizes its whole message, code point by code point — ISO control characters,
+`Character.FORMAT` (bidi overrides, zero-width and tag characters), line and paragraph
+separators and lone surrogates become `<U+XXXX>`, and the output is cut at about 1024 characters,
+ending in `…`. The `U+` form, as in `Ids.requireValid`, keeps an escape distinct from a literal
+backslash in the file's text. Every throw site goes through those constructors, so one change
+covers them, with no migration per site. A wrapped cause's own message is not covered: causes
+come from JDK or caller code, not from text this project assembles. The `Sanitize` helper, the `VortexError` catalog and the removal of the `String`
+constructors are dropped: forcing a code at each site would mostly yield a generic
+`MALFORMED_METADATA` plus the same free text, and the args would still need sanitizing. Stable
+error codes for alerting or test assertions are a separate API question, to be reopened if a user
+asks for them.
 
 ## References
 

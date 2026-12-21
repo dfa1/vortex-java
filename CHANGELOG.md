@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A crafted OnPair column fails as `VortexException` instead of exhausting memory. ([#923](https://github.com/dfa1/vortex-java/issues/923))
 - A dictionary-encoded column whose null rows hold out-of-range codes reads, as Rust reads it, instead of failing. ([#959](https://github.com/dfa1/vortex-java/pull/959))
 - Crafted ALP-RD, decimal, bool and sequence columns fail as `VortexException` instead of a raw JDK exception, as Rust rejects them. ([#958](https://github.com/dfa1/vortex-java/pull/958))
+- A crafted file can no longer inject log lines, terminal escapes or megabyte-long text through a `VortexException` message. ([#495](https://github.com/dfa1/vortex-java/issues/495))
 
 ## [0.23.1] — 2026-12-18
 
